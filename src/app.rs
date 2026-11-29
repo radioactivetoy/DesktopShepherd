@@ -262,10 +262,13 @@ pub struct DeskApp {
     hide_hotkey_applied: usize,
     hide_hotkey_ok: bool,
     boxes_hidden: bool,
+    /// Boxes whose monitor isn't connected (by role or physical display, per the setting): not
+    /// shown and not moved, back when that monitor returns. Never saved.
+    away: HashSet<u64>,
     /// The monitor setup the boxes are placed for (see `desktop::setup_key`).
     current_setup: String,
-    /// What the box windows were last shown or hidden for (page, hidden, each box's page).
-    shown_for: Option<(u32, bool, Vec<(u64, u32)>)>,
+    /// What the box windows were last shown or hidden for (page, hidden, each box: page and away).
+    shown_for: Option<(u32, bool, Vec<(u64, u32, bool)>)>,
     page_hotkeys_set: bool,
     /// Paused because a full-screen app or game is in front (see `desktop::poll_fullscreen`).
     fs_paused: bool,
@@ -560,6 +563,7 @@ impl DeskApp {
             hide_hotkey_applied: usize::MAX,
             hide_hotkey_ok: true,
             boxes_hidden: false,
+            away: HashSet::new(),
             current_setup: String::new(),
             shown_for: None,
             page_hotkeys_set: false,
@@ -799,6 +803,17 @@ impl DeskApp {
                         } else {
                             self.layout.fences.push(f);
                         }
+                        // Asked back on purpose: if its monitor isn't connected, it comes to the main one.
+                        if let (Some(f), Some(main)) = (self.layout.fences.last(), self.monitors.first()) {
+                            if self.home_monitor(f).is_none() {
+                                let (role, name) = (0, main.name.clone());
+                                if let Some(f) = self.layout.fences.last_mut() {
+                                    f.monitor_role = role;
+                                    f.monitor_name = name;
+                                }
+                            }
+                        }
+                        self.relayout_monitors();
                         if let Ok(mut e) = self.extra_paths.lock() {
                             *e = clean_paths(&self.layout);
                         }
@@ -1269,10 +1284,10 @@ impl DeskApp {
             }
             self.ui.page_count = count;
             self.ui.current_page = self.layout.current_page;
-            let want = (self.layout.current_page, self.boxes_hidden, self.layout.fences.iter().map(|f| (f.id, f.page)).collect::<Vec<_>>());
+            let want = (self.layout.current_page, self.boxes_hidden, self.layout.fences.iter().map(|f| (f.id, f.page, self.away.contains(&f.id))).collect::<Vec<_>>());
             if self.shown_for.as_ref() != Some(&want) {
                 for f in &self.layout.fences {
-                    let show = !self.boxes_hidden && f.page == self.layout.current_page;
+                    let show = !self.boxes_hidden && f.page == self.layout.current_page && !self.away.contains(&f.id);
                     if let Some(h) = self.ui.hwnds.get(&f.id) {
                         desktop::show_box_window(*h, show);
                     }
@@ -1408,7 +1423,8 @@ impl DeskApp {
         if self.icon_sweep_at.elapsed() >= Duration::from_secs(60) {
             self.icon_sweep_at = Instant::now();
             let (page, hidden) = (self.layout.current_page, self.boxes_hidden);
-            let shown = |f: &&Fence| !hidden && f.page == page;
+            let away = &self.away;
+            let shown = |f: &&Fence| !hidden && f.page == page && !away.contains(&f.id);
             let in_hidden: HashSet<String> = self.layout.fences.iter().filter(|f| !shown(f)).flat_map(|f| f.tabs.iter().flat_map(|t| t.items.iter().map(|p| p.to_lowercase()))).collect();
             let in_shown: HashSet<String> = self.layout.fences.iter().filter(shown).flat_map(|f| f.tabs.iter().flat_map(|t| t.items.iter().map(|p| p.to_lowercase()))).collect();
             let items = &self.items;
@@ -1493,7 +1509,7 @@ impl DeskApp {
             self.bind_unassigned();
             let rebind: Vec<u64> = self.ui.rebind.drain().collect();
             if !rebind.is_empty() {
-                for f in self.layout.fences.iter_mut().filter(|f| rebind.contains(&f.id)) {
+                for f in self.layout.fences.iter_mut().filter(|f| rebind.contains(&f.id) && !self.away.contains(&f.id)) {
                     bind_to_monitor(f, &self.monitors);
                 }
                 self.mark_dirty();
@@ -1677,8 +1693,8 @@ impl DeskApp {
             hosts.retain(&ids);
             let ink_gen_now = crate::backdrop::generation();
             for fence in self.layout.fences.iter_mut() {
-                if self.boxes_hidden || fence.page != self.layout.current_page {
-                    continue; // on another page, or all hidden: nothing to draw
+                if self.boxes_hidden || fence.page != self.layout.current_page || self.away.contains(&fence.id) {
+                    continue; // on another page, its monitor not connected, or all hidden: nothing to draw
                 }
                 // Under a full-screen / maximized window, or screen off / locked: not drawn, no timers.
                 let box_h = if fence.expanded { fence.rect[3] } else { ROLLED_HEIGHT };
@@ -4612,25 +4628,54 @@ impl DeskApp {
         }
     }
 
-    /// Puts every box on its monitor: by role (main, second, ...) or on the same physical
-    /// display, depending on the setting. A box whose display is gone waits on the main one
-    /// and returns when the display comes back (its assignment is kept).
-    fn relayout_monitors(&mut self) {
+    /// The monitor (index into `monitors`) a box belongs on: its role (main, second, ...) or its
+    /// physical display, per the setting. None = that monitor isn't connected now.
+    fn home_monitor(&self, f: &Fence) -> Option<usize> {
+        match self.layout.settings.monitor_mode {
+            crate::model::MonitorMode::Role => (f.monitor_role < self.monitors.len()).then_some(f.monitor_role),
+            crate::model::MonitorMode::Fixed => self.monitors.iter().position(|m| m.name == f.monitor_name),
+        }
+    }
+
+    /// Works out which boxes have no monitor now (`away`: hidden, never moved). With no
+    /// monitors listed at all (a moment during a display change) nothing changes.
+    fn update_away(&mut self) {
         if self.monitors.is_empty() {
             return;
         }
-        let mode = self.layout.settings.monitor_mode;
+        let away: HashSet<u64> = self.layout.fences.iter().filter(|f| self.home_monitor(f).is_none()).map(|f| f.id).collect();
+        if away != self.away {
+            if !away.is_empty() {
+                let names: Vec<&str> = self.layout.fences.iter().filter(|f| away.contains(&f.id)).map(|f| f.name.as_str()).collect();
+                storage::log_line(&format!("monitors: {} box(es) hidden until their monitor is back: {}", away.len(), names.join(", ")));
+            }
+            self.away = away;
+            self.redraw_all = true;
+        }
+    }
+
+    /// Puts every box on its monitor: by role (main, second, ...) or on the same physical
+    /// display, depending on the setting. A box whose monitor isn't connected is hidden where it
+    /// is (not moved) and comes back when that monitor returns (its assignment is kept).
+    fn relayout_monitors(&mut self) {
+        self.relayout_monitors_except(&HashSet::new());
+    }
+
+    /// `relayout_monitors`, but boxes in `keep` stay where they are (already placed).
+    fn relayout_monitors_except(&mut self, keep: &HashSet<u64>) {
+        if self.monitors.is_empty() {
+            return;
+        }
+        self.update_away();
         let mut changed = false;
-        for f in &mut self.layout.fences {
-            let target = match mode {
-                crate::model::MonitorMode::Role => self.monitors.get(f.monitor_role).or(self.monitors.first()),
-                crate::model::MonitorMode::Fixed => self
-                    .monitors
-                    .iter()
-                    .find(|m| m.name == f.monitor_name)
-                    .or(self.monitors.first()),
-            };
-            let Some(m) = target else { continue };
+        for i in 0..self.layout.fences.len() {
+            let f = &self.layout.fences[i];
+            if keep.contains(&f.id) {
+                continue;
+            }
+            let Some(mi) = self.home_monitor(f) else { continue };
+            let m = &self.monitors[mi];
+            let f = &mut self.layout.fences[i];
             let w = f.rect[2].min(m.rect.width());
             let h = (if f.expanded { f.rect[3] } else { ROLLED_HEIGHT }).min(m.rect.height());
             let x = (m.rect.min.x + f.monitor_offset[0]).clamp(m.rect.min.x, (m.rect.max.x - w).max(m.rect.min.x));
@@ -5290,7 +5335,7 @@ impl DeskApp {
         let desk = DeskState { items: &self.items, claimed: &claimed, spacing: self.spacing, rules: &self.layout.settings.categories, open_counts: &self.layout.open_counts, rev: 0 };
         // Only boxes you can see: open, on the page shown, not all hidden.
         let (page, hidden) = (self.layout.current_page, self.boxes_hidden);
-        let mut boxes: Vec<&Fence> = self.layout.fences.iter().filter(|f| !hidden && f.page == page && f.expanded && f.widget.is_none()).collect();
+        let mut boxes: Vec<&Fence> = self.layout.fences.iter().filter(|f| !hidden && f.page == page && !self.away.contains(&f.id) && f.expanded && f.widget.is_none()).collect();
         boxes.sort_by(|a, b| (a.rect[1] as i64, a.rect[0] as i64).cmp(&(b.rect[1] as i64, b.rect[0] as i64)));
         let mut order: Vec<(u64, usize, String, String)> = Vec::new();
         for f in boxes {
@@ -5431,7 +5476,7 @@ impl DeskApp {
             self.layout
                 .fences
                 .iter()
-                .filter(|f| !self.boxes_hidden && f.page == page)
+                .filter(|f| !self.boxes_hidden && f.page == page && !self.away.contains(&f.id))
                 .find(|f| {
                     let h = if f.expanded { f.rect[3] } else { ROLLED_HEIGHT };
                     egui::Rect::from_min_size(Pos2::new(f.rect[0], f.rect[1]), Vec2::new(f.rect[2], h)).contains(c)
@@ -5618,10 +5663,13 @@ impl DeskApp {
         }
         let saved = if per_setup { self.layout.setup_positions.get(&key).cloned() } else { None };
         self.current_setup = key;
+        // Boxes whose monitor isn't connected are hidden (and keep their place for when it is).
+        self.update_away();
         match saved {
             Some(map) => {
                 let mut moved = false;
-                for f in &mut self.layout.fences {
+                let away = self.away.clone();
+                for f in self.layout.fences.iter_mut().filter(|f| !away.contains(&f.id)) {
                     if let Some(r) = map.get(&f.id) {
                         if f.rect != *r {
                             f.rect = *r;
@@ -5629,12 +5677,19 @@ impl DeskApp {
                         }
                     }
                 }
+                // Boxes made since this setup was last used have no saved place here: place them on
+                // their monitor (those whose monitor isn't connected stay hidden).
+                if self.layout.fences.iter().any(|f| !map.contains_key(&f.id)) {
+                    let keep: HashSet<u64> = map.keys().copied().collect();
+                    self.relayout_monitors_except(&keep);
+                }
                 if moved {
                     let ids: Vec<u64> = self.layout.fences.iter().map(|f| f.id).collect();
                     for id in ids {
                         self.place_box(id);
                     }
-                    self.ui.rebind.extend(self.layout.fences.iter().map(|f| f.id));
+                    // (Hidden boxes keep their monitor: rebinding them would move them to another one.)
+                    self.ui.rebind.extend(self.layout.fences.iter().map(|f| f.id).filter(|id| !self.away.contains(id)));
                     self.mark_dirty();
                 }
             }

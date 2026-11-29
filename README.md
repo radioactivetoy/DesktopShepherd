@@ -5,7 +5,7 @@
 **Tidy, frosted-glass boxes for your Windows 11 desktop icons. Light on resources, safe by design.**
 
 [Download the latest release](https://github.com/radioactivetoy/DesktopShepherd/releases/latest)
-(Setup or Portable) - current version: 1.0.5
+(Setup or Portable) - current version: 1.0.6
 
 <img src="docs/screenshots/overview.png" alt="DesktopShepherd boxes on a Windows 11 desktop" width="100%">
 
@@ -69,7 +69,8 @@ These rules decide what goes in and what stays out.
 - Hide or show all boxes with one shortcut (default Ctrl+Alt+D) or from the tray menu.
 - Multi-monitor: a box follows a monitor's role (main, second...) or stays on one fixed
   monitor. Positions are remembered separately for each monitor setup (for example laptop alone
-  or docked).
+  or docked). When a box's monitor is unplugged, the box is hidden (never piled onto another
+  screen) and comes back in its place when that monitor returns.
 - Optional: boxes fade while the mouse is away.
 - Optional: each Windows virtual desktop shows its own page of boxes.
 
