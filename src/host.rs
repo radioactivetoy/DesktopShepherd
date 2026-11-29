@@ -1076,6 +1076,16 @@ impl HostSystem {
         unsafe {
             let ppp = ppp_of(h.hwnd);
             let mut wr = RECT::default();
+            if IsIconic(h.hwnd).as_bool() {
+                // Another program minimized the box (Windows then parks it as a small bar at the
+                // bottom of the screen). Boxes belong to the desktop: put it back where it was,
+                // without taking the focus, and don't read the parked size and place as if the
+                // person had moved it (that would save it there).
+                let _ = ShowWindow(h.hwnd, SW_SHOWNOACTIVATE);
+                crate::desktop::send_to_bottom(h.hwnd.0 as isize);
+                crate::storage::log_line(&format!("box {id} was minimized by another program: shown again"));
+                return false;
+            }
             let _ = GetWindowRect(h.hwnd, &mut wr);
             let (w, ht) = ((wr.right - wr.left).max(1) as u32, (wr.bottom - wr.top).max(1) as u32);
             let now = std::time::Instant::now();

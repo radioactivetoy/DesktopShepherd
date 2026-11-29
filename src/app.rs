@@ -265,6 +265,9 @@ pub struct DeskApp {
     /// Boxes whose monitor isn't connected (by role or physical display, per the setting): not
     /// shown and not moved, back when that monitor returns. Never saved.
     away: HashSet<u64>,
+    /// Boxes whose monitor isn't connected but that the person chose to show on the main screen
+    /// for now (Layout page). Their monitor assignment is kept; cleared when monitors change.
+    visiting: HashSet<u64>,
     /// The monitor setup the boxes are placed for (see `desktop::setup_key`).
     current_setup: String,
     /// What the box windows were last shown or hidden for (page, hidden, each box: page and away).
@@ -564,6 +567,7 @@ impl DeskApp {
             hide_hotkey_ok: true,
             boxes_hidden: false,
             away: HashSet::new(),
+            visiting: HashSet::new(),
             current_setup: String::new(),
             shown_for: None,
             page_hotkeys_set: false,
@@ -1509,7 +1513,7 @@ impl DeskApp {
             self.bind_unassigned();
             let rebind: Vec<u64> = self.ui.rebind.drain().collect();
             if !rebind.is_empty() {
-                for f in self.layout.fences.iter_mut().filter(|f| rebind.contains(&f.id) && !self.away.contains(&f.id)) {
+                for f in self.layout.fences.iter_mut().filter(|f| rebind.contains(&f.id) && !self.away.contains(&f.id) && !self.visiting.contains(&f.id)) {
                     bind_to_monitor(f, &self.monitors);
                 }
                 self.mark_dirty();
@@ -4014,6 +4018,45 @@ impl DeskApp {
                 .color(crate::theme::faint()),
             );
         }
+        // Boxes whose monitor isn't connected: hidden, but they can be shown here for now.
+        let mut missing: Vec<(u64, String, bool)> = self
+            .layout
+            .fences
+            .iter()
+            .filter(|f| self.away.contains(&f.id) || self.visiting.contains(&f.id))
+            .map(|f| (f.id, f.name.clone(), self.visiting.contains(&f.id)))
+            .collect();
+        missing.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+        if self.persist && !missing.is_empty() {
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new(t("Boxes whose monitor isn't connected:")).color(crate::theme::soft()));
+            let mut show = None;
+            let mut hide = None;
+            for (id, name, visiting) in &missing {
+                ui.horizontal(|ui| {
+                    let shown = if name.trim().is_empty() { t("(no name)").to_string() } else { name.clone() };
+                    ui.label(shown);
+                    if *visiting {
+                        ui.label(egui::RichText::new(t("shown here for now")).size(12.0).color(crate::theme::faint()));
+                        if ui.button(t("Hide again")).clicked() {
+                            hide = Some(*id);
+                        }
+                    } else if ui
+                        .button(t("Show here for now"))
+                        .on_hover_text(t("Shows the box on the main screen until monitors change; it still belongs to its own monitor"))
+                        .clicked()
+                    {
+                        show = Some(*id);
+                    }
+                });
+            }
+            if let Some(id) = show {
+                self.show_here_for_now(id);
+            }
+            if let Some(id) = hide {
+                self.hide_again(id);
+            }
+        }
         ui.add_space(6.0);
         // The area shown: one monitor, or all of them together.
         let screen = if view == 0 {
@@ -4643,7 +4686,10 @@ impl DeskApp {
         if self.monitors.is_empty() {
             return;
         }
-        let away: HashSet<u64> = self.layout.fences.iter().filter(|f| self.home_monitor(f).is_none()).map(|f| f.id).collect();
+        // Boxes no longer missing their monitor stop "visiting" the main screen.
+        let visiting: HashSet<u64> = self.layout.fences.iter().filter(|f| self.visiting.contains(&f.id) && self.home_monitor(f).is_none()).map(|f| f.id).collect();
+        self.visiting = visiting;
+        let away: HashSet<u64> = self.layout.fences.iter().filter(|f| self.home_monitor(f).is_none() && !self.visiting.contains(&f.id)).map(|f| f.id).collect();
         if away != self.away {
             if !away.is_empty() {
                 let names: Vec<&str> = self.layout.fences.iter().filter(|f| away.contains(&f.id)).map(|f| f.name.as_str()).collect();
@@ -4659,6 +4705,32 @@ impl DeskApp {
     /// is (not moved) and comes back when that monitor returns (its assignment is kept).
     fn relayout_monitors(&mut self) {
         self.relayout_monitors_except(&HashSet::new());
+    }
+
+    /// Shows a box whose monitor isn't connected on the main screen for now (at the same place
+    /// relative to the screen's corner, kept inside it). Its monitor assignment is kept, so it
+    /// goes back there when that monitor returns.
+    fn show_here_for_now(&mut self, id: u64) {
+        let Some(m) = self.monitors.iter().find(|m| m.primary).or(self.monitors.first()).map(|m| m.rect) else { return };
+        let Some(f) = self.layout.fences.iter_mut().find(|f| f.id == id) else { return };
+        let w = f.rect[2].min(m.width());
+        let h = (if f.expanded { f.rect[3] } else { ROLLED_HEIGHT }).min(m.height());
+        f.rect[0] = (m.min.x + f.monitor_offset[0]).clamp(m.min.x, (m.max.x - w).max(m.min.x));
+        f.rect[1] = (m.min.y + f.monitor_offset[1]).clamp(m.min.y, (m.max.y - h).max(m.min.y));
+        f.rect[2] = w;
+        storage::log_line(&format!("monitors: showing \"{}\" on the main screen for now", f.name));
+        self.visiting.insert(id);
+        self.away.remove(&id);
+        self.redraw_all = true;
+        self.place_box(id);
+        self.mark_dirty();
+    }
+
+    /// Hides a box shown "for now" again (its monitor still isn't connected).
+    fn hide_again(&mut self, id: u64) {
+        if self.visiting.remove(&id) {
+            self.update_away();
+        }
     }
 
     /// `relayout_monitors`, but boxes in `keep` stay where they are (already placed).
@@ -5662,7 +5734,13 @@ impl DeskApp {
             self.layout.setup_positions.insert(self.current_setup.clone(), map);
         }
         let saved = if per_setup { self.layout.setup_positions.get(&key).cloned() } else { None };
+        let new_setup = key != self.current_setup;
         self.current_setup = key;
+        // Monitors changed: boxes shown "for now" go back to their own monitor, or hide again.
+        if new_setup && !self.visiting.is_empty() {
+            self.visiting.clear();
+            self.redraw_all = true;
+        }
         // Boxes whose monitor isn't connected are hidden (and keep their place for when it is).
         self.update_away();
         match saved {
