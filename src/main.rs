@@ -30,6 +30,8 @@ mod search;
 #[cfg(windows)]
 mod fileops;
 #[cfg(windows)]
+mod droptarget;
+#[cfg(windows)]
 mod install;
 #[cfg(windows)]
 mod drawbox;

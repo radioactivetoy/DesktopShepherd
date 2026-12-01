@@ -78,7 +78,9 @@ These rules decide what goes in and what stays out.
 
 ### Icons
 
-- Select with a click, Ctrl/Shift or a rubber band; drag icons between boxes.
+- Select with a click, Ctrl/Shift or a rubber band; drag icons between boxes, or out to File
+  Explorer and other programs (they move or copy them, as from the desktop). Files dragged in
+  from other programs, archive tools like 7-Zip or NanaZip included, land on the desktop in that box.
 - Explorer-style Ctrl+C / Ctrl+X / Ctrl+V. Files copied anywhere (also from Explorer) paste into
   the box under the mouse.
 - F2 renames in place, Delete sends to the Recycle Bin, Enter opens, arrow keys move the selection.

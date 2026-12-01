@@ -575,6 +575,40 @@ fn send_to_bottom_with(desk: Option<windows::Win32::Foundation::HWND>, hwnd: isi
     }
 }
 
+/// True when the mouse is over another program's window (not the desktop, not one of ours):
+/// an icon dragged out of a box there is handed to that program (`droptarget::drag_out`).
+/// Click-through windows (our flying icon, shadows) are skipped by Windows itself.
+pub fn other_program_under_cursor() -> bool {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetClassNameW, GetCursorPos, GetWindowThreadProcessId, WindowFromPoint, GA_ROOT};
+        let mut p = POINT::default();
+        if GetCursorPos(&mut p).is_err() {
+            return false;
+        }
+        let h = WindowFromPoint(p);
+        if h.0.is_null() {
+            return false;
+        }
+        let root = GetAncestor(h, GA_ROOT);
+        let root = if root.0.is_null() { h } else { root };
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(root, Some(&mut pid));
+        if pid == std::process::id() {
+            return false;
+        }
+        let mut buf = [0u16; 32];
+        let n = GetClassNameW(root, &mut buf);
+        let class = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
+        class != "Progman" && class != "WorkerW"
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// True when the window in front is the desktop (Progman / WorkerW), e.g. right after a click on
 /// an empty part of the desktop. Only then may the app borrow the letter keys (see runloop.rs).
 pub fn foreground_is_desktop() -> bool {

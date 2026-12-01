@@ -210,3 +210,77 @@ pub fn paste_into(owner: isize, dest: String, done: impl FnOnce(Vec<String>) + S
         done(landed);
     });
 }
+
+/// Whether two paths are on the same drive (`C:\...`): Explorer moves a file dropped on the
+/// desktop from the same drive and copies it from another one (network paths: copied).
+pub fn same_drive(a: &str, b: &str) -> bool {
+    let drive = |p: &str| {
+        let c: Vec<char> = p.chars().take(2).collect();
+        (c.len() == 2 && c[1] == ':' && c[0].is_ascii_alphabetic()).then(|| c[0].to_ascii_lowercase())
+    };
+    matches!((drive(a), drive(b)), (Some(x), Some(y)) if x == y)
+}
+
+/// Files dropped on a box from another program (Explorer, 7-Zip...) that are not on the
+/// desktop yet: moves them into `dest` (a desktop folder) from the same drive and copies them
+/// from another one, like dropping them on the desktop in Explorer (files from archive
+/// tools were already copied out of their temporary folder by `droptarget`). Then calls `done`
+/// with the new paths.
+pub fn drop_into(files: Vec<String>, dest: String, done: impl FnOnce(Vec<String>) + Send + 'static) {
+    if files.is_empty() {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("drop".into()).spawn(move || {
+        let _com = ComGuard::new();
+        // Folders the drop target kept files from archive tools in (emptied by the move below).
+        let kept_dirs: std::collections::HashSet<std::path::PathBuf> = files
+            .iter()
+            .filter_map(|f| std::path::Path::new(f).parent().map(|p| p.to_path_buf()))
+            .filter(|p| p.parent().and_then(|g| g.file_name()).map(|n| n == "DesktopShepherd-drop").unwrap_or(false))
+            .collect();
+        let files: Vec<String> = files.into_iter().filter(|f| std::path::Path::new(f).exists()).collect();
+        let list = |d: &str| -> std::collections::HashSet<String> {
+            std::fs::read_dir(d).map(|rd| rd.flatten().map(|e| e.path().to_string_lossy().to_lowercase()).collect()).unwrap_or_default()
+        };
+        let before = list(&dest);
+        let flags = FOF_ALLOWUNDO | FOF_RENAMEONCOLLISION;
+        let (to_move, to_copy): (Vec<String>, Vec<String>) = files.into_iter().partition(|f| same_drive(f, &dest));
+        if !to_move.is_empty() {
+            let ok = file_op(FO_MOVE, &to_move, Some(&dest), flags);
+            crate::storage::log_line(&format!("drop: moving {to_move:?} to {dest}: ok={ok}"));
+        }
+        if !to_copy.is_empty() {
+            let ok = file_op(FO_COPY, &to_copy, Some(&dest), flags);
+            crate::storage::log_line(&format!("drop: copying {to_copy:?} to {dest}: ok={ok}"));
+        }
+        for d in kept_dirs {
+            let _ = std::fs::remove_dir(d); // only if empty
+        }
+        let landed: Vec<String> = std::fs::read_dir(&dest)
+            .map(|rd| rd.flatten().map(|e| e.path().to_string_lossy().to_string()).filter(|p| !before.contains(&p.to_lowercase())).collect())
+            .unwrap_or_default();
+        done(landed);
+    });
+}
+
+#[cfg(test)]
+mod drop_tests {
+    use super::same_drive;
+
+    #[test]
+    fn drive_comparison() {
+        assert!(same_drive(r"C:\Users\a\AppData\Local\Temp\7zE1\x.txt", r"c:\Users\a\Desktop"));
+        assert!(!same_drive(r"D:\x.txt", r"C:\Users\a\Desktop"));
+        assert!(!same_drive(r"\server\share\x.txt", r"C:\Users\a\Desktop"));
+    }
+}
+
+/// Copies files or folders into `dest` without any window (waits until done). Used while a
+/// drop is happening, so it must not show anything that needs a click.
+pub fn copy_silently(files: &[String], dest: &str) -> bool {
+    const FOF_SILENT: u16 = 0x04;
+    const FOF_NOCONFIRMATION: u16 = 0x10;
+    const FOF_NOERRORUI: u16 = 0x400;
+    file_op(FO_COPY, files, Some(dest), FOF_SILENT | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_RENAMEONCOLLISION)
+}
+

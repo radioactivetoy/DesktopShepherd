@@ -16,6 +16,12 @@ a missing monitor role: hidden, role kept, back when restored. Not yet tested wi
 `show_here_for_now` / `hide_again`; cleared when the monitor setup changes, never rebound so the
 assignment is kept). Also: a box window minimized by another program is shown again at once and its
 parked rect is never saved (`IsIconic` check at the start of the box pass in `host.rs`).
+Next (unreleased): drag and drop with other programs through OLE (`src/droptarget.rs`): boxes are
+`IDropTarget`s (WM_DROPFILES only as fallback); files in %TEMP% (archive tools unpack there only
+during the drop) are copied to %TEMP%DesktopShepherd-drop before `Drop` returns; files not on the
+desktop are moved (same drive) or copied onto it (`fileops::drop_into`, `Act::DropFiles`). Icons
+dragged out of a box over another program start `SHDoDragDrop` (`Act::DragOut`,
+`desktop::other_program_under_cursor`).
 1.0.5: release builds have the C runtime built in (`RUSTFLAGS=-C target-feature=+crt-static` in
 release.yml, plus a step that fails if the exe still names VCRUNTIME/MSVCP DLLs): winget's clean
 test machine has no Visual C++ runtime, so Windows showed "VCRUNTIME140.dll was not found" and

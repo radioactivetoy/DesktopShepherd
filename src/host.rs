@@ -520,6 +520,7 @@ impl Drop for Host {
             SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
             crate::desktop::unregister_box(self.hwnd.0 as isize);
             crate::shadow::destroy(self.hwnd.0 as isize);
+            crate::droptarget::unregister(self.hwnd);
             let _ = DestroyWindow(self.hwnd);
             if !p.is_null() {
                 drop(Arc::from_raw(p));
@@ -745,7 +746,22 @@ impl HostSystem {
             )?;
             let shared = Arc::new(Mutex::new(Shared { no_activate: true, is_box: true, ..Default::default() }));
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, Arc::into_raw(shared.clone()) as isize);
-            DragAcceptFiles(hwnd, true);
+            // Files dragged in from other programs: Windows' standard drag and drop (needed for
+            // archive tools), or the older WM_DROPFILES if that can't be set up.
+            let on_drop_shared = shared.clone();
+            let registered = crate::droptarget::register(
+                hwnd,
+                Box::new(move |files| {
+                    if let Ok(mut s) = on_drop_shared.lock() {
+                        s.dropped.extend(files);
+                        s.dirty = true;
+                    }
+                    wake();
+                }),
+            );
+            if !registered {
+                DragAcceptFiles(hwnd, true);
+            }
             let made = match &self.compositor {
                 Some(c) => Self::glass_layers(c, &self.renderer, hwnd, rect_px).map(|(sc, g)| (sc, Some(g))),
                 None => self.renderer.create_swapchain_for_hwnd(hwnd, rect_px[2].max(1) as u32, rect_px[3].max(1) as u32).map(|sc| (sc, None)),

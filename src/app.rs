@@ -37,6 +37,11 @@ enum Act {
     /// An item was opened from a box (counts for 'Sort by times opened').
     Opened(String),
     MoveItem { path: String, to: u64, tab: usize },
+    /// Files dropped on a box from another program: desktop items are placed in the box, others
+    /// are first moved or copied onto the desktop (like dropping them there in Explorer).
+    DropFiles { paths: Vec<String>, to: u64, tab: usize },
+    /// Icons dragged out of box `from` over another program's window: Windows' drag takes over.
+    DragOut { from: u64, paths: Vec<String> },
     MoveToNewFence { path: String },
     NewFence { auto: bool },
     NewWidget(&'static str),
@@ -725,6 +730,48 @@ impl DeskApp {
                         f.tabs[t].items.push(path);
                     }
                     self.mark_dirty();
+                }
+                Act::DragOut { from, paths } => {
+                    // Windows runs the drag from here until the mouse is released (the other
+                    // program moves, copies or links the files; the desktop watcher then updates
+                    // the boxes). The box keeps them unless they were moved away.
+                    #[cfg(windows)]
+                    if let Some(hwnd) = self.hosts.as_ref().and_then(|h| h.hwnd(from)) {
+                        crate::droptarget::drag_out(hwnd, &paths);
+                        let _ = self.scan_wake.send(());
+                    }
+                    #[cfg(not(windows))]
+                    let _ = (from, paths);
+                    self.redraw_all = true;
+                }
+                Act::DropFiles { paths, to, tab } => {
+                    // An auto-sort box collects every desktop item no other box holds: there the
+                    // items only leave the boxes they were in (box 0 = none).
+                    let to = if self.layout.fences.iter().any(|f| f.id == to && f.auto_sort) { 0 } else { to };
+                    let dirs: Vec<String> = desktop::desktop_dirs().iter().map(|d| d.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase()).collect();
+                    let on_desktop = |p: &str| {
+                        self.items.contains_key(&p.to_lowercase())
+                            || std::path::Path::new(p).parent().map(|d| dirs.contains(&d.to_string_lossy().to_lowercase())).unwrap_or(false)
+                    };
+                    let (here, outside): (Vec<String>, Vec<String>) = paths.into_iter().partition(|p| on_desktop(p));
+                    for path in here {
+                        self.actions.push(Act::MoveItem { path, to, tab });
+                    }
+                    #[cfg(windows)]
+                    if let (false, Some(dest)) = (outside.is_empty(), desktop::desktop_dirs().into_iter().next()) {
+                        storage::log_line(&format!("dropped from outside the desktop: {} item(s), moved or copied onto it", outside.len()));
+                        let wake = self.scan_wake.clone();
+                        let landed = self.pasted.clone();
+                        crate::fileops::drop_into(outside, dest.to_string_lossy().to_string(), move |paths| {
+                            if let Ok(mut l) = landed.lock() {
+                                l.extend(paths.into_iter().map(|p| (p, to, tab)));
+                            }
+                            let _ = wake.send(());
+                            crate::runloop::wake_after(Duration::ZERO);
+                        });
+                    }
+                    #[cfg(not(windows))]
+                    let _ = outside;
                 }
                 Act::MoveToNewFence { path } => {
                     for f in &mut self.layout.fences {
@@ -2017,14 +2064,13 @@ fn fence_window(
         }
     }
 
-    // Files dragged in from Explorer join the current tab.
+    // Files dragged in from another program (Explorer, 7-Zip...) join the current tab; ones not on
+    // the desktop yet are moved or copied there first (`Act::DropFiles`).
     let dropped: Vec<String> = ctx.input(|i| {
         i.raw.dropped_files.iter().filter_map(|f| f.path.as_ref().map(|p| p.to_string_lossy().to_string())).collect()
     });
-    if !dropped.is_empty() && !fence.auto_sort && fence.widget.is_none() && fence.folder.is_none() {
-        for p in dropped {
-            actions.push(Act::MoveItem { path: p, to: fence.id, tab: fence.sel_tab });
-        }
+    if !dropped.is_empty() && fence.widget.is_none() && fence.folder.is_none() {
+        actions.push(Act::DropFiles { paths: dropped, to: fence.id, tab: fence.sel_tab });
         wake = true;
     }
     let hovering_files = ctx.input(|i| !i.raw.hovered_files.is_empty());
@@ -2508,6 +2554,21 @@ fn fence_window(
                                 let top = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, ui.id().with("dragbadge")));
                                 top.rect_filled(r, egui::CornerRadius::same(4), Color32::from_rgba_unmultiplied(40, 40, 44, 230));
                                 top.galley(r.min + Vec2::new(6.0, 3.0), g, Color32::WHITE);
+                            }
+                        }
+                        // Dragged out over another program's window (File Explorer, mail...): hand the
+                        // files to Windows' own drag, so that program can take them.
+                        if resp.dragged() && st.item_drag.is_some() {
+                            let h = if fence.expanded { fence.rect[3] } else { ROLLED_HEIGHT };
+                            let here = Rect::from_min_size(Pos2::new(fence.rect[0], fence.rect[1]), Vec2::new(fence.rect[2], h));
+                            let outside = desktop::cursor_points(desktop::system_scale()).map(|c| !here.contains(c)).unwrap_or(false);
+                            if outside && desktop::other_program_under_cursor() {
+                                if let Some(img) = st.drag_image.take() {
+                                    img.destroy();
+                                }
+                                if let Some((from, paths)) = st.item_drag.take() {
+                                    actions.push(Act::DragOut { from, paths });
+                                }
                             }
                         }
                         if resp.drag_stopped() {

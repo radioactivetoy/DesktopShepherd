@@ -141,7 +141,8 @@ is no smaller, so the debug build, which is opt-level 3, is fine for daily use.)
 - Raised look (bevel round the inner edge plus sheen, `Fence.raised`) → `fence_view.rs` `paint_raised`, switch in the Personalize window (`show_personalize`); also drawn on glass boxes.
 - Windows' right-click menu → `src/shellmenu.rs`.
 - Typing on the desktop → `runloop.rs` `set_typing_keys` + `app.rs` `type_ahead`.
-- Icon selection/drag/drop → `app.rs` `fence_window`, `ghost::begin_icon_drag`.
+- Icon selection/drag/drop → `app.rs` `fence_window`, `ghost::begin_icon_drag`; drag and drop with other
+  programs (both ways, OLE) → `src/droptarget.rs`.
 - Monitor handling → `app.rs` (bind/relayout), `desktop::monitors`.
 - Snapping (incl. optional grid) → `src/snap.rs` (+ `snap_targets` in `app.rs`).
 - Releases: `.github/workflows/release.yml` (tag vX.Y.Z = GitHub Release with installer and
