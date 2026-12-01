@@ -99,6 +99,10 @@ These rules decide what goes in and what stays out.
   in that program.
 - File extensions show or hide as set in File Explorer; shortcuts never show ".lnk" (can be changed
   in Settings).
+- Windows' own desktop icons (Recycle Bin, This PC, your user folder, Network, Control Panel) appear
+  in boxes when they are switched on in Windows' "Desktop icon settings". They open, have their own
+  right-click menu (Empty Recycle Bin...), and files dropped on the Recycle Bin are deleted (Ctrl+Z
+  brings them back). The Recycle Bin shows empty or full.
 - No file is ever hidden: with Windows' icons hidden and no auto-sort box, anything that lands on
   the desktop outside a box (a download, an installer's shortcut) goes to a box you pick in
   Settings (default: the first box you made), with a short note.

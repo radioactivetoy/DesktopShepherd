@@ -566,12 +566,11 @@ pub fn on_app_copydata(lp: LPARAM) -> LRESULT {
         if let Some((REQ_RESULT, text)) = copy_data_text(lp) {
             if let Some((code, path)) = text.split_once('\0') {
                 if let Ok(code) = code.parse::<u32>() {
-                    if code > 0 {
-                        if let Ok(mut d) = DONE.lock() {
-                            d.push((code, path.to_string()));
-                        }
-                        crate::runloop::wake_after(std::time::Duration::ZERO);
+                    // (0 = no DesktopShepherd entry: the desktop is just read again.)
+                    if let Ok(mut d) = DONE.lock() {
+                        d.push((code, path.to_string()));
                     }
+                    crate::runloop::wake_after(std::time::Duration::ZERO);
                 }
             }
             return LRESULT(1);
@@ -772,7 +771,9 @@ pub fn run_server(args: &[String]) -> i32 {
                         0
                     }
                 };
-                if chosen > 0 && main != 0 {
+                // Always tell the app the menu closed: a Windows command (Empty Recycle Bin, Delete,
+                // Rename...) may have changed the desktop, which is then read again.
+                if main != 0 {
                     let clicked = paths.first().cloned().unwrap_or_default();
                     let _ = copy_data(main, REQ_RESULT, &format!("{chosen}\0{clicked}"), 2000);
                 }

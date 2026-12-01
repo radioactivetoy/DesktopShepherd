@@ -49,6 +49,8 @@ enum Act {
     PrepareMenu { from: u64, path: String },
     /// Files dropped onto a program's icon: that program opens them.
     OpenWith { program: String, paths: Vec<String> },
+    /// Files dropped on the Recycle Bin: to the Recycle Bin (can be undone).
+    RecycleFiles(Vec<String>),
     /// Box menu > Paste / Paste shortcut into this box.
     PasteHere { into: u64, shortcut: bool },
     /// Undo the last file operation (Ctrl+Z, box menu > Undo).
@@ -770,6 +772,7 @@ impl DeskApp {
                 }
                 Act::NewFile { folder, in_box } => self.create_new(folder, in_box),
                 Act::DragOut { from, paths } => {
+                    let paths: Vec<String> = paths.into_iter().filter(|p| !desktop::is_virtual(p)).collect();
                     // Windows runs the drag from here until the mouse is released (the other
                     // program moves, copies or links the files; the desktop watcher then updates
                     // the boxes). The box keeps them unless they were moved away.
@@ -1056,6 +1059,16 @@ impl DeskApp {
                 }
                 Act::PasteHere { into, shortcut } => self.paste_files(Some(into), shortcut),
                 Act::Undo => self.undo_last(),
+                Act::RecycleFiles(paths) => {
+                    let paths: Vec<String> = paths.into_iter().filter(|p| !desktop::is_virtual(p)).collect();
+                    #[cfg(windows)]
+                    if !paths.is_empty() {
+                        let wake = self.scan_wake.clone();
+                        crate::fileops::recycle(paths, move || {
+                            let _ = wake.send(());
+                        });
+                    }
+                }
                 Act::OpenWith { program, paths } => {
                     #[cfg(windows)]
                     crate::fileops::open_with(&program, &paths);
@@ -1171,6 +1184,13 @@ impl DeskApp {
         // ---- inputs from background threads and the tray icon
         let mut changed_files = false;
         while let Ok(found) = self.scan_rx.try_recv() {
+            // The Recycle Bin went from empty to full or back: fetch its picture again.
+            let bin = desktop::RECYCLE_BIN.to_lowercase();
+            let was = self.items.get(&bin).map(|i| i.size > 0);
+            let now = found.get(&bin).map(|i| i.size > 0);
+            if was.is_some() && now.is_some() && was != now {
+                self.icons.forget(desktop::RECYCLE_BIN);
+            }
             self.items = found;
             self.items_rev = self.items_rev.wrapping_add(1);
             changed_files = true;
@@ -1704,6 +1724,7 @@ impl DeskApp {
         // also have renamed, deleted or added files: read the desktop again either way.
         #[cfg(windows)]
         for (id, clicked) in crate::shellmenu::take_done() {
+            self.menu_fallback = None; // the menu helper answered
             if let Some((p, paths, targets)) = self.menu_ctx.clone().filter(|c| c.0 == clicked) {
                 match id {
                     1 => {
@@ -2194,6 +2215,7 @@ fn fence_window(
         let (op, spot): (u8, Option<Spot>) = (0, None);
         match spot {
             Some(Spot::Program(program)) => actions.push(Act::OpenWith { program, paths: dropped }),
+            Some(Spot::RecycleBin) => actions.push(Act::RecycleFiles(dropped)),
             Some(Spot::Folder(dir)) => actions.push(Act::DropFiles { paths: dropped, to: fence.id, tab: fence.sel_tab, op, folder: Some(dir) }),
             None => actions.push(Act::DropFiles { paths: dropped, to: fence.id, tab: fence.sel_tab, op, folder: fence.folder.clone() }),
         }
@@ -2769,6 +2791,7 @@ fn fence_window(
                                         }
                                         // Onto a program: it opens them.
                                         Spot::Program(program) => actions.push(Act::OpenWith { program, paths }),
+                                        Spot::RecycleBin => actions.push(Act::RecycleFiles(paths)),
                                     }
                                     dropped_into = true;
                                 } else if let Some(at) = desktop::cursor_points(desktop::system_scale()) {
@@ -2825,7 +2848,7 @@ fn fence_window(
                         // Resting on an icon: its name, type, size and date modified, like the desktop.
                         if resp.hovered() {
                             #[cfg(windows)]
-                            let tip = format!("{}\n{}", it.name, crate::fileops::info_tip(&it.path, &it.ext, it.is_dir, it.size, it.modified));
+                            let tip = if desktop::is_virtual(&it.path) { it.name.clone() } else { format!("{}\n{}", it.name, crate::fileops::info_tip(&it.path, &it.ext, it.is_dir, it.size, it.modified)) };
                             #[cfg(not(windows))]
                             let tip = it.name.clone();
                             resp.on_hover_text_at_pointer(tip.trim_end());
@@ -2950,6 +2973,8 @@ fn fence_window(
         use crate::droptarget::Target;
         let target = if fence.widget.is_some() {
             Target::Refuse
+        } else if drop_folder == Some(Spot::RecycleBin) {
+            Target::RecycleBin
         } else if let Some(Spot::Program(p)) = &drop_folder {
             Target::Program(p.clone())
         } else if let Some(f) = drop_folder.and_then(|s| if let Spot::Folder(f) = s { Some(f) } else { None }).or_else(|| fence.folder.clone()) {
@@ -2980,6 +3005,8 @@ fn drop_op_code(op: crate::droptarget::DropOp) -> u8 {
 pub enum Spot {
     Folder(String),
     Program(String),
+    /// The Recycle Bin: dropped files are deleted (to the Recycle Bin, can be undone).
+    RecycleBin,
 }
 
 /// What dropping files on this icon does, like on the desktop: into a folder (a folder icon, or
@@ -2987,6 +3014,10 @@ pub enum Spot {
 /// shortcut to one). None for other icons. A shortcut not read yet counts as none (it is read in
 /// the background and the box drawn again).
 fn drop_spot(it: &DeskItem) -> Option<Spot> {
+    // Of Windows' own desktop icons only the Recycle Bin takes files (This PC, Network... don't).
+    if desktop::is_virtual(&it.path) {
+        return (it.path == desktop::RECYCLE_BIN).then_some(Spot::RecycleBin);
+    }
     if it.is_dir {
         return Some(Spot::Folder(it.path.clone()));
     }
@@ -5983,6 +6014,8 @@ impl DeskApp {
                 }
             }
         }
+        // The Recycle Bin can't be copied, cut, deleted or dragged out.
+        v.retain(|p| !desktop::is_virtual(p));
         v
     }
 
@@ -6105,7 +6138,9 @@ impl DeskApp {
         if !from_auto {
             extras.push(Extra { id: 1, label: t("Remove from this box").into(), sub: false });
         }
-        extras.push(Extra { id: 3, label: t("Open file location").into(), sub: false });
+        if !desktop::is_virtual(path) {
+            extras.push(Extra { id: 3, label: t("Open file location").into(), sub: false });
+        }
         (paths, extras, targets.iter().map(|t| t.0).collect())
     }
 
@@ -6215,7 +6250,7 @@ impl DeskApp {
     /// Alt+Enter: Windows' Properties window for the selected item.
     fn show_properties(&mut self) {
         #[cfg(windows)]
-        if let Some(p) = self.ui.selected.clone() {
+        if let Some(p) = self.ui.selected.clone().filter(|p| !desktop::is_virtual(p)) {
             crate::fileops::show_properties(&p);
         }
     }
@@ -6223,6 +6258,9 @@ impl DeskApp {
     /// F2: a small window to rename the selected item.
     fn start_rename(&mut self) {
         let Some(p) = self.ui.selected.clone() else { return };
+        if desktop::is_virtual(&p) {
+            return; // the Recycle Bin keeps its name
+        }
         let Some(it) = self.items.get(&p.to_lowercase()) else { return };
         if let Some((box_id, _, _)) = self.active_box() {
             self.ui.icon_rename = Some(IconRename { path: it.path.clone(), box_id, text: it.name.clone(), selected_once: false, had_focus: false, select_chars: name_part_chars(&it) });

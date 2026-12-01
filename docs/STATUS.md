@@ -54,7 +54,15 @@ back, restores from the Recycle Bin (`restore_from_recycle_bin`, "undelete" verb
 undo is not usable from another process (tested). Extensions follow HideFileExt (read each scan);
 `Settings.hide_shortcut_ext` (default on). F2 selects the name without a shown extension. Info tips
 (`fileops::info_tip`), Ctrl+wheel icon size, drop onto programs (`Spot::Program`, `fileops::open_with`),
-box menu Paste / Paste shortcut / Undo. Not done yet: a Recycle Bin item in boxes.
+box menu Paste / Paste shortcut / Undo.
+Windows' desktop icons: `desktop::shell_desktop_items` adds This PC, user folder, Network, Recycle Bin and
+Control Panel (shell names "::{CLSID}", `is_virtual`) when shown in HideDesktopIcons\NewStartPanel
+(0 shown; not set = Windows' default, only the Recycle Bin). Names from the shell; icons via
+SHCreateItemFromParsingName; open via "shell:::{CLSID}"; the menu server shows their real menu; file
+operations skip them (`selected_paths`, rename, drag out); only the Recycle Bin takes drops
+(`Spot::RecycleBin`, `Act::RecycleFiles`). Its item `size` = items in the bin (SHQueryRecycleBin, read
+each scan); empty<->full makes the icon reload (`IconCache::forget`). The menu server now reports every
+closed menu, so the desktop is read again after Windows commands (Empty Recycle Bin, Delete...).
 1.0.5: release builds have the C runtime built in (`RUSTFLAGS=-C target-feature=+crt-static` in
 release.yml, plus a step that fails if the exe still names VCRUNTIME/MSVCP DLLs): winget's clean
 test machine has no Visual C++ runtime, so Windows showed "VCRUNTIME140.dll was not found" and

@@ -283,3 +283,11 @@ mod platform {
         None
     }
 }
+
+impl IconCache {
+    /// Forgets one item's icon so it is fetched again (the Recycle Bin went empty or full).
+    pub fn forget(&mut self, path: &str) {
+        let key = path.to_lowercase();
+        self.slots.retain(|p, _| p.to_lowercase() != key);
+    }
+}

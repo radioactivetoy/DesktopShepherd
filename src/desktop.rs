@@ -146,6 +146,10 @@ pub fn scan(extra: &[String]) -> HashMap<String, DeskItem> {
             out.insert(key, it);
         }
     }
+    // Windows' own desktop icons that are switched on (This PC, Recycle Bin...).
+    for it in shell_desktop_items() {
+        out.insert(it.path.to_lowercase(), it);
+    }
     out
 }
 
@@ -166,8 +170,9 @@ pub fn open_item(path: &str) {
             // in advance (it may hand the file to an already-running one).
             let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(windows::Win32::UI::WindowsAndMessaging::ASFW_ANY);
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-            let file = HSTRING::from(path.as_str());
-            let dir = Path::new(&path).parent().map(|p| HSTRING::from(p.as_os_str())).unwrap_or_default();
+            // The Recycle Bin (a shell item, no file) opens through its shell name.
+            let file = if is_virtual(&path) { HSTRING::from(format!("shell:{path}")) } else { HSTRING::from(path.as_str()) };
+            let dir = if is_virtual(&path) { HSTRING::new() } else { Path::new(&path).parent().map(|p| HSTRING::from(p.as_os_str())).unwrap_or_default() };
             let r = ShellExecuteW(
                 HWND::default(),
                 w!("open"),
@@ -1725,4 +1730,127 @@ mod icon_position_tests {
         println!("scale {} monitors {:?}", super::system_scale(), super::monitors());
         println!("{:?}", r);
     }
+}
+
+/// The Recycle Bin's shell name. Like Windows' other desktop icons (This PC, Network...) it has no
+/// file path, but icons, its menu and opening it all
+/// work through this name (like on the desktop).
+pub const RECYCLE_BIN: &str = "::{645FF040-5081-101B-9F08-00AA002F954E}";
+
+/// Whether a desktop item is a shell item without a file behind it (Recycle Bin, This PC...): file
+/// operations (rename, delete, copy, drag out) don't apply to it.
+pub fn is_virtual(path: &str) -> bool {
+    path.starts_with("::{")
+}
+
+/// Windows' own desktop icons (Settings > Personalization > Themes > Desktop icon settings):
+/// shell name, and whether Windows shows it when the setting was never changed.
+const SHELL_DESKTOP_ICONS: [(&str, bool); 5] = [
+    ("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}", false), // This PC
+    ("::{59031A47-3F72-44A7-89C5-5595FE6B30EE}", false), // the person's own folder
+    ("::{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}", false), // Network
+    (RECYCLE_BIN, true),                                 // Recycle Bin
+    ("::{5399E694-6CE5-4D6C-8FCE-1D8870FDCBA0}", false), // Control Panel
+];
+
+/// Whether Windows shows this desktop icon (its "Desktop icon settings" switch; 0 = shown,
+/// 1 = hidden, not set = Windows' default).
+fn shell_icon_shown(name: &str, default: bool) -> bool {
+    #[cfg(windows)]
+    unsafe {
+        use windows::core::{w, HSTRING};
+        use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+        let mut v: u32 = 0;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        let value = HSTRING::from(name.trim_start_matches("::"));
+        let found = RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\HideDesktopIcons\\NewStartPanel"),
+            &value,
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut v as *mut u32 as *mut _),
+            Some(&mut size),
+        )
+        .is_ok();
+        if found {
+            v == 0
+        } else {
+            default
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (name, default);
+        false
+    }
+}
+
+/// How many items are in the Recycle Bin (all drives); 0 when it can't be read.
+pub fn recycle_bin_count() -> u64 {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::UI::Shell::{SHQueryRecycleBinW, SHQUERYRBINFO};
+        let mut info = SHQUERYRBINFO { cbSize: std::mem::size_of::<SHQUERYRBINFO>() as u32, ..Default::default() };
+        if SHQueryRecycleBinW(None, &mut info).is_ok() {
+            return info.i64NumItems.max(0) as u64;
+        }
+        0
+    }
+    #[cfg(not(windows))]
+    {
+        0
+    }
+}
+
+/// A shell item's name in the person's language, from Windows (remembered).
+fn shell_name(name: &str) -> String {
+    static NAMES: std::sync::Mutex<Option<HashMap<String, String>>> = std::sync::Mutex::new(None);
+    if let Some(n) = NAMES.lock().ok().and_then(|m| m.as_ref().and_then(|m| m.get(name).cloned())) {
+        return n;
+    }
+    #[allow(unused_mut)]
+    let mut shown = String::new();
+    #[cfg(windows)]
+    unsafe {
+        use windows::core::HSTRING;
+        use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_APARTMENTTHREADED};
+        use windows::Win32::UI::Shell::{IShellItem, SHCreateItemFromParsingName, SIGDN_NORMALDISPLAY};
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        if let Ok(item) = SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(name), None) {
+            if let Ok(n) = item.GetDisplayName(SIGDN_NORMALDISPLAY) {
+                shown = n.to_string().unwrap_or_default();
+                CoTaskMemFree(Some(n.0 as *const _));
+            }
+        }
+    }
+    if !shown.is_empty() {
+        if let Ok(mut m) = NAMES.lock() {
+            m.get_or_insert_with(Default::default).insert(name.to_string(), shown.clone());
+        }
+    }
+    shown
+}
+
+/// Windows' desktop icons switched on in "Desktop icon settings" (This PC, the person's folder,
+/// Network, Recycle Bin, Control Panel), as desktop items. The Recycle Bin's `size` holds how
+/// many items it has, so its picture (empty / full) is drawn again when that changes.
+fn shell_desktop_items() -> Vec<DeskItem> {
+    SHELL_DESKTOP_ICONS
+        .iter()
+        .filter(|(name, default)| shell_icon_shown(name, *default))
+        .filter_map(|(name, _)| {
+            let shown = shell_name(name);
+            (!shown.is_empty()).then(|| DeskItem {
+                path: name.to_string(),
+                name: shown,
+                category: Category::of("", true),
+                ext: String::new(),
+                is_dir: true,
+                on_desktop: true,
+                size: if *name == RECYCLE_BIN { recycle_bin_count() } else { 0 },
+                modified: 0,
+            })
+        })
+        .collect()
 }

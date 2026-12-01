@@ -39,6 +39,8 @@ pub enum Target {
     Folder(String),
     /// Onto a program (or a shortcut to one): it opens them.
     Program(String),
+    /// Onto the Recycle Bin: deleted (to the Recycle Bin).
+    RecycleBin,
     /// Not here (widgets).
     Refuse,
 }
@@ -249,6 +251,11 @@ impl BoxDropTarget_Impl {
         let (dest, folder) = match target_of(self.id) {
             Target::Refuse => return (None, None),
             Target::Folder(f) => (f.clone(), Some(crate::app::Spot::Folder(f))),
+            // The pointer says "move", as when dragging onto the Recycle Bin on the desktop.
+            Target::RecycleBin => {
+                let op = if s.allowed & DROPEFFECT_MOVE.0 != 0 { Some(DropOp::Move) } else if s.allowed & DROPEFFECT_COPY.0 != 0 { Some(DropOp::Copy) } else { None };
+                return (op, Some(crate::app::Spot::RecycleBin));
+            }
             // A program opens them (the pointer shows "copy", as File Explorer's does).
             Target::Program(p) => {
                 let op = if s.allowed & DROPEFFECT_COPY.0 != 0 { Some(DropOp::Copy) } else if s.allowed & DROPEFFECT_LINK.0 != 0 { Some(DropOp::Link) } else { None };
@@ -323,7 +330,7 @@ impl IDropTarget_Impl for BoxDropTarget_Impl {
         let (mut op, folder) = self.decide(keys.0);
         // Dragged with the right button: ask, like File Explorer (the usual action in bold).
         let (right, allowed) = { let s = self.state.borrow(); (s.right, s.allowed) };
-        let to_program = matches!(folder, Some(crate::app::Spot::Program(_)));
+        let to_program = matches!(folder, Some(crate::app::Spot::Program(_)) | Some(crate::app::Spot::RecycleBin));
         if let (true, Some(usual), false) = (right, op, to_program) {
             op = right_drop_menu(pt, usual, allowed);
         }
