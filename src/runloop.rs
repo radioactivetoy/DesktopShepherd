@@ -443,7 +443,8 @@ unsafe extern "system" fn main_wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) 
                 push_new_request(String::from_utf8_lossy(bytes).to_string());
                 return LRESULT(1);
             }
-            LRESULT(0)
+            // Otherwise: the menu server's answer (the DesktopShepherd entry chosen in Windows' menu).
+            crate::shellmenu::on_app_copydata(lp)
         }
         // Windows' accent colour or theme changed.
         0x0320 | WM_SETTINGCHANGE => {

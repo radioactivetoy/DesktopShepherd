@@ -139,7 +139,10 @@ is no smaller, so the debug build, which is opt-level 3, is fine for daily use.)
   is in `runloop.rs` (`SEARCH_HOTKEYS`, `take_search_request`).
 - Drop shadow -> `src/shadow.rs`: separate click-through layered window under each box, only exists when `Fence.shadow` is on (synced from the box pass in `app.rs`, restacked in `desktop::send_to_bottom`).
 - Raised look (bevel round the inner edge plus sheen, `Fence.raised`) → `fence_view.rs` `paint_raised`, switch in the Personalize window (`show_personalize`); also drawn on glass boxes.
-- Windows' right-click menu → `src/shellmenu.rs`.
+- Windows' right-click menu → `src/shellmenu.rs`: one long-lived helper process (`--shell-menu-server`,
+  started 20 s after start, ~20 MB) keeps other programs' menu add-ons loaded; requests go by WM_COPYDATA,
+  the menu is built ahead (`PrepareMenu`: mouse rests 0.4 s on an icon or right button down) so it opens at
+  once; a new right-click closes an open menu first. The one-off `--shell-menu` helper is only a fallback.
 - Typing on the desktop → `runloop.rs` `set_typing_keys` + `app.rs` `type_ahead`.
 - Icon selection/drag/drop → `app.rs` `fence_window`, `ghost::begin_icon_drag`; drag and drop with other
   programs (both ways, OLE) → `src/droptarget.rs`.

@@ -95,7 +95,8 @@ These rules decide what goes in and what stays out.
   the desktop outside a box (a download, an installer's shortcut) goes to a box you pick in
   Settings (default: the first box you made), with a short note.
 - Windows' own right-click menu ("More options" shows the full one with 7-Zip, Send to, Open
-  with...). It runs in a short-lived helper process, never inside Explorer.
+  with...). It runs in a separate helper process (never inside Explorer) that keeps it ready, so it
+  opens at once.
 - Type to jump: with the desktop in front, type a letter to jump to the next icon starting with
   it. Alternatively typing starts a quick search, or does nothing (Settings).
 - Icon names wrap at word boundaries.

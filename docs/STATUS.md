@@ -37,6 +37,10 @@ Folder shortcuts (.lnk to a folder, e.g. a NAS share) take drops too (`fileops::
 .lnk only, cached in `UiState.link_dirs`), also icons dragged inside the same box (`UiState.drag_into`);
 an icon dropped on empty space in a hand-sorted box moves to the end; Ctrl+Shift+N uses the box under
 the mouse (`box_under_mouse`).
+Right-click menu speed: a new helper per click spent 0.5-1.2 s loading menu add-ons (QueryContextMenu),
+and even warm ~240 ms; now one menu server process stays running (`shellmenu::run_server`, ~20 MB private,
+quits when the app's window is gone), builds the menu ahead (`REQ_PREPARE`, kept 60 s) and shows it on
+release; one menu at a time (`EndMenu` on a newer request). `DESKTOPSHEPHERD_DEBUG_MENU=1` logs the timings.
 1.0.5: release builds have the C runtime built in (`RUSTFLAGS=-C target-feature=+crt-static` in
 release.yml, plus a step that fails if the exe still names VCRUNTIME/MSVCP DLLs): winget's clean
 test machine has no Visual C++ runtime, so Windows showed "VCRUNTIME140.dll was not found" and

@@ -44,6 +44,9 @@ enum Act {
     DragOut { from: u64, paths: Vec<String> },
     /// A new folder (or text file) in box `in_box` (0 = the default box), then its name is edited.
     NewFile { folder: bool, in_box: u64 },
+    /// Build Windows' right-click menu for an icon ahead (the mouse rests on it, or the right
+    /// button went down), so it opens at once.
+    PrepareMenu { from: u64, path: String },
     MoveToNewFence { path: String },
     NewFence { auto: bool },
     NewWidget(&'static str),
@@ -96,6 +99,8 @@ struct UiState {
     drag_into: Option<String>,
     /// Shortcut path (lower case) -> the folder it points to (None = not a folder): read once.
     link_dirs: HashMap<String, Option<String>>,
+    /// The icon the mouse rests on: path, since when, and whether its menu was prepared.
+    menu_hover: Option<(String, Instant, bool)>,
     /// Selection rectangle in progress: box id and where it started (window points).
     band: Option<(u64, Pos2)>,
     /// The icon picture flying with the mouse during an icon drag (window handle).
@@ -324,6 +329,8 @@ pub struct DeskApp {
     pending_rename: Option<(String, Instant)>,
     /// The desktop read (`items_rev`) last checked for items in no box (`adopt_loose_items`).
     adopted_rev: u64,
+    /// The menu server was started ahead of the first right-click.
+    menu_warmed: bool,
     /// The virtual desktop last seen (index).
     vdesk_seen: Option<usize>,
     /// The desktop menu entries were written for this run.
@@ -607,6 +614,7 @@ impl DeskApp {
             note: None,
             pending_rename: None,
             adopted_rev: u64::MAX,
+            menu_warmed: false,
             vdesk_seen: None,
             desktop_menu_applied: None,
             ta_buf: String::new(),
@@ -633,6 +641,8 @@ impl DeskApp {
 
     /// Before the program ends (quit, Windows shutting down): save and give the icons back.
     pub fn shutdown(&mut self) {
+        #[cfg(windows)]
+        crate::shellmenu::stop_server();
         if self.dirty_at.is_some() {
             self.save_now();
         }
@@ -1015,40 +1025,28 @@ impl DeskApp {
                     }
                 }
                 Act::ItemMenu { from, path } => {
-                    let key = path.to_lowercase();
-                    let mut paths = vec![path.clone()];
-                    if self.ui.selection.contains(&key) {
-                        for k in self.ui.selection.iter().filter(|k| **k != key) {
-                            if let Some(it) = self.items.get(k) {
-                                paths.push(it.path.clone());
-                            }
-                        }
-                    }
-                    let from_auto = self.layout.fences.iter().find(|f| f.id == from).map(|f| f.auto_sort).unwrap_or(false);
-                    let targets: Vec<(u64, String)> = self
-                        .layout
-                        .fences
-                        .iter()
-                        .filter(|f| !f.auto_sort && f.widget.is_none() && f.folder.is_none() && (f.id != from || from_auto))
-                        .map(|f| (f.id, f.name.clone()))
-                        .collect();
                     #[cfg(windows)]
                     {
-                        use crate::shellmenu::Extra;
-                        let mut extras: Vec<Extra> = targets.iter().enumerate().map(|(i, (_, n))| Extra { id: 100 + i as u32, label: n.clone(), sub: true }).collect();
-                        extras.push(Extra { id: 99, label: t("New box").into(), sub: true });
-                        if !from_auto {
-                            extras.push(Extra { id: 1, label: t("Remove from this box").into(), sub: false });
-                        }
-                        extras.push(Extra { id: 3, label: t("Open file location").into(), sub: false });
+                        let (paths, extras, targets) = self.item_menu_parts(from, &path);
                         if crate::shellmenu::spawn(&paths, &extras) {
-                            self.menu_ctx = Some((path.clone(), paths, targets.iter().map(|t| t.0).collect()));
+                            self.menu_ctx = Some((path.clone(), paths, targets));
                         } else {
                             // The helper couldn't start: DesktopShepherd' own menu instead.
                             let at = desktop::cursor_points(desktop::system_scale()).unwrap_or_default();
                             self.ui.menu = Some(OpenMenu { target: MenuTarget::Item(from, path.clone()), page: MenuPage::Main, at, size: Vec2::new(270.0, 120.0), frames: 0, was_focused: false, rounded: false });
                         }
                     }
+                    #[cfg(not(windows))]
+                    let _ = (from, path);
+                }
+                Act::PrepareMenu { from, path } => {
+                    #[cfg(windows)]
+                    {
+                        let (paths, extras, _) = self.item_menu_parts(from, &path);
+                        crate::shellmenu::prepare(&paths, &extras);
+                    }
+                    #[cfg(not(windows))]
+                    let _ = (from, path);
                 }
                 Act::NewFolderBox => {
                     #[cfg(windows)]
@@ -1227,6 +1225,19 @@ impl DeskApp {
             let on = self.layout.settings.desktop_menu;
             self.desktop_menu_applied = Some(on);
             let _ = std::thread::Builder::new().name("desktop-menu".into()).spawn(move || desktop::set_desktop_menu(on));
+        }
+        // Windows' right-click menu: start its helper 20 s after start and let it load other
+        // programs' menu add-ons, so even the first right-click opens at once (like Explorer's).
+        #[cfg(windows)]
+        if self.persist && !self.menu_warmed {
+            if self.started_at.elapsed() >= Duration::from_secs(20) {
+                self.menu_warmed = true;
+                if let Some(p) = self.items.values().find(|it| it.on_desktop && !it.is_dir).map(|it| it.path.clone()) {
+                    crate::shellmenu::warm_up(&p);
+                }
+            } else {
+                crate::runloop::wake_after(Duration::from_secs(21) - self.started_at.elapsed().min(Duration::from_secs(20)));
+            }
         }
         // New versions on GitHub (Settings > Updates): at start (after 20 s) and once a day.
         if self.persist && self.layout.settings.check_updates && self.layout.settings.updates_asked {
@@ -2719,6 +2730,26 @@ fn fence_window(
                                 // (Not when the icons went into a folder.)
                                 if !dropped_into && st.drag_into.is_none() {
                                     reorder = Some(((*src).clone(), it.path.clone()));
+                                }
+                            }
+                        }
+                        // Windows' right-click menu is built ahead when the mouse rests on the icon
+                        // (0.4 s) or the right button goes down, so it opens at once on release.
+                        #[cfg(windows)]
+                        if resp.hovered() && own_drag.is_none() {
+                            let pressed = ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Secondary));
+                            let same = st.menu_hover.as_ref().map(|(p, _, _)| p.eq_ignore_ascii_case(&it.path)).unwrap_or(false);
+                            if !same {
+                                st.menu_hover = Some((it.path.clone(), Instant::now(), false));
+                            }
+                            if let Some((_, since, sent)) = st.menu_hover.as_mut() {
+                                let rest = Duration::from_millis(400);
+                                if !*sent && (pressed || since.elapsed() >= rest) {
+                                    *sent = true;
+                                    actions.push(Act::PrepareMenu { from: fence.id, path: it.path.clone() });
+                                    wake = true;
+                                } else if !*sent {
+                                    ctx.request_repaint_after(rest.saturating_sub(since.elapsed()) + Duration::from_millis(10));
                                 }
                             }
                         }
@@ -5905,6 +5936,38 @@ impl DeskApp {
         }
         #[cfg(not(windows))]
         let _ = (dest, target, tab);
+    }
+
+    /// What Windows' right-click menu for `path` in box `from` holds: the items (the clicked one
+    /// first, plus the rest of the selection if it is part of it), DesktopShepherd' entries on top,
+    /// and the boxes "Move to" offers.
+    #[cfg(windows)]
+    fn item_menu_parts(&self, from: u64, path: &str) -> (Vec<String>, Vec<crate::shellmenu::Extra>, Vec<u64>) {
+        use crate::shellmenu::Extra;
+        let key = path.to_lowercase();
+        let mut paths = vec![path.to_string()];
+        if self.ui.selection.contains(&key) {
+            for k in self.ui.selection.iter().filter(|k| **k != key) {
+                if let Some(it) = self.items.get(k) {
+                    paths.push(it.path.clone());
+                }
+            }
+        }
+        let from_auto = self.layout.fences.iter().find(|f| f.id == from).map(|f| f.auto_sort).unwrap_or(false);
+        let targets: Vec<(u64, String)> = self
+            .layout
+            .fences
+            .iter()
+            .filter(|f| !f.auto_sort && f.widget.is_none() && f.folder.is_none() && (f.id != from || from_auto))
+            .map(|f| (f.id, f.name.clone()))
+            .collect();
+        let mut extras: Vec<Extra> = targets.iter().enumerate().map(|(i, (_, n))| Extra { id: 100 + i as u32, label: n.clone(), sub: true }).collect();
+        extras.push(Extra { id: 99, label: t("New box").into(), sub: true });
+        if !from_auto {
+            extras.push(Extra { id: 1, label: t("Remove from this box").into(), sub: false });
+        }
+        extras.push(Extra { id: 3, label: t("Open file location").into(), sub: false });
+        (paths, extras, targets.iter().map(|t| t.0).collect())
     }
 
     /// The box shown under the mouse pointer now, if any.

@@ -177,6 +177,9 @@ fn main() {
     if args.iter().any(|a| a == "--shell-menu") {
         std::process::exit(shellmenu::run_helper(&args));
     }
+    if args.iter().any(|a| a == "--shell-menu-server") {
+        std::process::exit(shellmenu::run_server(&args));
+    }
 
     // Hidden trial of Windows' composition system (see comp_trial.rs).
     if args.iter().any(|a| a == "--composition-trial") {
