@@ -71,6 +71,15 @@ pub struct Fence {
     pub sort: SortKind,
     /// Background colour (RGB) and its opacity 0..255.
     pub color: [u8; 3],
+    /// The colour comes from the wallpaper's main colour instead (the opacity stays the box's).
+    #[serde(default)]
+    pub wallpaper_tint: bool,
+    /// The border colour also comes from the wallpaper's main colour (a lighter shade of it).
+    #[serde(default)]
+    pub wallpaper_border: bool,
+    /// The wallpaper's main colour behind this box now (worked out each pass; not saved).
+    #[serde(skip)]
+    pub wall_rgb: Option<[u8; 3]>,
     pub alpha: u8,
     pub border_color: [u8; 4],
     pub corner: f32,
@@ -102,6 +111,10 @@ pub struct Fence {
     pub icon_spacing: f32,
     /// A folder box: shows the live contents of this folder instead of its own tabs.
     pub folder: Option<String>,
+    /// A folder box showing one of its subfolders now (opened by double-clicking it; Back returns).
+    /// Not saved: after a restart the box shows its own folder again.
+    #[serde(skip)]
+    pub browse: Option<String>,
     /// The page this box is on (0 = the first). Only the current page's boxes are shown.
     pub page: u32,
     /// When the icons don't fit: 0 = scroll up/down, 1 = pages with dots (wheel or dots flip).
@@ -153,6 +166,11 @@ pub struct Fence {
 }
 
 impl Fence {
+    /// The folder a folder box shows now: a subfolder opened in it, or its own folder.
+    pub fn shown_folder(&self) -> Option<&String> {
+        self.folder.as_ref().map(|f| self.browse.as_ref().unwrap_or(f))
+    }
+
     /// True when this box's tabs come from the tab rules: an auto-sort box, or a folder box
     /// split by kind.
     pub fn rule_tabs(&self) -> bool {
@@ -220,6 +238,9 @@ impl Default for Fence {
             sel_tab: 0,
             sort: SortKind::Manual,
             color: [0, 0, 0],
+            wallpaper_tint: false,
+            wallpaper_border: false,
+            wall_rgb: None,
             // App-wide defaults read by the original: box_color 0xFF000000 (0x1801e4470),
             // box_alpha 50 of 255 (0x1801e43f0), show_border on (0x1801e44f0).
             alpha: 50,
@@ -242,6 +263,7 @@ impl Default for Fence {
             show_captions: true,
             icon_spacing: 0.0,
             folder: None,
+            browse: None,
             page: 0,
             overflow: 0,
             hotkey: 0,
@@ -273,6 +295,8 @@ impl Fence {
     /// spacing, title and tab placement) — for "Apply this look to all boxes".
     pub fn copy_look_from(&mut self, o: &Fence) {
         self.color = o.color;
+        self.wallpaper_tint = o.wallpaper_tint;
+        self.wallpaper_border = o.wallpaper_border;
         self.alpha = o.alpha;
         self.border_color = o.border_color;
         self.border_width = o.border_width;
@@ -641,6 +665,8 @@ pub struct DeskItem {
     pub size: u64,
     /// Seconds since 1970, for sorting by date.
     pub modified: u64,
+    /// Marked hidden (shown only when File Explorer shows hidden items; drawn faded, like there).
+    pub hidden: bool,
 }
 
 /// A rule for the auto-sort box: one tab per rule that has items. An item matches when every
@@ -728,7 +754,7 @@ mod rule_tests {
     use super::*;
 
     fn item(name: &str, ext: &str, days_old: u64) -> DeskItem {
-        DeskItem { path: format!("C:\\D\\{name}.{ext}"), name: name.into(), ext: ext.into(), is_dir: false, category: Category::Other, on_desktop: true, size: 0, modified: 1_000_000_000 - days_old * 86_400 }
+        DeskItem { path: format!("C:\\D\\{name}.{ext}"), name: name.into(), ext: ext.into(), is_dir: false, category: Category::Other, on_desktop: true, size: 0, modified: 1_000_000_000 - days_old * 86_400, hidden: false }
     }
 
     #[test]

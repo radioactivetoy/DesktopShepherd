@@ -103,6 +103,12 @@ These rules decide what goes in and what stays out.
   in boxes when they are switched on in Windows' "Desktop icon settings". They open, have their own
   right-click menu (Empty Recycle Bin...), and files dropped on the Recycle Bin are deleted (Ctrl+Z
   brings them back). The Recycle Bin shows empty or full.
+- Hidden files show (faded) only when File Explorer shows hidden items. Apps dragged from the Start
+  menu (Store apps too) become shortcuts, as on the desktop. In a folder box, double-click a subfolder
+  to open it inside the box; the Back row or the mouse's back button returns.
+- Settings > Broken shortcuts finds desktop shortcuts whose program or file is gone and sends the
+  ticked ones to the Recycle Bin (never shortcuts to network folders or unplugged drives).
+- A box's colour, and its border, can come from the wallpaper's main colour (Personalize).
 - No file is ever hidden: with Windows' icons hidden and no auto-sort box, anything that lands on
   the desktop outside a box (a download, an installer's shortcut) goes to a box you pick in
   Settings (default: the first box you made), with a short note.

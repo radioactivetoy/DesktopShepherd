@@ -79,6 +79,7 @@ mod tests {
             on_desktop: true,
             size: 0,
             modified: 0,
+            hidden: false,
         }
     }
 

@@ -98,7 +98,7 @@ pub fn sort_items(v: &mut [DeskItem], sort: SortKind, open_counts: &HashMap<Stri
 pub fn tabs_key(fence: &Fence, desk: &DeskState) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    (desk.rev, std::mem::discriminant(&fence.sort), fence.auto_sort, fence.kind_tabs, &fence.folder).hash(&mut h);
+    (desk.rev, std::mem::discriminant(&fence.sort), fence.auto_sort, fence.kind_tabs, &fence.folder, &fence.browse).hash(&mut h);
     if fence.sort == SortKind::OpenCount {
         // Order-independent sum over the counts.
         let mut sum: u64 = 0;
@@ -150,8 +150,8 @@ fn group_by_rules(fence: &Fence, desk: &DeskState, items: Vec<DeskItem>, empty_n
 
 /// The tabs as shown: names and the items in each, already filtered and sorted.
 pub fn visible_tabs(fence: &Fence, desk: &DeskState) -> Vec<(String, Vec<DeskItem>)> {
-    if let Some(dir) = &fence.folder {
-        // A folder box: whatever is in the folder right now.
+    if let Some(dir) = fence.shown_folder() {
+        // A folder box: whatever is in the folder (or the subfolder opened in it) right now.
         let dir_l = dir.trim_end_matches(['\\', '/']).to_lowercase();
         let mut v: Vec<DeskItem> = desk
             .items
@@ -428,13 +428,24 @@ pub fn paint_raised(painter: &egui::Painter, rect: Rect, rad: f32, scale: f32) {
 
 /// The box border (colour, thickness; none at thickness 0) with the optional accent colour and hover lift (brighter while the mouse is over).
 pub fn border_stroke_h(fence: &Fence, scale: f32, hover: bool) -> Stroke {
-    let [br, bg, bb, ba] = fence.border_color;
+    let [mut br, mut bg, mut bb, ba] = fence.border_color;
+    // From the wallpaper: a lighter shade of its main colour, so the edge stands out.
+    if let (true, Some([r, g, b])) = (fence.wallpaper_border, fence.wall_rgb) {
+        let lift = |c: u8| (c as f32 + (255.0 - c as f32) * 0.45) as u8;
+        (br, bg, bb) = (lift(r), lift(g), lift(b));
+    }
     let accent = fence.accent_border == 1 || (fence.accent_border == 2 && hover);
     if fence.border_width <= 0.0 && !accent {
         return Stroke::NONE;
     }
     let width = if accent { fence.border_width.max(1.0) } else { fence.border_width };
-    let mut c = if accent { crate::app::accent() } else { Color32::from_rgba_unmultiplied(br, bg, bb, ba) };
+    // The accent edge: Windows' accent colour, or, with the border coloured from the wallpaper, a
+    // more intense shade of the wallpaper's colour.
+    let accent_colour = match (fence.wallpaper_border, fence.wall_rgb) {
+        (true, Some(rgb)) => vivid(rgb),
+        _ => crate::app::accent(),
+    };
+    let mut c = if accent { accent_colour } else { Color32::from_rgba_unmultiplied(br, bg, bb, ba) };
     if hover && fence.hover_lift {
         let [r, g, b, a] = c.to_srgba_unmultiplied();
         let up = |v: u8| (v as f32 + (255.0 - v as f32) * 0.35).round() as u8;
@@ -682,6 +693,8 @@ pub fn paint_item(painter: &egui::Painter, icons: &mut IconCache, item: &DeskIte
     let draw_rect = if style.zoom && hot { Rect::from_center_size(icon_rect.center(), icon_rect.size() * 1.08) } else { icon_rect };
     // Calm icons: slightly dimmed until hovered or selected.
     let tint = if style.calm && !hot && !selected { Color32::from_rgba_unmultiplied(200, 200, 200, 210) } else { Color32::WHITE };
+    // Hidden files look faded, like on the desktop.
+    let tint = if item.hidden { tint.gamma_multiply(0.5) } else { tint };
     // In real pixels at the box's own size (the layout preview reuses the boxes' icons).
     let px = (icon / scale.max(0.01) * painter.ctx().pixels_per_point()).round() as u32;
     match icons.get(&item.path, px) {
@@ -773,7 +786,7 @@ mod kind_tab_tests {
 
     fn item(dir: &str, name: &str, ext: &str) -> (String, DeskItem) {
         let path = format!("{dir}\\{name}.{ext}");
-        (path.to_lowercase(), DeskItem { path, name: name.into(), ext: ext.into(), is_dir: false, category: Category::Other, on_desktop: false, size: 0, modified: 0 })
+        (path.to_lowercase(), DeskItem { path, name: name.into(), ext: ext.into(), is_dir: false, category: Category::Other, on_desktop: false, size: 0, modified: 0, hidden: false })
     }
 
     #[test]
@@ -801,5 +814,52 @@ mod kind_tab_tests {
         let names: Vec<&str> = tabs.iter().map(|t| t.0.as_str()).collect();
         assert_eq!(names, ["Pictures", "Other"]);
         assert_eq!(tabs[0].1.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+    }
+}
+
+/// A more intense shade of a colour (more saturated and bright), for the accent edge of a box
+/// coloured from the wallpaper.
+fn vivid([r, g, b]: [u8; 3]) -> Color32 {
+    let (r, g, b) = (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
+    let mx = r.max(g).max(b);
+    let mn = r.min(g).min(b);
+    let d = mx - mn;
+    // Hue (0..6), saturation and value.
+    let h = if d <= f32::EPSILON {
+        0.0
+    } else if mx == r {
+        ((g - b) / d).rem_euclid(6.0)
+    } else if mx == g {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    };
+    let s = if mx > 0.0 { d / mx } else { 0.0 };
+    // (A grey has no colour to strengthen: it only gets brighter.)
+    let (s, v) = (if s < 0.04 { 0.0 } else { (s * 1.5 + 0.15).min(1.0) }, mx.max(0.9));
+    let c = v * s;
+    let x = c * (1.0 - (h.rem_euclid(2.0) - 1.0).abs());
+    let (r1, g1, b1) = match h as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = v - c;
+    let to = |f: f32| ((f + m) * 255.0).round().clamp(0.0, 255.0) as u8;
+    Color32::from_rgb(to(r1), to(g1), to(b1))
+}
+
+#[cfg(test)]
+mod vivid_tests {
+    #[test]
+    fn a_dull_teal_becomes_a_bright_teal() {
+        let [r, g, b, _] = super::vivid([84, 165, 186]).to_array();
+        assert!(b > 220 && g > 170 && r < 80, "{r} {g} {b}");
+        // A grey stays a grey (no hue to strengthen), just brighter.
+        let [r, g, b, _] = super::vivid([100, 100, 100]).to_array();
+        assert!(r == g && g == b && r >= 200, "{r} {g} {b}");
     }
 }

@@ -21,6 +21,10 @@ pub fn desktop_dirs() -> Vec<PathBuf> {
     v
 }
 
+/// File Explorer shows hidden items (View > Show > Hidden items).
+static SHOW_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// File Explorer shows protected operating system files (Folder options > View).
+static SHOW_SUPER_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// File Explorer shows file name extensions (View > Show > File name extensions).
 static SHOW_EXT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Shortcuts' ".lnk" / ".url" stay hidden even when other extensions show (Settings; Windows'
@@ -52,6 +56,14 @@ fn read_explorer_ext_setting() {
         )
         .is_ok();
         SHOW_EXT.store(ok && v == 0, std::sync::atomic::Ordering::Relaxed);
+        // "Hidden items" (Hidden: 1 shown, 2 not) and protected system files (ShowSuperHidden: 1 shown).
+        let dword = |name: windows::core::PCWSTR| -> Option<u32> {
+            let mut v: u32 = 0;
+            let mut size = std::mem::size_of::<u32>() as u32;
+            RegGetValueW(HKEY_CURRENT_USER, w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced"), name, RRF_RT_REG_DWORD, None, Some(&mut v as *mut u32 as *mut _), Some(&mut size)).is_ok().then_some(v)
+        };
+        SHOW_HIDDEN.store(dword(w!("Hidden")) == Some(1), std::sync::atomic::Ordering::Relaxed);
+        SHOW_SUPER_HIDDEN.store(dword(w!("ShowSuperHidden")) == Some(1), std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -88,20 +100,37 @@ pub fn item_from_path(path: &Path) -> Option<DeskItem> {
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_secs())
             .unwrap_or(0),
+        hidden: hidden_marks(path).0,
     })
 }
 
-fn is_hidden(path: &Path) -> bool {
+/// A file's hidden and system marks (Windows' file attributes).
+fn hidden_marks(path: &Path) -> (bool, bool) {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
         if let Ok(m) = std::fs::symlink_metadata(path) {
             const HIDDEN: u32 = 0x2;
             const SYSTEM: u32 = 0x4;
-            return m.file_attributes() & (HIDDEN | SYSTEM) != 0;
+            let a = m.file_attributes();
+            return (a & HIDDEN != 0, a & SYSTEM != 0);
         }
     }
-    path.file_name().map(|n| n.to_string_lossy().starts_with('.')).unwrap_or(false)
+    (path.file_name().map(|n| n.to_string_lossy().starts_with('.')).unwrap_or(false), false)
+}
+
+/// Whether to leave a file out, like File Explorer: hidden files only show with "Hidden items"
+/// ticked; protected system files (hidden + system, like desktop.ini) only with "Hide protected
+/// operating system files" unticked as well.
+fn is_hidden(path: &Path) -> bool {
+    let (hidden, system) = hidden_marks(path);
+    let show_hidden = SHOW_HIDDEN.load(std::sync::atomic::Ordering::Relaxed);
+    let show_system = SHOW_SUPER_HIDDEN.load(std::sync::atomic::Ordering::Relaxed);
+    if hidden && system {
+        !(show_hidden && show_system)
+    } else {
+        hidden && !show_hidden
+    }
 }
 
 /// Reads the desktop folders plus any extra paths boxes refer to (files dropped in from
@@ -1850,6 +1879,7 @@ fn shell_desktop_items() -> Vec<DeskItem> {
                 on_desktop: true,
                 size: if *name == RECYCLE_BIN { recycle_bin_count() } else { 0 },
                 modified: 0,
+                hidden: false,
             })
         })
         .collect()

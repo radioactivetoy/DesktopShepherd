@@ -531,6 +531,13 @@ pub fn free_name(dir: &str, base: &str, ext: &str) -> std::path::PathBuf {
 /// Makes a shortcut to `target` in folder `dir` ("name - Shortcut.lnk", like Windows). Call on
 /// a thread with COM started.
 pub fn make_shortcut(target: &str, dir: &str) -> bool {
+    // A shortcut to a shortcut is a copy of it (that is what Windows does, e.g. dragging an app
+    // from Start to the desktop), with the same name.
+    if target.to_lowercase().ends_with(".lnk") {
+        let p = std::path::Path::new(target);
+        let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        return std::fs::copy(target, free_name(dir, &stem, ".lnk")).is_ok();
+    }
     use windows::core::{Interface, HSTRING};
     use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER};
     use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
@@ -828,4 +835,48 @@ pub fn clipboard_has_files() -> bool {
 /// Whether Ctrl+Z has something to undo.
 pub fn can_undo() -> bool {
     UNDO.lock().map(|s| !s.is_empty()).unwrap_or(false)
+}
+
+/// Desktop shortcuts whose target is gone: (shortcut path, the target it named). Only targets on
+/// a local drive that is there now count: a shortcut to a network folder, or to a drive that
+/// isn't plugged in, is never called broken (it may work again later). Store-app and web
+/// shortcuts (no file target) are left alone. Reads files: call on a helper thread.
+pub fn find_broken_shortcuts(shortcuts: &[String]) -> Vec<(String, String)> {
+    let _com = ComGuard::new();
+    let mut out = Vec::new();
+    for lnk in shortcuts.iter().filter(|p| p.to_lowercase().ends_with(".lnk")) {
+        let Some(t) = read_link(lnk) else { continue };
+        let target = std::path::Path::new(&t.path);
+        let local_drive = t.path.len() >= 3 && t.path.as_bytes()[1] == b':' && !t.path.starts_with("\\\\");
+        if !local_drive {
+            continue;
+        }
+        let root = std::path::PathBuf::from(&t.path[..3]);
+        if !root.exists() {
+            continue; // the drive isn't here now (a USB disk unplugged...)
+        }
+        if !target.exists() {
+            out.push((lnk.clone(), t.path.clone()));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod broken_probe {
+    /// Lists broken shortcuts on this PC's desktop (read only). Run by hand: --ignored --nocapture.
+    #[test]
+    #[ignore]
+    fn list_broken_desktop_shortcuts() {
+        let links: Vec<String> = crate::desktop::desktop_dirs()
+            .iter()
+            .flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path().to_string_lossy().to_string()))
+            .collect();
+        let n = links.iter().filter(|p| p.to_lowercase().ends_with(".lnk")).count();
+        let broken = super::find_broken_shortcuts(&links);
+        println!("{n} shortcuts, {} broken", broken.len());
+        for (l, t) in &broken {
+            println!("  {l} -> {t}");
+        }
+    }
 }

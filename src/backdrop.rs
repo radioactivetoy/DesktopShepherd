@@ -16,6 +16,8 @@ struct Mon {
     rect: [i32; 4],
     /// GW*GH luminance cells (0..1), row by row; empty = unknown (no adaptation).
     grid: Vec<f32>,
+    /// The wallpaper's main colour (for boxes tinted from the wallpaper); None = unknown.
+    main: Option<[u8; 3]>,
 }
 
 static STATE: Mutex<Vec<Mon>> = Mutex::new(Vec::new());
@@ -273,6 +275,8 @@ struct Thumb {
     iw: f32,
     ih: f32,
     lum: Vec<f32>,
+    /// Main colour: the average weighted towards colourful pixels, so it isn't a dull grey-brown.
+    main: [u8; 3],
 }
 
 fn load_thumb(path: &std::path::Path) -> Option<Thumb> {
@@ -287,8 +291,22 @@ fn load_thumb(path: &std::path::Path) -> Option<Thumb> {
     if w == 0 || h == 0 {
         return None;
     }
+    let (mut sr, mut sg, mut sb, mut sw) = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    for p in t.pixels() {
+        let (r, g, b) = (p.0[0] as f64, p.0[1] as f64, p.0[2] as f64);
+        let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
+        // Colourfulness (chroma, 0..1): near-black pixels have almost none, so dark areas don't
+        // turn the result black; vivid ones count much more than greys.
+        let chroma = (mx - mn) / 255.0;
+        let w = 0.02 + chroma * chroma * 4.0;
+        sr += r * w;
+        sg += g * w;
+        sb += b * w;
+        sw += w;
+    }
+    let main = if sw > 0.0 { [(sr / sw) as u8, (sg / sw) as u8, (sb / sw) as u8] } else { [128, 128, 128] };
     let lum_v = t.pixels().map(|p| lum(p.0[0] as f32, p.0[1] as f32, p.0[2] as f32) / 255.0).collect();
-    Some(Thumb { w, h, iw, ih, lum: lum_v })
+    Some(Thumb { w, h, iw, ih, lum: lum_v, main })
 }
 
 /// Thumbnails already made, by (file, modified time, size), so the same wallpaper on two monitors
@@ -418,7 +436,7 @@ fn check(last_sig: &mut String, cache: &mut ThumbCache) {
             let avg = if grid.is_empty() { -1.0 } else { grid.iter().sum::<f32>() / grid.len() as f32 };
             crate::storage::log_line(&format!("backdrop: monitor {:?} wallpaper {:?} own {} avg {avg:.2}", m.rect, m.path, own.is_some()));
         }
-        out.push(Mon { rect: m.rect, grid });
+        out.push(Mon { rect: m.rect, grid, main: thumb.map(|t| t.main) });
     }
     if let Ok(mut st) = STATE.lock() {
         *st = out;
@@ -426,4 +444,19 @@ fn check(last_sig: &mut String, cache: &mut ThumbCache) {
     GEN.fetch_add(1, Ordering::Relaxed);
     #[cfg(windows)]
     crate::runloop::wake_after(Duration::ZERO);
+}
+
+/// The main colour of the wallpaper on the monitor that holds most of a rectangle (physical
+/// screen pixels `[left, top, right, bottom]`); None when unknown (a solid colour background, or
+/// not read yet).
+pub fn main_color(rect_px: [i32; 4]) -> Option<[u8; 3]> {
+    let st = STATE.lock().ok()?;
+    st.iter()
+        .map(|m| {
+            let ox = (rect_px[2].min(m.rect[2]) - rect_px[0].max(m.rect[0])).max(0) as i64;
+            let oy = (rect_px[3].min(m.rect[3]) - rect_px[1].max(m.rect[1])).max(0) as i64;
+            (ox * oy, m.main)
+        })
+        .max_by_key(|(area, _)| *area)
+        .and_then(|(area, c)| if area > 0 { c } else { None })
 }

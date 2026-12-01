@@ -130,6 +130,10 @@ struct Dragging {
     allowed: u32,
     /// Dragged with the right mouse button: dropping asks what to do (a small menu).
     right: bool,
+    /// Only Windows' item IDs, no files (apps dragged from Start, Store apps): shortcuts are made.
+    ids_only: bool,
+    /// Shortcuts dragged out of the Start menu: copied, never moved (the app must stay in Start).
+    from_start: bool,
 }
 
 /// The menu shown after a drag with the right mouse button, like File Explorer's: Move here,
@@ -263,6 +267,11 @@ impl BoxDropTarget_Impl {
             }
             Target::Desktop => (crate::desktop::desktop_dirs().first().map(|d| d.to_string_lossy().to_string()).unwrap_or_default(), None),
         };
+        // From the Start menu (or a Store app): a shortcut, as when dragging from Start to the desktop.
+        if s.ids_only || s.from_start {
+            let op = if s.allowed & DROPEFFECT_LINK.0 != 0 { Some(DropOp::Link) } else if s.allowed & DROPEFFECT_COPY.0 != 0 { Some(DropOp::Link) } else { None };
+            return (op, folder);
+        }
         (choose_op(keys, s.first.as_deref(), &dest, s.from_temp, s.allowed), folder)
     }
 
@@ -292,9 +301,11 @@ impl BoxDropTarget_Impl {
 impl IDropTarget_Impl for BoxDropTarget_Impl {
     fn DragEnter(&self, data: Option<&IDataObject>, keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
         // (Asked before touching our state: the other program may take a moment to answer.)
-        let accepts = data.map(|d| unsafe { d.QueryGetData(&hdrop_format()).is_ok() }).unwrap_or(false);
+        let has_files = data.map(|d| unsafe { d.QueryGetData(&hdrop_format()).is_ok() }).unwrap_or(false);
+        let has_ids = !has_files && data.map(|d| unsafe { d.QueryGetData(&idlist_format()).is_ok() }).unwrap_or(false);
+        let accepts = has_files || has_ids;
         // Before the button is released archive tools only name their unpack folder.
-        let files = if accepts { data.map(files_of).unwrap_or_default() } else { Vec::new() };
+        let files = if has_files { data.map(files_of).unwrap_or_default() } else { Vec::new() };
         let allowed = if effect.is_null() { DROPEFFECT_COPY.0 } else { unsafe { (*effect).0 } };
         *self.state.borrow_mut() = Dragging {
             accepts,
@@ -302,6 +313,8 @@ impl IDropTarget_Impl for BoxDropTarget_Impl {
             first: files.first().map(|f| f.to_string_lossy().to_string()),
             allowed,
             right: false,
+            ids_only: has_ids,
+            from_start: files.iter().any(|f| in_start_menu(f)),
         };
         self.DragOver(keys, pt, effect)
     }
@@ -334,7 +347,20 @@ impl IDropTarget_Impl for BoxDropTarget_Impl {
         if let (true, Some(usual), false) = (right, op, to_program) {
             op = right_drop_menu(pt, usual, allowed);
         }
+        let ids_only = self.state.borrow().ids_only;
+        let mut op_done = op;
         let files = match (op, data) {
+            // Apps from Start / Store apps: their shortcuts are made right here (on the desktop, or in
+            // the folder dropped on); the box then just places them.
+            (Some(_), Some(d)) if ids_only => {
+                let dir = match &folder {
+                    Some(crate::app::Spot::Folder(f)) => Some(f.clone()),
+                    None => crate::desktop::desktop_dirs().first().map(|d| d.to_string_lossy().to_string()),
+                    _ => None,
+                };
+                op_done = Some(DropOp::Move);
+                dir.map(|dir| links_from_ids(d, &dir)).unwrap_or_default()
+            }
             (Some(_), Some(d)) => files_of(d),
             _ => Vec::new(),
         };
@@ -344,9 +370,13 @@ impl IDropTarget_Impl for BoxDropTarget_Impl {
             unsafe { *effect = effect_of(told) };
         }
         self.leave();
+        // (Start-menu shortcuts made straight into a folder: that folder shows them, nothing to place.)
+        if ids_only && matches!(folder, Some(crate::app::Spot::Folder(_))) {
+            return Ok(());
+        }
         if let (Some(op), false) = (op, files.is_empty()) {
             if let Ok(mut l) = LAST_DROP.lock() {
-                *l = Some((self.id, op, folder));
+                *l = Some((self.id, op_done.unwrap_or(op), folder));
             }
             (self.on_drop)(rescue_temp_files(files));
         }
@@ -437,3 +467,83 @@ pub fn drag_out(hwnd: isize, paths: &[String]) -> u32 {
     }
 }
 
+
+/// The "Shell IDList Array" format: Windows' item IDs, what the Start menu and Store apps give
+/// when dragged (they have no file a program could copy).
+fn idlist_format() -> FORMATETC {
+    let cf = unsafe { windows::Win32::System::DataExchange::RegisterClipboardFormatW(windows::Win32::UI::Shell::CFSTR_SHELLIDLIST) };
+    FORMATETC { cfFormat: cf as u16, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 }
+}
+
+/// Whether a file is in a Start menu folder (yours or everyone's).
+fn in_start_menu(p: &std::path::Path) -> bool {
+    let path = p.to_string_lossy().to_lowercase();
+    ["APPDATA", "ProgramData"].iter().filter_map(|v| std::env::var(v).ok()).any(|base| {
+        let start = std::path::Path::new(&base).join("Microsoft").join("Windows").join("Start Menu");
+        path.starts_with(&start.to_string_lossy().to_lowercase())
+    })
+}
+
+/// Makes a shortcut in `dir` for each item a drop names only by Windows' item IDs (apps dragged
+/// from Start, Store apps), named like the item. Returns the shortcuts made.
+fn links_from_ids(data: &IDataObject, dir: &str) -> Vec<PathBuf> {
+    use windows::core::{Interface, HSTRING};
+    use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, IPersistFile, CLSCTX_INPROC_SERVER};
+    use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+    use windows::Win32::UI::Shell::{ILCombine, ILFree, IShellLinkW, SHGetNameFromIDList, ShellLink, SIGDN_NORMALDISPLAY};
+    let mut made = Vec::new();
+    unsafe {
+        let Ok(mut medium) = data.GetData(&idlist_format()) else { return made };
+        let mem = medium.u.hGlobal;
+        let base = GlobalLock(mem) as *const u8;
+        let size = GlobalSize(mem);
+        if !base.is_null() && size >= 8 {
+            // CIDA: count, then (count + 1) offsets: the parent folder's ID, then each item's.
+            let count = *(base as *const u32) as usize;
+            let offsets = std::slice::from_raw_parts((base as *const u32).add(1), (count + 1).min((size / 4).saturating_sub(1)));
+            if offsets.len() == count + 1 && count > 0 && count < 1000 {
+                let parent = base.add(offsets[0] as usize) as *const ITEMIDLIST;
+                for off in &offsets[1..] {
+                    if *off as usize >= size {
+                        continue;
+                    }
+                    let full = ILCombine(Some(parent), Some(base.add(*off as usize) as *const ITEMIDLIST));
+                    if full.is_null() {
+                        continue;
+                    }
+                    let name = SHGetNameFromIDList(full, SIGDN_NORMALDISPLAY)
+                        .ok()
+                        .map(|n| {
+                            let s = n.to_string().unwrap_or_default();
+                            CoTaskMemFree(Some(n.0 as *const _));
+                            s
+                        })
+                        .unwrap_or_default();
+                    // A file name can't hold some characters.
+                    let name: String = name.chars().map(|c| if "\\/:*?\"<>|".contains(c) { ' ' } else { c }).collect::<String>().trim().to_string();
+                    if !name.is_empty() {
+                        if let Ok(link) = CoCreateInstance::<_, IShellLinkW>(&ShellLink, None, CLSCTX_INPROC_SERVER) {
+                            let lnk = crate::fileops::free_name(dir, &name, ".lnk");
+                            if link.SetIDList(full).is_ok() {
+                                if let Ok(file) = link.cast::<IPersistFile>() {
+                                    if file.Save(&HSTRING::from(lnk.as_os_str()), true).is_ok() {
+                                        made.push(lnk);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    ILFree(Some(full));
+                }
+            }
+            let _ = GlobalUnlock(mem);
+        }
+        ReleaseStgMedium(&mut medium);
+    }
+    crate::storage::log_line(&format!("drop: made {} shortcut(s) for apps from Start", made.len()));
+    if !made.is_empty() {
+        crate::fileops::push_undo(crate::fileops::Undo { created: made.iter().map(|p| p.to_string_lossy().to_string()).collect(), ..Default::default() });
+    }
+    made
+}

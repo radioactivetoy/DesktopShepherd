@@ -63,6 +63,14 @@ operations skip them (`selected_paths`, rename, drag out); only the Recycle Bin 
 (`Spot::RecycleBin`, `Act::RecycleFiles`). Its item `size` = items in the bin (SHQueryRecycleBin, read
 each scan); empty<->full makes the icon reload (`IconCache::forget`). The menu server now reports every
 closed menu, so the desktop is read again after Windows commands (Empty Recycle Bin, Delete...).
+Next (unreleased, ideas from DesktopFramesPlus): "Show hidden items" / protected files follow Explorer
+(Hidden, ShowSuperHidden; `desktop::is_hidden`), hidden items drawn faded (`DeskItem.hidden`). Start-menu
+drags: Shell IDList only -> shortcuts via SetIDList (`droptarget::links_from_ids`); .lnk from Start
+Menu folders are copied, never moved (`in_start_menu`; `make_shortcut` copies a .lnk). Folder boxes
+browse subfolders (`Fence.browse`, not saved; `shown_folder`; `Act::Browse`; Back row; XButton1).
+Broken shortcuts (`fileops::find_broken_shortcuts`: local, present drives only; Settings section).
+Wallpaper colour (`backdrop` main colour weighted to vivid pixels, `main_color`; `Fence.wallpaper_tint`,
+`wallpaper_border` (45% lighter), `wall_rgb` set each pass).
 1.0.5: release builds have the C runtime built in (`RUSTFLAGS=-C target-feature=+crt-static` in
 release.yml, plus a step that fails if the exe still names VCRUNTIME/MSVCP DLLs): winget's clean
 test machine has no Visual C++ runtime, so Windows showed "VCRUNTIME140.dll was not found" and

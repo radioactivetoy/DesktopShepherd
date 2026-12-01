@@ -53,6 +53,8 @@ enum Act {
     RecycleFiles(Vec<String>),
     /// Box menu > Paste / Paste shortcut into this box.
     PasteHere { into: u64, shortcut: bool },
+    /// A folder box shows another folder (a subfolder; None = its own folder again).
+    Browse { id: u64, to: Option<String> },
     /// Undo the last file operation (Ctrl+Z, box menu > Undo).
     Undo,
     MoveToNewFence { path: String },
@@ -343,6 +345,11 @@ pub struct DeskApp {
     pending_rename: Option<(String, Instant)>,
     /// The desktop read (`items_rev`) last checked for items in no box (`adopt_loose_items`).
     adopted_rev: u64,
+    /// Settings > Broken shortcuts: the last search (None = not looked yet), the ticked ones, and
+    /// whether a search is running.
+    broken: Arc<Mutex<Option<Vec<(String, String)>>>>,
+    broken_ticked: HashSet<String>,
+    broken_busy: Arc<std::sync::atomic::AtomicBool>,
     /// The menu server was started ahead of the first right-click.
     menu_warmed: bool,
     /// The virtual desktop last seen (index).
@@ -392,7 +399,7 @@ fn layout_fingerprint(layout: &Layout) -> (u64, bool) {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for f in &layout.fences {
-        (f.id, f.auto_sort, f.kind_tabs, f.widget.is_some(), &f.name, &f.folder).hash(&mut h);
+        (f.id, f.auto_sort, f.kind_tabs, f.widget.is_some(), &f.name, &f.folder, &f.browse).hash(&mut h);
         if let Some(rs) = &f.categories {
             for r in rs {
                 (&r.name, &r.exts, &r.pattern, r.days).hash(&mut h);
@@ -419,7 +426,7 @@ fn boxes_config_fingerprint(layout: &Layout, scale: f32) -> u64 {
 fn clean_paths(layout: &Layout) -> Vec<String> {
     let mut v: Vec<String> = layout.fences.iter().flat_map(|f| f.tabs.iter().flat_map(|t| t.items.iter().cloned())).collect();
     // Folder boxes: the scanner lists these folders too.
-    v.extend(layout.fences.iter().filter_map(|f| f.folder.as_ref()).map(|d| format!("dir:{d}")));
+    v.extend(layout.fences.iter().filter_map(|f| f.shown_folder()).map(|d| format!("dir:{d}")));
     v
 }
 
@@ -630,6 +637,9 @@ impl DeskApp {
             note: None,
             pending_rename: None,
             adopted_rev: u64::MAX,
+            broken: Arc::new(Mutex::new(None)),
+            broken_ticked: HashSet::new(),
+            broken_busy: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             menu_warmed: false,
             vdesk_seen: None,
             desktop_menu_applied: None,
@@ -1058,6 +1068,17 @@ impl DeskApp {
                     let _ = (from, path);
                 }
                 Act::PasteHere { into, shortcut } => self.paste_files(Some(into), shortcut),
+                Act::Browse { id, to } => {
+                    if let Some(f) = self.layout.fences.iter_mut().find(|f| f.id == id) {
+                        f.browse = to;
+                        f.sel_tab = 0;
+                    }
+                    if let Ok(mut e) = self.extra_paths.lock() {
+                        *e = clean_paths(&self.layout);
+                    }
+                    let _ = self.scan_wake.send(());
+                    self.redraw_all = true;
+                }
                 Act::Undo => self.undo_last(),
                 Act::RecycleFiles(paths) => {
                     let paths: Vec<String> = paths.into_iter().filter(|p| !desktop::is_virtual(p)).collect();
@@ -1540,10 +1561,24 @@ impl DeskApp {
             self.font_names = vec!["\u{0}restyle".into()]; // forces the restyle below
         }
         self.accent_applied = Some(self.layout.settings.follow_accent);
+        // Boxes coloured from the wallpaper: its main colour behind each of them now.
+        #[cfg(windows)]
+        {
+            let sc = desktop::system_scale();
+            for f in self.layout.fences.iter_mut().filter(|f| f.wallpaper_tint || f.wallpaper_border) {
+                let px = [(f.rect[0] * sc).round() as i32, (f.rect[1] * sc).round() as i32, ((f.rect[0] + f.rect[2]) * sc).round() as i32, ((f.rect[1] + f.rect[3]) * sc).round() as i32];
+                let c = crate::backdrop::main_color(px);
+                if c != f.wall_rgb {
+                    storage::log_line(&format!("wallpaper colour for box {}: {:?}", f.id, c));
+                    f.wall_rgb = c;
+                    self.redraw_all = true;
+                }
+            }
+        }
         // Adaptive text: the wallpaper reader runs only while the setting is on.
         #[cfg(windows)]
         {
-            let on = self.layout.settings.auto_ink;
+            let on = self.layout.settings.auto_ink || self.layout.fences.iter().any(|f| f.wallpaper_tint || f.wallpaper_border);
             if self.ink_applied != Some(on) {
                 crate::backdrop::set_enabled(on);
                 if !on {
@@ -1901,7 +1936,11 @@ impl DeskApp {
                 }
                 let was_occluded = self.occluded.remove(&fence.id);
                 let look = crate::host::Look {
-                    tint: [fence.color[0], fence.color[1], fence.color[2], fence.alpha],
+                    tint: {
+                        // Tinted from the wallpaper's main colour, when chosen (and known).
+                        let c = if fence.wallpaper_tint { fence.wall_rgb.unwrap_or(fence.color) } else { fence.color };
+                        [c[0], c[1], c[2], fence.alpha]
+                    },
                     corner_points: fence.corner,
                     blur: fence.blur as f32 / 40.0,
                     no_activate: fence.widget.is_none(),
@@ -2557,6 +2596,22 @@ fn fence_window(
             // "Pages with dots": one screenful of icons at a time; the wheel or the dots flip.
             let paged = fence.overflow == 1;
             let mut content = a.content;
+            // A folder box showing a subfolder: a Back row on top ("‹ Downloads › Photos"), like a
+            // File Explorer window. Back goes up one folder, ending at the box's own folder.
+            if let (Some(root), Some(now)) = (fence.folder.clone(), fence.browse.clone()) {
+                let row = Rect::from_min_size(content.min, Vec2::new(content.width(), 24.0));
+                content.min.y += 26.0;
+                let rel = now.strip_prefix(root.as_str()).unwrap_or(&now).trim_start_matches(['\\', '/']).replace('\\', " › ");
+                let root_name = std::path::Path::new(&root).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(root.clone());
+                let label = format!("‹  {root_name} › {rel}");
+                let back = ui.put(row, egui::Button::new(egui::RichText::new(label).size(12.5).color(crate::ink::text())).frame(false)).on_hover_text(t("Back (up one folder)"));
+                let side_back = ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Extra1)) && ui.rect_contains_pointer(a.content);
+                if back.clicked() || side_back {
+                    let up = std::path::Path::new(&now).parent().map(|p| p.to_string_lossy().to_string());
+                    let to = up.filter(|u| u.len() > root.trim_end_matches(['\\', '/']).len());
+                    actions.push(Act::Browse { id: fence.id, to });
+                }
+            }
             let mut page_n = 0usize;
             let mut page_h = 0.0f32;
             let mut pages = 1usize;
@@ -2803,8 +2858,13 @@ fn fence_window(
                             }
                         }
                         if resp.double_clicked() {
-                            desktop::open_item(&it.path);
-                            actions.push(Act::Opened(it.path.clone()));
+                            if fence.folder.is_some() && it.is_dir && !desktop::is_virtual(&it.path) {
+                                // A folder in a folder box opens inside the box, like in a File Explorer window.
+                                actions.push(Act::Browse { id: fence.id, to: Some(it.path.clone()) });
+                            } else {
+                                desktop::open_item(&it.path);
+                                actions.push(Act::Opened(it.path.clone()));
+                            }
                         }
                         if manual {
                             // The payload is the item's path, so a changed list can't break it.
@@ -3565,6 +3625,7 @@ fn look_left(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
                     fence.alpha = a;
                     dirty = true;
                 }
+                dirty |= check_row(ui, &mut fence.wallpaper_tint, t("Colour from the wallpaper"));
                 sep(ui);
                 let alpha_pct = format!("{}%", (fence.alpha as f32 / 2.55).round());
                 dirty |= slider_row(ui, t("Opacity"), alpha_pct, &mut |ui| ui.add(egui::Slider::new(&mut fence.alpha, 0..=255).show_value(false)).changed());
@@ -3582,6 +3643,7 @@ fn look_left(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
                     fence.border_color = border.to_srgba_unmultiplied();
                     dirty = true;
                 }
+                dirty |= check_row(ui, &mut fence.wallpaper_border, t("Border colour from the wallpaper"));
                 sep(ui);
                 dirty |= group(ui, "look-effects", t("Effects"), |ui| effect_options(ui, fence));
     dirty
@@ -4395,6 +4457,72 @@ impl DeskApp {
         }
     }
 
+    /// Settings > Broken shortcuts: finds desktop shortcuts whose program or file is gone (after
+    /// uninstalling…) and sends the ticked ones to the Recycle Bin (Ctrl+Z brings them back).
+    fn broken_shortcuts_section(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(14.0);
+        ui.label(egui::RichText::new(t("Broken shortcuts")).size(15.0).color(crate::theme::soft()));
+        ui.label(egui::RichText::new(t("Shortcuts on the desktop whose program or file no longer exists. Shortcuts to network folders or to drives that aren't plugged in are never listed.")).size(12.0).color(crate::theme::faint()));
+        let busy = self.broken_busy.load(std::sync::atomic::Ordering::SeqCst);
+        let found = self.broken.lock().ok().and_then(|b| b.clone());
+        ui.horizontal(|ui| {
+            if ui.add_enabled(!busy, egui::Button::new(if busy { t("Looking…") } else { t("Look for broken shortcuts") })).clicked() {
+                let links: Vec<String> = self.items.values().filter(|it| it.on_desktop && it.ext == "lnk").map(|it| it.path.clone()).collect();
+                let out = self.broken.clone();
+                let busy = self.broken_busy.clone();
+                busy.store(true, std::sync::atomic::Ordering::SeqCst);
+                self.broken_ticked.clear();
+                let _ = std::thread::Builder::new().name("broken-shortcuts".into()).spawn(move || {
+                    #[cfg(windows)]
+                    let list = crate::fileops::find_broken_shortcuts(&links);
+                    #[cfg(not(windows))]
+                    let list: Vec<(String, String)> = { let _ = links; Vec::new() };
+                    if let Ok(mut o) = out.lock() {
+                        *o = Some(list);
+                    }
+                    busy.store(false, std::sync::atomic::Ordering::SeqCst);
+                    crate::runloop::wake_after(Duration::ZERO);
+                });
+            }
+        });
+        let Some(list) = found else { return };
+        // Only those still on the desktop (some may have been removed meanwhile).
+        let list: Vec<(String, String)> = list.into_iter().filter(|(p, _)| std::path::Path::new(p).exists()).collect();
+        if list.is_empty() {
+            ui.label(egui::RichText::new(t("No broken shortcuts found.")).size(12.5).color(crate::theme::soft()));
+            return;
+        }
+        for (path, target) in &list {
+            let name = std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            let mut on = self.broken_ticked.contains(path);
+            if ui.checkbox(&mut on, &name).on_hover_text(tf("It points to {}, which no longer exists.", &[target])).changed() {
+                if on {
+                    self.broken_ticked.insert(path.clone());
+                } else {
+                    self.broken_ticked.remove(path);
+                }
+            }
+        }
+        ui.horizontal(|ui| {
+            if ui.button(t("Tick all")).clicked() {
+                self.broken_ticked = list.iter().map(|(p, _)| p.clone()).collect();
+            }
+            let n = self.broken_ticked.len();
+            if ui.add_enabled(n > 0, egui::Button::new(tf("Send {} to the Recycle Bin", &[&n]))).clicked() {
+                let paths: Vec<String> = self.broken_ticked.drain().collect();
+                #[cfg(windows)]
+                {
+                    let wake = self.scan_wake.clone();
+                    crate::fileops::recycle(paths, move || {
+                        let _ = wake.send(());
+                    });
+                }
+                #[cfg(not(windows))]
+                let _ = paths;
+            }
+        });
+    }
+
     fn page_layout(&mut self, ui: &mut egui::Ui) {
         // Dots switch between "all monitors" (0) and each monitor on its own (1, 2, ...).
         let monitors = if self.monitors.is_empty() { desktop::monitors() } else { self.monitors.clone() };
@@ -4913,6 +5041,7 @@ impl DeskApp {
             self.layout.setup_positions.remove(&k);
             self.mark_dirty();
         }
+        self.broken_shortcuts_section(ui);
     }
 }
 
@@ -5081,6 +5210,7 @@ mod first_run_tests {
             on_desktop: true,
             size: 0,
             modified: 0,
+            hidden: false,
         }
     }
 

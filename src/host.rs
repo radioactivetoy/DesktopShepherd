@@ -310,6 +310,13 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             button(egui::PointerButton::Secondary, false);
             LRESULT(0)
         }
+        // The mouse's back / forward side buttons (folder boxes go back with the first, like File
+        // Explorer). TRUE tells Windows it was handled.
+        WM_XBUTTONDOWN | WM_XBUTTONUP => {
+            let b = if (wp.0 >> 16) & 0xFFFF == 1 { egui::PointerButton::Extra1 } else { egui::PointerButton::Extra2 };
+            button(b, m == WM_XBUTTONDOWN);
+            LRESULT(1)
+        }
         WM_MBUTTONDOWN => {
             button(egui::PointerButton::Middle, true);
             LRESULT(0)
