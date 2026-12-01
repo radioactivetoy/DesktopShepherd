@@ -240,13 +240,17 @@ static TYPING_STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::
 const TYPING_ID: i32 = 100;
 
 /// The keys borrowed while the desktop has the focus, as (modifiers, key): digits and letters
-/// (type to jump), Enter, Esc, arrows, Delete, F2, and Ctrl+A / C / X / V.
+/// (type to jump), Enter, Esc, arrows, Delete, F2, the menu key, Ctrl+A / C / X / V, and the
+/// desktop's other keys: Alt+Enter (Properties), Shift+Delete (delete for good), Shift+F10
+/// (right-click menu) and Ctrl+Shift+N (new folder). Without them those would go to Windows'
+/// hidden icon list and act on whatever it had selected.
 fn typing_keys() -> impl Iterator<Item = (u32, u32)> {
     (0x30..=0x39u32)
         .chain(0x41..=0x5Au32)
-        .chain([0x0D, 0x1B, 0x25, 0x26, 0x27, 0x28, 0x2E, 0x71])
+        .chain([0x0D, 0x1B, 0x25, 0x26, 0x27, 0x28, 0x2E, 0x71, 0x5D])
         .map(|vk| (0u32, vk))
         .chain([0x41u32, 0x43, 0x56, 0x58].map(|vk| (0x0002u32, vk)))
+        .chain([(0x0001u32, 0x0Du32), (0x0004, 0x2E), (0x0004, 0x79), (0x0006, 0x4E)])
 }
 
 /// Borrows (`on`) or gives back the desktop keys; `letters` also borrows letters and digits (type to

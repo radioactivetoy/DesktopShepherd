@@ -1,35 +1,178 @@
-//! Files dragged onto a box from another program, through Windows' standard drag and drop
-//! (OLE `IDropTarget`), not the older WM_DROPFILES. Needed for archive tools (7-Zip, NanaZip):
-//! they unpack the dragged files into a temporary folder only while the drop is happening and
-//! delete it right after, so such files are copied out before `Drop` returns. Other files are
-//! handed to the app as before (moved or copied onto the desktop on a helper thread).
+//! Drag and drop with other programs, through Windows' standard drag and drop (OLE).
+//!
+//! Into a box (`IDropTarget`): the mouse pointer shows what will happen, decided like on the
+//! desktop (Ctrl copies, Shift moves, Alt makes shortcuts; otherwise same drive = move). Over a
+//! folder icon in a box, or over a folder box, the files go into that folder (the app tells us
+//! which via `set_target`). Archive tools (7-Zip, NanaZip) unpack the dragged files into a
+//! temporary folder only while the drop is happening and delete it right after, so such files
+//! are copied out before `Drop` returns. The real moving/copying is done by the app afterwards
+//! (`Act::DropFiles`, `fileops::drop_into`); the other program is always told "copied", so it
+//! never deletes its own files because of us.
+//!
+//! Out of a box (`drag_out`): Windows' own drag (`SHDoDragDrop`) takes the files to the program
+//! under the mouse.
 
+use std::cell::RefCell;
 use std::path::PathBuf;
+use std::sync::Mutex;
 use windows::core::{implement, Result};
-use windows::Win32::Foundation::{HWND, POINTL};
+use windows::Win32::Foundation::{HWND, POINT, POINTL};
 use windows::Win32::System::Com::{IDataObject, DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL};
-use windows::Win32::System::Ole::{IDropTarget, IDropTarget_Impl, ReleaseStgMedium, CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_NONE};
+use windows::Win32::System::Ole::{IDropTarget, IDropTarget_Impl, ReleaseStgMedium, CF_HDROP, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE, DROPEFFECT_NONE};
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
 
-/// What to do with the files of a drop (called on the window's thread).
-pub type OnDrop = Box<dyn Fn(Vec<PathBuf>)>;
+/// What a drop does with the files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DropOp {
+    Move,
+    Copy,
+    Link,
+}
+
+/// Where files dropped on a box go (told by the app for the box under the mouse).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// Onto the desktop, shown in this box (also: just placed, if already on the desktop).
+    Desktop,
+    /// Into this folder (a folder icon in the box, or a folder box's folder).
+    Folder(String),
+    /// Not here (widgets).
+    Refuse,
+}
+
+/// The box an OLE drag is over and the mouse position in it (box points).
+static HOVER: Mutex<Option<(u64, egui::Pos2)>> = Mutex::new(None);
+/// The target the app worked out for the box under the mouse.
+static TARGET: Mutex<Option<(u64, Target)>> = Mutex::new(None);
+/// The last drop: box, what to do, folder (None = the desktop).
+static LAST_DROP: Mutex<Option<(u64, DropOp, Option<String>)>> = Mutex::new(None);
+
+/// While files from another program are dragged over box `id`: the mouse position in it.
+pub fn hover_in(id: u64) -> Option<egui::Pos2> {
+    HOVER.lock().ok().and_then(|h| h.filter(|(b, _)| *b == id).map(|(_, p)| p))
+}
+
+/// The app tells where a drop on box `id` at the current mouse position would go.
+pub fn set_target(id: u64, target: Target) {
+    if let Ok(mut t) = TARGET.lock() {
+        *t = Some((id, target));
+    }
+}
+
+fn target_of(id: u64) -> Target {
+    TARGET.lock().ok().and_then(|t| t.clone().filter(|(b, _)| *b == id).map(|(_, t)| t)).unwrap_or(Target::Desktop)
+}
+
+/// What the last drop on box `id` should do (taken once). None = an old-style drop (WM_DROPFILES).
+pub fn take_last_drop(id: u64) -> Option<(DropOp, Option<String>)> {
+    let mut l = LAST_DROP.lock().ok()?;
+    if l.as_ref().map(|(b, _, _)| *b == id).unwrap_or(false) {
+        l.take().map(|(_, op, f)| (op, f))
+    } else {
+        None
+    }
+}
+
+/// What dropping does, like on the desktop: Alt or Ctrl+Shift make shortcuts, Ctrl copies, Shift
+/// moves; otherwise files already in `dest` are just placed (move), files from the same drive are
+/// moved and others copied; files an archive tool unpacked into the temporary folder are copied.
+/// `keys`: MK_* bits; `allowed`: DROPEFFECT bits the other program permits.
+pub fn choose_op(keys: u32, first: Option<&str>, dest: &str, from_temp: bool, allowed: u32) -> Option<DropOp> {
+    const MK_SHIFT: u32 = 0x4;
+    const MK_CONTROL: u32 = 0x8;
+    const MK_ALT: u32 = 0x20;
+    let (ctrl, shift, alt) = (keys & MK_CONTROL != 0, keys & MK_SHIFT != 0, keys & MK_ALT != 0);
+    let wanted = if alt || (ctrl && shift) {
+        DropOp::Link
+    } else if ctrl {
+        DropOp::Copy
+    } else if shift {
+        DropOp::Move
+    } else if from_temp {
+        DropOp::Copy
+    } else {
+        let f = first.unwrap_or("");
+        let parent = std::path::Path::new(f).parent().map(|p| p.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase());
+        if parent.as_deref() == Some(dest.trim_end_matches(['\\', '/']).to_lowercase().as_str()) || crate::fileops::same_drive(f, dest) {
+            DropOp::Move
+        } else {
+            DropOp::Copy
+        }
+    };
+    let bit = |op: DropOp| match op {
+        DropOp::Copy => DROPEFFECT_COPY.0,
+        DropOp::Move => DROPEFFECT_MOVE.0,
+        DropOp::Link => DROPEFFECT_LINK.0,
+    };
+    [wanted, DropOp::Copy, DropOp::Move, DropOp::Link].into_iter().find(|op| allowed & bit(*op) != 0)
+}
+
+fn effect_of(op: Option<DropOp>) -> DROPEFFECT {
+    match op {
+        Some(DropOp::Copy) => DROPEFFECT_COPY,
+        Some(DropOp::Move) => DROPEFFECT_MOVE,
+        Some(DropOp::Link) => DROPEFFECT_LINK,
+        None => DROPEFFECT_NONE,
+    }
+}
+
+/// The files being dragged now (asked for at DragEnter).
+#[derive(Default)]
+struct Dragging {
+    accepts: bool,
+    first: Option<String>,
+    from_temp: bool,
+    allowed: u32,
+    /// Dragged with the right mouse button: dropping asks what to do (a small menu).
+    right: bool,
+}
+
+/// The menu shown after a drag with the right mouse button, like File Explorer's: Move here,
+/// Copy here, Create shortcuts here, Cancel (the usual action in bold). None = cancelled.
+fn right_drop_menu(pt: &POINTL, usual: DropOp, allowed: u32) -> Option<DropOp> {
+    use windows::core::HSTRING;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        AppendMenuW, CreatePopupMenu, DestroyMenu, PostMessageW, SetForegroundWindow, SetMenuDefaultItem, TrackPopupMenuEx, MF_GRAYED, MF_SEPARATOR, MF_STRING, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_NULL,
+    };
+    let entries = [(1u32, DropOp::Move, "Move here", DROPEFFECT_MOVE.0), (2, DropOp::Copy, "Copy here", DROPEFFECT_COPY.0), (3, DropOp::Link, "Create shortcuts here", DROPEFFECT_LINK.0)];
+    unsafe {
+        let Ok(menu) = CreatePopupMenu() else { return Some(usual) };
+        for (id, op, label, bit) in entries {
+            let flags = if allowed & bit != 0 { MF_STRING } else { MF_STRING | MF_GRAYED };
+            let _ = AppendMenuW(menu, flags, id as usize, &HSTRING::from(crate::i18n::t(label)));
+            if op == usual {
+                let _ = SetMenuDefaultItem(menu, id, 0);
+            }
+        }
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+        let _ = AppendMenuW(menu, MF_STRING, 9, &HSTRING::from(crate::i18n::t("Cancel")));
+        // Our hidden main window owns the menu (it must be in front, or the menu won't close when
+        // clicking elsewhere); it is never shown.
+        let owner = HWND(crate::runloop::main_hwnd() as *mut _);
+        let _ = SetForegroundWindow(owner);
+        let cmd = TrackPopupMenuEx(menu, (TPM_RETURNCMD | TPM_RIGHTBUTTON).0, pt.x, pt.y, owner, None).0 as u32;
+        let _ = PostMessageW(owner, WM_NULL, windows::Win32::Foundation::WPARAM(0), windows::Win32::Foundation::LPARAM(0));
+        let _ = DestroyMenu(menu);
+        entries.iter().find(|e| e.0 == cmd).map(|e| e.1)
+    }
+}
 
 #[implement(IDropTarget)]
 pub struct BoxDropTarget {
-    on_drop: OnDrop,
-    accepts: std::cell::Cell<bool>,
+    id: u64,
+    hwnd: HWND,
+    on_drop: Box<dyn Fn(Vec<PathBuf>)>,
+    wake: Box<dyn Fn()>,
+    state: RefCell<Dragging>,
 }
 
 fn hdrop_format() -> FORMATETC {
     FORMATETC { cfFormat: CF_HDROP.0, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 }
 }
 
-fn offers_files(data: Option<&IDataObject>) -> bool {
-    data.map(|d| unsafe { d.QueryGetData(&hdrop_format()).is_ok() }).unwrap_or(false)
-}
-
-/// The file paths in a drop (asking for them is what makes archive tools unpack them).
+/// The file paths in a drop. (Asked for after the mouse button is released, this is what makes
+/// archive tools unpack them; before that they give only their temporary folder.)
 fn files_of(data: &IDataObject) -> Vec<PathBuf> {
     let mut files = Vec::new();
     unsafe {
@@ -73,45 +216,127 @@ fn rescue_temp_files(files: Vec<PathBuf>) -> Vec<PathBuf> {
     out
 }
 
-impl IDropTarget_Impl for BoxDropTarget_Impl {
-    fn DragEnter(&self, data: Option<&IDataObject>, _keys: MODIFIERKEYS_FLAGS, _pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
-        self.accepts.set(offers_files(data));
-        self.DragOver(_keys, _pt, effect)
+impl BoxDropTarget_Impl {
+    /// The mouse position in the box, in its points.
+    fn local(&self, pt: &POINTL) -> egui::Pos2 {
+        unsafe {
+            let mut p = POINT { x: pt.x, y: pt.y };
+            let _ = windows::Win32::Graphics::Gdi::ScreenToClient(self.hwnd, &mut p);
+            let dpi = windows::Win32::UI::HiDpi::GetDpiForWindow(self.hwnd).max(96) as f32;
+            egui::Pos2::new(p.x as f32 * 96.0 / dpi, p.y as f32 * 96.0 / dpi)
+        }
     }
 
-    fn DragOver(&self, _keys: MODIFIERKEYS_FLAGS, _pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
-        // Always "copy" to the other program: it must never delete its files because of us
-        // (the box itself moves files from the same drive, like the desktop does).
+    /// Where the files would go now, and what dropping would do.
+    fn decide(&self, keys: u32) -> (Option<DropOp>, Option<String>) {
+        let s = self.state.borrow();
+        if !s.accepts {
+            return (None, None);
+        }
+        let (dest, folder) = match target_of(self.id) {
+            Target::Refuse => return (None, None),
+            Target::Folder(f) => (f.clone(), Some(f)),
+            Target::Desktop => (crate::desktop::desktop_dirs().first().map(|d| d.to_string_lossy().to_string()).unwrap_or_default(), None),
+        };
+        (choose_op(keys, s.first.as_deref(), &dest, s.from_temp, s.allowed), folder)
+    }
+
+    fn hover(&self, pt: &POINTL) {
+        let p = self.local(pt);
+        let changed = HOVER.lock().map(|mut h| h.replace((self.id, p)) != Some((self.id, p))).unwrap_or(false);
+        if changed {
+            (self.wake)();
+        }
+    }
+
+    fn leave(&self) {
+        if let Ok(mut h) = HOVER.lock() {
+            if h.map(|(b, _)| b == self.id).unwrap_or(false) {
+                *h = None;
+            }
+        }
+        if let Ok(mut t) = TARGET.lock() {
+            if t.as_ref().map(|(b, _)| *b == self.id).unwrap_or(false) {
+                *t = None;
+            }
+        }
+        (self.wake)();
+    }
+}
+
+impl IDropTarget_Impl for BoxDropTarget_Impl {
+    fn DragEnter(&self, data: Option<&IDataObject>, keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
+        {
+            let mut s = self.state.borrow_mut();
+            *s = Dragging::default();
+            if let Some(d) = data {
+                s.accepts = unsafe { d.QueryGetData(&hdrop_format()).is_ok() };
+                if s.accepts {
+                    // Before the button is released archive tools only name their temporary folder.
+                    let files = files_of(d);
+                    s.from_temp = files.iter().any(|f| in_temp(f));
+                    s.first = files.first().map(|f| f.to_string_lossy().to_string());
+                }
+            }
+            s.allowed = if effect.is_null() { DROPEFFECT_COPY.0 } else { unsafe { (*effect).0 } };
+        }
+        self.DragOver(keys, pt, effect)
+    }
+
+    fn DragOver(&self, keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
+        self.hover(pt);
+        // MK_RBUTTON: a right-button drag (the drop then asks what to do).
+        if keys.0 & 0x2 != 0 {
+            self.state.borrow_mut().right = true;
+        }
+        let (op, _) = self.decide(keys.0);
         if !effect.is_null() {
-            unsafe { *effect = if self.accepts.get() { DROPEFFECT_COPY } else { DROPEFFECT_NONE } };
+            unsafe { *effect = effect_of(op) };
         }
         Ok(())
     }
 
     fn DragLeave(&self) -> Result<()> {
-        self.accepts.set(false);
+        self.state.borrow_mut().accepts = false;
+        self.leave();
         Ok(())
     }
 
-    fn Drop(&self, data: Option<&IDataObject>, _keys: MODIFIERKEYS_FLAGS, _pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
-        let files = data.map(files_of).unwrap_or_default();
-        if !effect.is_null() {
-            unsafe { *effect = if files.is_empty() { DROPEFFECT_NONE } else { DROPEFFECT_COPY } };
+    fn Drop(&self, data: Option<&IDataObject>, keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
+        self.hover(pt);
+        let (mut op, folder) = self.decide(keys.0);
+        // Dragged with the right button: ask, like File Explorer (the usual action in bold).
+        let (right, allowed) = { let s = self.state.borrow(); (s.right, s.allowed) };
+        if let (true, Some(usual)) = (right, op) {
+            op = right_drop_menu(pt, usual, allowed);
         }
-        if !files.is_empty() {
+        let files = match (op, data) {
+            (Some(_), Some(d)) => files_of(d),
+            _ => Vec::new(),
+        };
+        if !effect.is_null() {
+            // Never "moved": the other program would then delete its files itself.
+            let told = if files.is_empty() { None } else if op == Some(DropOp::Link) { op } else { Some(DropOp::Copy) };
+            unsafe { *effect = effect_of(told) };
+        }
+        self.leave();
+        if let (Some(op), false) = (op, files.is_empty()) {
+            if let Ok(mut l) = LAST_DROP.lock() {
+                *l = Some((self.id, op, folder));
+            }
             (self.on_drop)(rescue_temp_files(files));
         }
         Ok(())
     }
 }
 
-/// Lets a box window receive drops this way. False = not possible (the caller keeps the older
-/// WM_DROPFILES way).
-pub fn register(hwnd: HWND, on_drop: OnDrop) -> bool {
+/// Lets box window `hwnd` (box `id`) receive drops this way. False = not possible (the caller
+/// keeps the older WM_DROPFILES way). `wake`: redraw the box (the mouse moved over it).
+pub fn register(hwnd: HWND, id: u64, on_drop: Box<dyn Fn(Vec<PathBuf>)>, wake: Box<dyn Fn()>) -> bool {
     unsafe {
         // Drag and drop needs OLE on this thread (already a single-threaded COM thread: fine to repeat).
         let _ = windows::Win32::System::Ole::OleInitialize(None);
-        let target: IDropTarget = BoxDropTarget { on_drop, accepts: std::cell::Cell::new(false) }.into();
+        let target: IDropTarget = BoxDropTarget { id, hwnd, on_drop, wake, state: RefCell::new(Dragging::default()) }.into();
         windows::Win32::System::Ole::RegisterDragDrop(hwnd, &target).is_ok()
     }
 }
@@ -125,11 +350,29 @@ pub fn unregister(hwnd: HWND) {
 
 #[cfg(test)]
 mod tests {
+    use super::{choose_op, DropOp};
+    const ALL: u32 = 1 | 2 | 4;
+
     #[test]
     fn temp_folder_files_are_recognised() {
         let t = std::env::temp_dir();
         assert!(super::in_temp(&t.join("7zE123").join("a.txt")));
         assert!(!super::in_temp(std::path::Path::new(r"C:\Users\x\Documents\a.txt")));
+    }
+
+    #[test]
+    fn drop_follows_the_desktop_rules() {
+        let desk = r"C:\Users\x\Desktop";
+        let doc = Some(r"C:\Users\x\Documents\a.txt");
+        assert_eq!(choose_op(0, doc, desk, false, ALL), Some(DropOp::Move), "same drive: move");
+        assert_eq!(choose_op(0, Some(r"D:\a.txt"), desk, false, ALL), Some(DropOp::Copy), "other drive: copy");
+        assert_eq!(choose_op(0x8, doc, desk, false, ALL), Some(DropOp::Copy), "Ctrl: copy");
+        assert_eq!(choose_op(0x4, Some(r"D:\a.txt"), desk, false, ALL), Some(DropOp::Move), "Shift: move");
+        assert_eq!(choose_op(0x20, doc, desk, false, ALL), Some(DropOp::Link), "Alt: shortcut");
+        assert_eq!(choose_op(0xC, doc, desk, false, ALL), Some(DropOp::Link), "Ctrl+Shift: shortcut");
+        assert_eq!(choose_op(0, doc, desk, true, ALL), Some(DropOp::Copy), "archive tool: copy");
+        assert_eq!(choose_op(0, doc, desk, false, 1), Some(DropOp::Copy), "only copy allowed");
+        assert_eq!(choose_op(0, doc, desk, false, 0), None, "nothing allowed");
     }
 }
 
@@ -139,7 +382,6 @@ mod tests {
 /// and returns what happened (`DROPEFFECT`, 0 = cancelled).
 pub fn drag_out(hwnd: isize, paths: &[String]) -> u32 {
     use windows::core::PCWSTR;
-    use windows::Win32::System::Ole::{DROPEFFECT_LINK, DROPEFFECT_MOVE};
     use windows::Win32::UI::Shell::Common::ITEMIDLIST;
     use windows::Win32::UI::Shell::{ILFree, IShellItemArray, SHCreateShellItemArrayFromIDLists, SHDoDragDrop, SHParseDisplayName, BHID_DataObject};
     unsafe {
@@ -167,3 +409,4 @@ pub fn drag_out(hwnd: isize, paths: &[String]) -> u32 {
         effect
     }
 }
+

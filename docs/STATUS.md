@@ -22,6 +22,21 @@ during the drop) are copied to %TEMP%DesktopShepherd-drop before `Drop` returns;
 desktop are moved (same drive) or copied onto it (`fileops::drop_into`, `Act::DropFiles`). Icons
 dragged out of a box over another program start `SHDoDragDrop` (`Act::DragOut`,
 `desktop::other_program_under_cursor`).
+Also unreleased (the six desktop gaps): `Settings.default_box` + `Layout::default_box_id` / `has_auto_box`;
+`adopt_loose_items` puts desktop items in no box into it when icons are hidden and there is no
+auto-sort box (also once at start, `adopted_rev`), and icons dropped on the bare desktop then stay in
+their box. Drop pointer follows the desktop rules (`droptarget::choose_op`, Ctrl/Shift/Alt; the source
+is always told "copy"). Folder icons under a drag light up and take the files (`droptarget::Target`,
+`set_target` from `fence_window`); folder boxes take drops, icons dragged from other boxes and Ctrl+V.
+Keys Alt+Enter, Shift+Delete, Shift+F10 / menu key, Ctrl+Shift+N (`runloop::typing_keys`). New >
+Folder / Text document (`Act::NewFile`, `create_new`, name edited via `pending_rename`).
+Drag out of a box keeps Windows' own rule (owner's choice, 2026-12-01): File Explorer copies by default
+files from a OneDrive folder (the desktop here is OneDrive\Desktop), even to the same drive; Shift moves.
+Setting "Preferred DropEffect" = move would fix that but also force moves to other drives and the NAS.
+Folder shortcuts (.lnk to a folder, e.g. a NAS share) take drops too (`fileops::link_folder`, read from the
+.lnk only, cached in `UiState.link_dirs`), also icons dragged inside the same box (`UiState.drag_into`);
+an icon dropped on empty space in a hand-sorted box moves to the end; Ctrl+Shift+N uses the box under
+the mouse (`box_under_mouse`).
 1.0.5: release builds have the C runtime built in (`RUSTFLAGS=-C target-feature=+crt-static` in
 release.yml, plus a step that fails if the exe still names VCRUNTIME/MSVCP DLLs): winget's clean
 test machine has no Visual C++ runtime, so Windows showed "VCRUNTIME140.dll was not found" and

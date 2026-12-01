@@ -79,11 +79,21 @@ These rules decide what goes in and what stays out.
 ### Icons
 
 - Select with a click, Ctrl/Shift or a rubber band; drag icons between boxes, or out to File
-  Explorer and other programs (they move or copy them, as from the desktop). Files dragged in
-  from other programs, archive tools like 7-Zip or NanaZip included, land on the desktop in that box.
+  Explorer and other programs (they move or copy them, as from the desktop; if your desktop is in
+  OneDrive, Windows copies by default, hold Shift to move). Files dragged in
+  from other programs, archive tools like 7-Zip or NanaZip included, land on the desktop in that
+  box; the pointer shows move / copy / shortcut, and Ctrl, Shift and Alt work as on the desktop.
+  Dropped on a folder icon in a box, or on a folder box, they go into that folder.
 - Explorer-style Ctrl+C / Ctrl+X / Ctrl+V. Files copied anywhere (also from Explorer) paste into
-  the box under the mouse.
-- F2 renames in place, Delete sends to the Recycle Bin, Enter opens, arrow keys move the selection.
+  the box under the mouse (into its folder, for a folder box).
+- F2 renames in place, Delete sends to the Recycle Bin (Shift+Delete deletes for good, Windows asks
+  first), Enter opens, Alt+Enter shows Properties, Shift+F10 or the menu key opens the right-click
+  menu, Ctrl+Shift+N makes a new folder, arrow keys move the selection.
+- Right-click a box > New > Folder or Text document: made on the desktop (or in a folder box's
+  folder), placed in the box and ready to name.
+- No file is ever hidden: with Windows' icons hidden and no auto-sort box, anything that lands on
+  the desktop outside a box (a download, an installer's shortcut) goes to a box you pick in
+  Settings (default: the first box you made), with a short note.
 - Windows' own right-click menu ("More options" shows the full one with 7-Zip, Send to, Open
   with...). It runs in a short-lived helper process, never inside Explorer.
 - Type to jump: with the desktop in front, type a letter to jump to the next icon starting with

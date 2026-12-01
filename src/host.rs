@@ -749,11 +749,20 @@ impl HostSystem {
             // Files dragged in from other programs: Windows' standard drag and drop (needed for
             // archive tools), or the older WM_DROPFILES if that can't be set up.
             let on_drop_shared = shared.clone();
+            let hover_shared = shared.clone();
             let registered = crate::droptarget::register(
                 hwnd,
+                id,
                 Box::new(move |files| {
                     if let Ok(mut s) = on_drop_shared.lock() {
                         s.dropped.extend(files);
+                        s.dirty = true;
+                    }
+                    wake();
+                }),
+                // Files dragged over the box: draw it again (a folder icon under the mouse lights up).
+                Box::new(move || {
+                    if let Ok(mut s) = hover_shared.lock() {
                         s.dirty = true;
                     }
                     wake();

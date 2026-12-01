@@ -39,9 +39,11 @@ enum Act {
     MoveItem { path: String, to: u64, tab: usize },
     /// Files dropped on a box from another program: desktop items are placed in the box, others
     /// are first moved or copied onto the desktop (like dropping them there in Explorer).
-    DropFiles { paths: Vec<String>, to: u64, tab: usize },
+    DropFiles { paths: Vec<String>, to: u64, tab: usize, op: u8, folder: Option<String> },
     /// Icons dragged out of box `from` over another program's window: Windows' drag takes over.
     DragOut { from: u64, paths: Vec<String> },
+    /// A new folder (or text file) in box `in_box` (0 = the default box), then its name is edited.
+    NewFile { folder: bool, in_box: u64 },
     MoveToNewFence { path: String },
     NewFence { auto: bool },
     NewWidget(&'static str),
@@ -89,6 +91,11 @@ struct UiState {
     selection: HashSet<String>,
     /// Icons being dragged: source box and their paths.
     item_drag: Option<(u64, Vec<String>)>,
+    /// The folder (a folder icon, or a folder shortcut such as one to a NAS) the dragged icons
+    /// are over in their own box: dropping there puts them into it.
+    drag_into: Option<String>,
+    /// Shortcut path (lower case) -> the folder it points to (None = not a folder): read once.
+    link_dirs: HashMap<String, Option<String>>,
     /// Selection rectangle in progress: box id and where it started (window points).
     band: Option<(u64, Pos2)>,
     /// The icon picture flying with the mouse during an icon drag (window handle).
@@ -313,6 +320,10 @@ pub struct DeskApp {
     restoring_sync: bool,
     /// A short message at the bottom of the main monitor (e.g. a refused rename), with its start time.
     note: Option<(String, Instant)>,
+    /// A folder or file just made with New: its name is edited as soon as its box shows it.
+    pending_rename: Option<(String, Instant)>,
+    /// The desktop read (`items_rev`) last checked for items in no box (`adopt_loose_items`).
+    adopted_rev: u64,
     /// The virtual desktop last seen (index).
     vdesk_seen: Option<usize>,
     /// The desktop menu entries were written for this run.
@@ -594,6 +605,8 @@ impl DeskApp {
             sync_check_at: Instant::now() - Duration::from_secs(60),
             restoring_sync: false,
             note: None,
+            pending_rename: None,
+            adopted_rev: u64::MAX,
             vdesk_seen: None,
             desktop_menu_applied: None,
             ta_buf: String::new(),
@@ -731,6 +744,7 @@ impl DeskApp {
                     }
                     self.mark_dirty();
                 }
+                Act::NewFile { folder, in_box } => self.create_new(folder, in_box),
                 Act::DragOut { from, paths } => {
                     // Windows runs the drag from here until the mouse is released (the other
                     // program moves, copies or links the files; the desktop watcher then updates
@@ -744,7 +758,21 @@ impl DeskApp {
                     let _ = (from, paths);
                     self.redraw_all = true;
                 }
-                Act::DropFiles { paths, to, tab } => {
+                Act::DropFiles { paths, to, tab, op, folder } => {
+                    // (`op`: 0 like the desktop, 1 move, 2 copy, 3 shortcut; see `drop_op_code`.)
+                    // Into a folder (a folder icon in a box, or a folder box): the folder shows them.
+                    #[cfg(windows)]
+                    if let Some(dir) = folder {
+                        storage::log_line(&format!("dropped {} item(s) into a folder", paths.len()));
+                        let wake = self.scan_wake.clone();
+                        crate::fileops::drop_into(paths, dir, drop_op_of(op), move |_| {
+                            let _ = wake.send(());
+                            crate::runloop::wake_after(Duration::ZERO);
+                        });
+                        continue;
+                    }
+                    #[cfg(not(windows))]
+                    let _ = (&folder, op);
                     // An auto-sort box collects every desktop item no other box holds: there the
                     // items only leave the boxes they were in (box 0 = none).
                     let to = if self.layout.fences.iter().any(|f| f.id == to && f.auto_sort) { 0 } else { to };
@@ -753,16 +781,22 @@ impl DeskApp {
                         self.items.contains_key(&p.to_lowercase())
                             || std::path::Path::new(p).parent().map(|d| dirs.contains(&d.to_string_lossy().to_lowercase())).unwrap_or(false)
                     };
-                    let (here, outside): (Vec<String>, Vec<String>) = paths.into_iter().partition(|p| on_desktop(p));
-                    for path in here {
-                        self.actions.push(Act::MoveItem { path, to, tab });
+                    let (here, mut outside): (Vec<String>, Vec<String>) = paths.into_iter().partition(|p| on_desktop(p));
+                    // Desktop items are just placed in the box, unless Ctrl (copy) or Alt (shortcut)
+                    // asked for a new file, as on the desktop.
+                    if op == 2 || op == 3 {
+                        outside.extend(here);
+                    } else {
+                        for path in here {
+                            self.actions.push(Act::MoveItem { path, to, tab });
+                        }
                     }
                     #[cfg(windows)]
                     if let (false, Some(dest)) = (outside.is_empty(), desktop::desktop_dirs().into_iter().next()) {
-                        storage::log_line(&format!("dropped from outside the desktop: {} item(s), moved or copied onto it", outside.len()));
+                        storage::log_line(&format!("dropped {} item(s) onto the desktop, in a box", outside.len()));
                         let wake = self.scan_wake.clone();
                         let landed = self.pasted.clone();
-                        crate::fileops::drop_into(outside, dest.to_string_lossy().to_string(), move |paths| {
+                        crate::fileops::drop_into(outside, dest.to_string_lossy().to_string(), drop_op_of(op), move |paths| {
                             if let Ok(mut l) = landed.lock() {
                                 l.extend(paths.into_iter().map(|p| (p, to, tab)));
                             }
@@ -902,6 +936,23 @@ impl DeskApp {
                 }
                 Act::OpenManager => self.manager_open = true,
                 Act::DropItems { from, paths, at } => {
+                    // Onto a folder box (not the one they came from): into its folder, moved or
+                    // copied like dropping them on that folder in File Explorer.
+                    let folder_box = self.layout.fences.iter().find(|f| {
+                        let h = if f.expanded { f.rect[3] } else { ROLLED_HEIGHT };
+                        f.id != from && f.folder.is_some() && Rect::from_min_size(Pos2::new(f.rect[0], f.rect[1]), Vec2::new(f.rect[2], h)).contains(at)
+                    });
+                    #[cfg(windows)]
+                    if let Some(dir) = folder_box.and_then(|f| f.folder.clone()) {
+                        let wake = self.scan_wake.clone();
+                        crate::fileops::drop_into(paths, dir, None, move |_| {
+                            let _ = wake.send(());
+                            crate::runloop::wake_after(Duration::ZERO);
+                        });
+                        continue;
+                    }
+                    #[cfg(not(windows))]
+                    let _ = folder_box;
                     let target = self
                         .layout
                         .fences
@@ -919,6 +970,9 @@ impl DeskApp {
                                 self.actions.push(Act::MoveItem { path: p, to: id, tab });
                             }
                         }
+                        // Onto the bare desktop with Windows' icons hidden and no auto-sort box:
+                        // nothing would show them there, so they stay where they are.
+                        None if self.layout.settings.hide_desktop_icons && !self.layout.has_auto_box() => {}
                         // Onto the auto-sort box or the desktop: out of their box.
                         _ => {
                             if let Some(f) = self.layout.fences.iter_mut().find(|f| f.id == from && !f.auto_sort) {
@@ -1117,30 +1171,39 @@ impl DeskApp {
                 crate::runloop::wake_after(Duration::from_millis(150));
             }
             for (mods, vk) in crate::runloop::take_typed() {
-                let ctrl = mods & 0x0002 != 0;
-                match (ctrl, vk) {
-                    (false, 0x0D) => {
+                // Modifiers: 1 Alt, 2 Ctrl, 4 Shift.
+                match (mods & 0x7, vk) {
+                    (1, 0x0D) => self.show_properties(),
+                    (4, 0x2E) => self.delete_selected_permanently(),
+                    (4, 0x79) | (0, 0x5D) => {
+                        // Shift+F10 / the menu key: the right-click menu of the selected icon.
+                        if let (Some(p), Some((from, _, _))) = (self.ui.selected.clone(), self.active_box()) {
+                            self.actions.push(Act::ItemMenu { from, path: p });
+                        }
+                    }
+                    (6, 0x4E) => self.create_new(true, 0),
+                    (0, 0x0D) => {
                         // Enter opens what is selected.
                         if let Some(p) = self.ui.selected.clone() {
                             desktop::open_item(&p);
                             self.actions.push(Act::Opened(p));
                         }
                     }
-                    (false, 0x1B) => {
+                    (0, 0x1B) => {
                         self.ui.selection.clear();
                         self.ui.selected = None;
                         self.redraw_all = true;
                     }
-                    (false, 0x25..=0x28) => self.arrow_key(vk),
-                    (false, 0x2E) => self.delete_selected(),
-                    (false, 0x71) => self.start_rename(),
-                    (true, 0x41) => self.select_all_in_box(),
-                    (true, 0x43) | (true, 0x58) => {
+                    (0, 0x25..=0x28) => self.arrow_key(vk),
+                    (0, 0x2E) => self.delete_selected(),
+                    (0, 0x71) => self.start_rename(),
+                    (2, 0x41) => self.select_all_in_box(),
+                    (2, 0x43) | (2, 0x58) => {
                         let paths = self.selected_paths();
                         crate::fileops::set_clipboard_files(crate::runloop::main_hwnd(), &paths, vk == 0x58);
                     }
-                    (true, 0x56) => self.paste_files(),
-                    (false, _) => {
+                    (2, 0x56) => self.paste_files(),
+                    (0, _) => {
                         if let Some(c) = char::from_u32(vk).map(|c| c.to_ascii_lowercase()).filter(|c| c.is_ascii_alphanumeric()) {
                             if mode == 2 {
                                 // Letters typed before the search window has the keyboard still count.
@@ -1644,7 +1707,16 @@ impl DeskApp {
         if !self.actions.is_empty() {
             self.redraw_all = true;
         }
+        let had_actions = !self.actions.is_empty();
         self.process_actions();
+        // (Also once at start: the first desktop read happens before the first pass.)
+        if had_actions || changed_files || self.adopted_rev != self.items_rev {
+            self.adopted_rev = self.items_rev;
+            self.adopt_loose_items();
+        }
+        if self.pending_rename.is_some() {
+            self.rename_new_when_shown();
+        }
         let cur_page = self.layout.current_page;
         for f in self.layout.fences.iter_mut().filter(|f| !ids_before.contains(&f.id)) {
             f.page = cur_page;
@@ -2069,11 +2141,24 @@ fn fence_window(
     let dropped: Vec<String> = ctx.input(|i| {
         i.raw.dropped_files.iter().filter_map(|f| f.path.as_ref().map(|p| p.to_string_lossy().to_string())).collect()
     });
-    if !dropped.is_empty() && fence.widget.is_none() && fence.folder.is_none() {
-        actions.push(Act::DropFiles { paths: dropped, to: fence.id, tab: fence.sel_tab });
+    if !dropped.is_empty() && fence.widget.is_none() {
+        // What to do and where (a folder icon, or a folder box's folder), as the pointer showed.
+        #[cfg(windows)]
+        let (op, folder) = crate::droptarget::take_last_drop(fence.id).map(|(o, f)| (drop_op_code(o), f)).unwrap_or((0, None));
+        #[cfg(not(windows))]
+        let (op, folder): (u8, Option<String>) = (0, None);
+        let folder = folder.or_else(|| fence.folder.clone());
+        actions.push(Act::DropFiles { paths: dropped, to: fence.id, tab: fence.sel_tab, op, folder });
         wake = true;
     }
-    let hovering_files = ctx.input(|i| !i.raw.hovered_files.is_empty());
+    // Files from another program are being dragged over this box: where in it (box points).
+    #[cfg(windows)]
+    let ole_hover = crate::droptarget::hover_in(fence.id);
+    #[cfg(not(windows))]
+    let ole_hover: Option<Pos2> = None;
+    let hovering_files = ole_hover.is_some() && fence.widget.is_none();
+    // The folder icon under those files (filled in by the icon grid below).
+    let mut drop_folder: Option<String> = None;
 
     egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
         let rect = ui.max_rect();
@@ -2475,7 +2560,12 @@ fn fence_window(
                         st.grid_order.insert(fence.id, (items.iter().map(|i| i.path.clone()).collect(), cols));
                     }
                     let mut reorder: Option<(String, String)> = None;
-                    // (icon rectangles were only needed by the old see-through drag copy)
+                    // Icons dragged inside this box: the folder (or folder shortcut) under them,
+                    // whether they were dropped into it this frame, and where the icons are.
+                    let own_drag = st.item_drag.as_ref().filter(|d| d.0 == fence.id).map(|d| d.1.clone());
+                    let mut drag_found: Option<String> = None;
+                    let mut dropped_into = false;
+                    let mut item_rects: Vec<Rect> = Vec::new();
                     let clip = ui.clip_rect();
                     for (i, it) in items.iter().enumerate() {
                         let (c, r) = (i % cols, i / cols);
@@ -2488,6 +2578,33 @@ fn fence_window(
                             continue; // off-screen: skip work
                         }
                         let resp = ui.interact(cr, ui.id().with(("item", &it.path)), Sense::click_and_drag());
+                        item_rects.push(cr);
+                        // Files from another program, or icons dragged in this box, over a folder
+                        // icon or a shortcut to a folder (a NAS share...): they would go into it.
+                        let dragged_self = own_drag.as_ref().map(|d| d.iter().any(|p| p.eq_ignore_ascii_case(&it.path))).unwrap_or(false);
+                        let over = ole_hover.or_else(|| own_drag.as_ref().filter(|_| !dragged_self).and_then(|_| ui.ctx().pointer_latest_pos()));
+                        if over.map(|p| cr.contains(p)).unwrap_or(false) {
+                            let target = if it.is_dir {
+                                Some(it.path.clone())
+                            } else {
+                                #[cfg(windows)]
+                                {
+                                    st.link_dirs.entry(it.path.to_lowercase()).or_insert_with(|| crate::fileops::link_folder(&it.path)).clone()
+                                }
+                                #[cfg(not(windows))]
+                                {
+                                    None
+                                }
+                            };
+                            if let Some(t) = target {
+                                if ole_hover.is_some() {
+                                    drop_folder = Some(t);
+                                } else {
+                                    drag_found = Some(t);
+                                }
+                                ui.painter().rect(cr.shrink(2.0), egui::CornerRadius::same(6), Color32::from_rgba_unmultiplied(76, 194, 255, 50), egui::Stroke::new(2.0_f32, accent()), egui::StrokeKind::Inside);
+                            }
+                        }
                         let fallback_key;
                         let key: &String = match item_keys.get(i) {
                             Some(k) => k,
@@ -2576,7 +2693,14 @@ fn fence_window(
                                 img.destroy();
                             }
                             if let Some((from, paths)) = st.item_drag.take() {
-                                if let Some(at) = desktop::cursor_points(desktop::system_scale()) {
+                                if let Some(dir) = st.drag_into.take() {
+                                    // Onto a folder (or folder shortcut) in this box: into it, like
+                                    // on the desktop (Ctrl copies, Shift moves, Alt makes shortcuts).
+                                    let m = ui.input(|i| i.modifiers);
+                                    let op = if m.alt || (m.ctrl && m.shift) { 3 } else if m.ctrl { 2 } else if m.shift { 1 } else { 0 };
+                                    actions.push(Act::DropFiles { paths, to: from, tab: fence.sel_tab, op, folder: Some(dir) });
+                                    dropped_into = true;
+                                } else if let Some(at) = desktop::cursor_points(desktop::system_scale()) {
                                     if debug_flag(3) {
                                         storage::log_line(&format!("icon drop from box {from} at {at:?}"));
                                     }
@@ -2592,7 +2716,10 @@ fn fence_window(
                             // The payload is the item's path, so a changed list can't break it.
                             resp.dnd_set_drag_payload(it.path.clone());
                             if let Some(src) = resp.dnd_release_payload::<String>() {
-                                reorder = Some(((*src).clone(), it.path.clone()));
+                                // (Not when the icons went into a folder.)
+                                if !dropped_into && st.drag_into.is_none() {
+                                    reorder = Some(((*src).clone(), it.path.clone()));
+                                }
                             }
                         }
                         if resp.secondary_clicked() {
@@ -2605,6 +2732,30 @@ fn fence_window(
                             actions.push(Act::ItemMenu { from: fence.id, path: it.path.clone() });
                         }
                         resp.on_hover_text_at_pointer(it.name.as_str());
+                    }
+                    if own_drag.is_some() && !dropped_into {
+                        st.drag_into = drag_found;
+                    }
+                    // An icon dropped on empty space in a box sorted by hand: it moves to the end.
+                    let mut to_end: Option<String> = None;
+                    if manual && reorder.is_none() && !dropped_into {
+                        let pointer = ui.ctx().pointer_latest_pos();
+                        if let Some(src) = band.dnd_release_payload::<String>() {
+                            if pointer.map(|p| !item_rects.iter().any(|r| r.contains(p))).unwrap_or(false) {
+                                to_end = Some((*src).clone());
+                            }
+                        }
+                    }
+                    if let Some(moving) = to_end {
+                        if let Some(tab) = fence.tabs.get_mut(sel) {
+                            if let Some(pos) = tab.items.iter().position(|p| p.eq_ignore_ascii_case(&moving)) {
+                                if pos + 1 != tab.items.len() {
+                                    let p = tab.items.remove(pos);
+                                    tab.items.push(p);
+                                    dirty = true;
+                                }
+                            }
+                        }
                     }
                     if let Some(b) = band_rect {
                         ui.painter().rect(
@@ -2694,7 +2845,44 @@ fn fence_window(
         }
     });
 
+    // Files from another program over this box: tell the drop where they would go (the pointer
+    // then shows move / copy / shortcut for that place).
+    #[cfg(windows)]
+    if ole_hover.is_some() {
+        use crate::droptarget::Target;
+        let target = if fence.widget.is_some() {
+            Target::Refuse
+        } else if let Some(f) = drop_folder.or_else(|| fence.folder.clone()) {
+            Target::Folder(f)
+        } else {
+            Target::Desktop
+        };
+        crate::droptarget::set_target(fence.id, target);
+    }
+    #[cfg(not(windows))]
+    let _ = drop_folder;
+
     (dirty, wake)
+}
+
+/// `Act::DropFiles` codes for what a drop does: 0 like the desktop, 1 move, 2 copy, 3 shortcut.
+#[cfg(windows)]
+fn drop_op_code(op: crate::droptarget::DropOp) -> u8 {
+    match op {
+        crate::droptarget::DropOp::Move => 1,
+        crate::droptarget::DropOp::Copy => 2,
+        crate::droptarget::DropOp::Link => 3,
+    }
+}
+
+#[cfg(windows)]
+fn drop_op_of(code: u8) -> Option<crate::droptarget::DropOp> {
+    match code {
+        1 => Some(crate::droptarget::DropOp::Move),
+        2 => Some(crate::droptarget::DropOp::Copy),
+        3 => Some(crate::droptarget::DropOp::Link),
+        _ => None,
+    }
 }
 
 const COLORS: &[(&str, [u8; 3], u8)] = &[
@@ -3575,6 +3763,19 @@ fn fence_menu(ui: &mut egui::Ui, fence: &mut Fence, st: &mut UiState, page: &mut
         }
         MenuPage::New => {
             back(ui, page, t("New"));
+            // A new folder or text file in this box (on the desktop, or in a folder box's folder),
+            // named straight away like on the desktop.
+            if fence.widget.is_none() {
+                if row(ui, icon::FOLDER, t("Folder"), None, true).on_hover_text(t("Ctrl+Shift+N on the desktop")).clicked() {
+                    actions.push(Act::NewFile { folder: true, in_box: fence.id });
+                    close = true;
+                }
+                if row(ui, icon::DOCUMENT, t("Text document"), None, true).clicked() {
+                    actions.push(Act::NewFile { folder: false, in_box: fence.id });
+                    close = true;
+                }
+                sep(ui);
+            }
             let before = actions.len();
             if row(ui, icon::ADD, t("Draw a new box…"), None, true).on_hover_text(t("Drag a rectangle anywhere on the screen (Ctrl+Alt+B)")).clicked() {
                 st.start_draw = true;
@@ -4198,6 +4399,16 @@ impl DeskApp {
 
     fn page_settings(&mut self, ui: &mut egui::Ui) {
         let s_setups: Vec<String> = { let mut k: Vec<String> = self.layout.setup_positions.keys().cloned().collect(); k.sort(); k };
+        // Plain icon boxes (the choices for new desktop items), and the one used now.
+        let plain_boxes: Vec<(u64, String)> = self
+            .layout
+            .fences
+            .iter()
+            .filter(|f| !f.auto_sort && f.widget.is_none() && f.folder.is_none())
+            .map(|f| (f.id, if f.name.trim().is_empty() { t("(no name)").to_string() } else { f.name.clone() }))
+            .collect();
+        let has_auto = self.layout.has_auto_box();
+        let used_box = self.layout.default_box_id();
         let mut forget_setup: Option<String> = None;
         let s = &mut self.layout.settings;
         let mut dirty = false;
@@ -4231,6 +4442,36 @@ impl DeskApp {
             icons_changed = true;
         }
         ui.label(egui::RichText::new(t("They always come back when DesktopShepherd closes, even after a crash.")).color(crate::theme::faint()).size(12.0));
+        if s.hide_desktop_icons && !plain_boxes.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(t("New desktop items go to"));
+                let name_of = |id: Option<u64>| plain_boxes.iter().find(|(i, _)| Some(*i) == id).map(|(_, n)| n.clone()).unwrap_or_default();
+                let current = if has_auto {
+                    t("the auto-sort box").to_string()
+                } else if s.default_box.is_none() {
+                    tf("the first box made ({})", &[&name_of(used_box)])
+                } else {
+                    name_of(used_box)
+                };
+                ui.add_enabled_ui(!has_auto, |ui| {
+                    egui::ComboBox::from_id_salt("default-box").selected_text(current).width(220.0).show_ui(ui, |ui| {
+                        dirty |= ui.selectable_value(&mut s.default_box, None, t("The first box made")).changed();
+                        for (id, name) in &plain_boxes {
+                            dirty |= ui.selectable_value(&mut s.default_box, Some(*id), name.as_str()).changed();
+                        }
+                    });
+                });
+            });
+            ui.label(
+                egui::RichText::new(if has_auto {
+                    t("Your auto-sort box collects every desktop item that is in no other box.")
+                } else {
+                    t("Files that land on the desktop outside any box (downloads, new shortcuts) are put here, so none are hidden.")
+                })
+                .color(crate::theme::faint())
+                .size(12.0),
+            );
+        }
         dirty |= ui.checkbox(&mut s.pause_fullscreen, t("Pause while a full-screen app or game is running (no redraws, shortcuts free for the game)")).changed();
         dirty |= ui.checkbox(&mut s.expand_on_hover, t("Open rolled-up boxes while the mouse is over them")).changed();
         ui.horizontal(|ui| {
@@ -4768,6 +5009,45 @@ impl DeskApp {
         self.relayout_monitors_except(&HashSet::new());
     }
 
+    /// With Windows' own icons hidden and no auto-sort box, a desktop item in no box would be
+    /// shown nowhere (a new download, an installer's shortcut, "New > Folder" on the desktop):
+    /// put it in the default box (Settings, or the first box made) and say so.
+    fn adopt_loose_items(&mut self) {
+        if !self.layout.settings.hide_desktop_icons || self.layout.has_auto_box() || self.items.is_empty() {
+            return;
+        }
+        let Some(to) = self.layout.default_box_id() else { return };
+        let held: HashSet<String> = self
+            .layout
+            .fences
+            .iter()
+            .filter(|f| !f.auto_sort && f.widget.is_none() && f.folder.is_none())
+            .flat_map(|f| f.tabs.iter().flat_map(|t| t.items.iter().map(|p| p.to_lowercase())))
+            .collect();
+        let mut loose: Vec<(String, String)> = self.items.values().filter(|it| it.on_desktop && !held.contains(&it.path.to_lowercase())).map(|it| (it.path.clone(), it.name.clone())).collect();
+        if loose.is_empty() {
+            return;
+        }
+        loose.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+        let Some(f) = self.layout.fences.iter_mut().find(|f| f.id == to) else { return };
+        if f.tabs.is_empty() {
+            f.tabs.push(Tab { name: "Main".into(), items: vec![] });
+        }
+        let tab = f.sel_tab.min(f.tabs.len() - 1);
+        let box_name = if f.name.trim().is_empty() { t("(no name)").to_string() } else { f.name.clone() };
+        let names: Vec<String> = loose.iter().map(|(_, n)| n.clone()).collect();
+        f.tabs[tab].items.extend(loose.into_iter().map(|(p, _)| p));
+        storage::log_line(&format!("{} desktop item(s) in no box put in box {to}: {}", names.len(), names.join(", ")));
+        let text = if names.len() == 1 {
+            tf("\"{}\" is on the desktop now: it's in the box \"{}\"", &[&names[0], &box_name])
+        } else {
+            tf("{} desktop items that were in no box are now in \"{}\"", &[&names.len(), &box_name])
+        };
+        self.note = Some((text, Instant::now()));
+        self.redraw_all = true;
+        self.mark_dirty();
+    }
+
     /// Shows a box whose monitor isn't connected on the main screen for now (at the same place
     /// relative to the screen's corner, kept inside it). Its monitor assignment is kept, so it
     /// goes back there when that monitor returns.
@@ -5127,6 +5407,7 @@ mod icon {
     pub const DELETE: char = '\u{E74D}';
     pub const OPEN: char = '\u{E8E5}';
     pub const FOLDER: char = '\u{E838}';
+    pub const DOCUMENT: char = '\u{E8A5}';
     pub const MOVE: char = '\u{E8DE}';
     pub const REMOVE: char = '\u{E711}';
     pub const TAB: char = '\u{E8A9}';
@@ -5604,19 +5885,11 @@ impl DeskApp {
         let Some(dest) = desktop::desktop_dirs().into_iter().next() else { return };
         // The box under the mouse (like pasting in an Explorer window); with the mouse elsewhere,
         // the box of the selected icon.
-        let under_mouse = desktop::cursor_points(desktop::system_scale()).and_then(|c| {
-            let page = self.layout.current_page;
-            self.layout
-                .fences
-                .iter()
-                .filter(|f| !self.boxes_hidden && f.page == page && !self.away.contains(&f.id))
-                .find(|f| {
-                    let h = if f.expanded { f.rect[3] } else { ROLLED_HEIGHT };
-                    egui::Rect::from_min_size(Pos2::new(f.rect[0], f.rect[1]), Vec2::new(f.rect[2], h)).contains(c)
-                })
-                .map(|f| f.id)
-        });
-        let target = under_mouse.or_else(|| self.active_box().map(|b| b.0)).filter(|id| self.layout.fences.iter().any(|f| f.id == *id && !f.auto_sort && f.widget.is_none() && f.folder.is_none()));
+        let picked = self.box_under_mouse().or_else(|| self.active_box().map(|b| b.0));
+        // A folder box: paste into its folder (it shows the new files by itself).
+        let folder = picked.and_then(|id| self.layout.fences.iter().find(|f| f.id == id)).and_then(|f| f.folder.clone());
+        let dest = folder.map(std::path::PathBuf::from).unwrap_or(dest);
+        let target = picked.filter(|id| self.layout.fences.iter().any(|f| f.id == *id && !f.auto_sort && f.widget.is_none() && f.folder.is_none()));
         let tab = target.and_then(|id| self.layout.fences.iter().find(|f| f.id == id)).map(|f| f.sel_tab).unwrap_or(0);
         #[cfg(windows)]
         {
@@ -5632,6 +5905,102 @@ impl DeskApp {
         }
         #[cfg(not(windows))]
         let _ = (dest, target, tab);
+    }
+
+    /// The box shown under the mouse pointer now, if any.
+    fn box_under_mouse(&self) -> Option<u64> {
+        let c = desktop::cursor_points(desktop::system_scale())?;
+        let page = self.layout.current_page;
+        self.layout
+            .fences
+            .iter()
+            .filter(|f| !self.boxes_hidden && f.page == page && !self.away.contains(&f.id))
+            .find(|f| {
+                let h = if f.expanded { f.rect[3] } else { ROLLED_HEIGHT };
+                egui::Rect::from_min_size(Pos2::new(f.rect[0], f.rect[1]), Vec2::new(f.rect[2], h)).contains(c)
+            })
+            .map(|f| f.id)
+    }
+
+    /// New folder / text document in box `in_box` (0 = the box under the mouse, else the box of
+    /// the selected icon, else the default box): made on the desktop (or in a folder box's folder) with a free name, put in
+    /// the box, and its name edited straight away, like "New" on the desktop.
+    fn create_new(&mut self, folder: bool, in_box: u64) {
+        let in_box = if in_box != 0 {
+            in_box
+        } else {
+            self.box_under_mouse().or_else(|| self.active_box().map(|b| b.0)).or_else(|| self.layout.default_box_id()).unwrap_or(0)
+        };
+        let fence = self.layout.fences.iter().find(|f| f.id == in_box);
+        let folder_box = fence.and_then(|f| f.folder.clone());
+        let Some(dir) = folder_box.clone().or_else(|| desktop::desktop_dirs().first().map(|d| d.to_string_lossy().to_string())) else { return };
+        #[cfg(windows)]
+        let path = crate::fileops::free_name(&dir, if folder { t("New folder") } else { t("New text document") }, if folder { "" } else { ".txt" });
+        #[cfg(not(windows))]
+        let path = std::path::PathBuf::from(&dir).join("new");
+        let made = if folder { std::fs::create_dir(&path) } else { std::fs::File::create_new(&path).map(|_| ()) };
+        if let Err(e) = made {
+            storage::log_line(&format!("new {}: {e}", if folder { "folder" } else { "file" }));
+            self.note = Some((t("Couldn't create it here (Windows refused).").to_string(), Instant::now()));
+            return;
+        }
+        let path = path.to_string_lossy().to_string();
+        // In a plain box: placed in it as soon as the desktop is read again.
+        if let Some(f) = fence.filter(|f| f.folder.is_none() && f.widget.is_none() && !f.auto_sort) {
+            if let Ok(mut l) = self.pasted.lock() {
+                l.push((path.clone(), f.id, f.sel_tab));
+            }
+        }
+        self.pending_rename = Some((path, Instant::now()));
+        let _ = self.scan_wake.send(());
+        self.redraw_all = true;
+    }
+
+    /// The name of a folder or file just made with New is edited once its box shows it.
+    fn rename_new_when_shown(&mut self) {
+        let Some((path, at)) = self.pending_rename.clone() else { return };
+        if at.elapsed() > Duration::from_secs(10) {
+            self.pending_rename = None;
+            return;
+        }
+        let key = path.to_lowercase();
+        let shown = self.items.contains_key(&key) && self.ui.grid_order.values().any(|(order, _)| order.iter().any(|p| p.eq_ignore_ascii_case(&path)));
+        if shown {
+            self.pending_rename = None;
+            self.ui.selection.clear();
+            self.ui.selection.insert(key);
+            self.ui.selected = Some(path);
+            self.start_rename();
+        } else {
+            crate::runloop::wake_after(Duration::from_millis(200));
+        }
+    }
+
+    /// Shift+Delete: deletes the selected items for good. Windows asks first ("permanently
+    /// delete?"), as on the desktop.
+    fn delete_selected_permanently(&mut self) {
+        let paths = self.selected_paths();
+        if paths.is_empty() {
+            return;
+        }
+        #[cfg(windows)]
+        {
+            let wake = self.scan_wake.clone();
+            crate::fileops::delete_permanently(paths, move || {
+                let _ = wake.send(());
+            });
+        }
+        self.ui.selection.clear();
+        self.ui.selected = None;
+        self.redraw_all = true;
+    }
+
+    /// Alt+Enter: Windows' Properties window for the selected item.
+    fn show_properties(&mut self) {
+        #[cfg(windows)]
+        if let Some(p) = self.ui.selected.clone() {
+            crate::fileops::show_properties(&p);
+        }
     }
 
     /// F2: a small window to rename the selected item.

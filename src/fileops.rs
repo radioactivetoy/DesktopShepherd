@@ -221,37 +221,53 @@ pub fn same_drive(a: &str, b: &str) -> bool {
     matches!((drive(a), drive(b)), (Some(x), Some(y)) if x == y)
 }
 
-/// Files dropped on a box from another program (Explorer, 7-Zip...) that are not on the
-/// desktop yet: moves them into `dest` (a desktop folder) from the same drive and copies them
-/// from another one, like dropping them on the desktop in Explorer (files from archive
-/// tools were already copied out of their temporary folder by `droptarget`). Then calls `done`
-/// with the new paths.
-pub fn drop_into(files: Vec<String>, dest: String, done: impl FnOnce(Vec<String>) + Send + 'static) {
+/// Files dropped on a box from another program (Explorer, 7-Zip...) or onto a folder in a box:
+/// moves, copies or makes shortcuts to them in `dest` (`op`; None = like the desktop: same drive
+/// moves, another copies). Files an archive tool unpacked were already copied out of its
+/// temporary folder by `droptarget` and are always moved from there. Then calls `done` with the
+/// new paths in `dest`.
+pub fn drop_into(files: Vec<String>, dest: String, op: Option<crate::droptarget::DropOp>, done: impl FnOnce(Vec<String>) + Send + 'static) {
+    use crate::droptarget::DropOp;
     if files.is_empty() {
         return;
     }
     let _ = std::thread::Builder::new().name("drop".into()).spawn(move || {
         let _com = ComGuard::new();
         // Folders the drop target kept files from archive tools in (emptied by the move below).
-        let kept_dirs: std::collections::HashSet<std::path::PathBuf> = files
-            .iter()
-            .filter_map(|f| std::path::Path::new(f).parent().map(|p| p.to_path_buf()))
-            .filter(|p| p.parent().and_then(|g| g.file_name()).map(|n| n == "DesktopShepherd-drop").unwrap_or(false))
-            .collect();
+        let is_kept = |p: &std::path::Path| p.parent().and_then(|g| g.file_name()).map(|n| n == "DesktopShepherd-drop").unwrap_or(false);
+        let kept_dirs: std::collections::HashSet<std::path::PathBuf> =
+            files.iter().filter_map(|f| std::path::Path::new(f).parent().map(|p| p.to_path_buf())).filter(|p| is_kept(p)).collect();
         let files: Vec<String> = files.into_iter().filter(|f| std::path::Path::new(f).exists()).collect();
         let list = |d: &str| -> std::collections::HashSet<String> {
             std::fs::read_dir(d).map(|rd| rd.flatten().map(|e| e.path().to_string_lossy().to_lowercase()).collect()).unwrap_or_default()
         };
         let before = list(&dest);
         let flags = FOF_ALLOWUNDO | FOF_RENAMEONCOLLISION;
-        let (to_move, to_copy): (Vec<String>, Vec<String>) = files.into_iter().partition(|f| same_drive(f, &dest));
+        let mut to_move = Vec::new();
+        let mut to_copy = Vec::new();
+        let mut to_link = Vec::new();
+        for f in files {
+            let kept = std::path::Path::new(&f).parent().map(|p| is_kept(p)).unwrap_or(false);
+            match op {
+                _ if kept => to_move.push(f),
+                Some(DropOp::Move) => to_move.push(f),
+                Some(DropOp::Copy) => to_copy.push(f),
+                Some(DropOp::Link) => to_link.push(f),
+                None if same_drive(&f, &dest) => to_move.push(f),
+                None => to_copy.push(f),
+            }
+        }
         if !to_move.is_empty() {
             let ok = file_op(FO_MOVE, &to_move, Some(&dest), flags);
-            crate::storage::log_line(&format!("drop: moving {to_move:?} to {dest}: ok={ok}"));
+            crate::storage::log_line(&format!("drop: moving {} item(s) to {dest}: ok={ok}", to_move.len()));
         }
         if !to_copy.is_empty() {
             let ok = file_op(FO_COPY, &to_copy, Some(&dest), flags);
-            crate::storage::log_line(&format!("drop: copying {to_copy:?} to {dest}: ok={ok}"));
+            crate::storage::log_line(&format!("drop: copying {} item(s) to {dest}: ok={ok}", to_copy.len()));
+        }
+        for f in &to_link {
+            let ok = make_shortcut(f, &dest);
+            crate::storage::log_line(&format!("drop: shortcut in {dest}: ok={ok}"));
         }
         for d in kept_dirs {
             let _ = std::fs::remove_dir(d); // only if empty
@@ -261,6 +277,36 @@ pub fn drop_into(files: Vec<String>, dest: String, done: impl FnOnce(Vec<String>
             .unwrap_or_default();
         done(landed);
     });
+}
+
+/// A free name in `dir`: `base` + `ext`, or with " (2)", " (3)"... added.
+pub fn free_name(dir: &str, base: &str, ext: &str) -> std::path::PathBuf {
+    let d = std::path::Path::new(dir);
+    let first = d.join(format!("{base}{ext}"));
+    if !first.exists() {
+        return first;
+    }
+    (2..1000).map(|n| d.join(format!("{base} ({n}){ext}"))).find(|p| !p.exists()).unwrap_or(first)
+}
+
+/// Makes a shortcut to `target` in folder `dir` ("name - Shortcut.lnk", like Windows). Call on
+/// a thread with COM started.
+pub fn make_shortcut(target: &str, dir: &str) -> bool {
+    use windows::core::{Interface, HSTRING};
+    use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER};
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    let p = std::path::Path::new(target);
+    let stem = p.file_stem().or(p.file_name()).map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let name = crate::i18n::tf("{} - Shortcut", &[&stem]);
+    let lnk = free_name(dir, &name, ".lnk");
+    unsafe {
+        let Ok(link) = CoCreateInstance::<_, IShellLinkW>(&ShellLink, None, CLSCTX_INPROC_SERVER) else { return false };
+        if link.SetPath(&HSTRING::from(target)).is_err() {
+            return false;
+        }
+        let Ok(file) = link.cast::<IPersistFile>() else { return false };
+        file.Save(&HSTRING::from(lnk.as_os_str()), true).is_ok()
+    }
 }
 
 #[cfg(test)]
@@ -284,3 +330,46 @@ pub fn copy_silently(files: &[String], dest: &str) -> bool {
     file_op(FO_COPY, files, Some(dest), FOF_SILENT | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_RENAMEONCOLLISION)
 }
 
+
+/// Deletes files for good (not to the Recycle Bin). Windows asks for confirmation first, as
+/// Shift+Delete on the desktop does. Then calls `done`.
+pub fn delete_permanently(paths: Vec<String>, done: impl FnOnce() + Send + 'static) {
+    let _ = std::thread::Builder::new().name("delete".into()).spawn(move || {
+        let _com = ComGuard::new();
+        let _ = file_op(FO_DELETE, &paths, None, 0);
+        done();
+    });
+}
+
+/// Windows' Properties window for a file or folder (it runs on its own; returns at once).
+pub fn show_properties(path: &str) {
+    use windows::core::HSTRING;
+    use windows::Win32::UI::Shell::{SHObjectProperties, SHOP_FILEPATH};
+    unsafe {
+        let _ = SHObjectProperties(HWND::default(), SHOP_FILEPATH, &HSTRING::from(path), None);
+    }
+}
+
+/// The folder a shortcut (.lnk) points to, if it points to a folder (also a network folder on a
+/// NAS). Read from the shortcut file only (what it recorded when made): the network is never
+/// touched, so this never waits. None for anything else.
+pub fn link_folder(lnk: &str) -> Option<String> {
+    use windows::core::{Interface, HSTRING};
+    use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, WIN32_FIND_DATAW};
+    use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ};
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    if !lnk.to_lowercase().ends_with(".lnk") {
+        return None;
+    }
+    unsafe {
+        let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        link.cast::<IPersistFile>().ok()?.Load(&HSTRING::from(lnk), STGM_READ).ok()?;
+        let mut buf = [0u16; 1024];
+        let mut fd = WIN32_FIND_DATAW::default();
+        const SLGP_RAWPATH: u32 = 0x4;
+        link.GetPath(&mut buf, &mut fd, SLGP_RAWPATH).ok()?;
+        let n = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+        let path = String::from_utf16_lossy(&buf[..n]);
+        (!path.is_empty() && fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0).then_some(path)
+    }
+}

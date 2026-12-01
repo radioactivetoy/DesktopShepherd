@@ -355,6 +355,9 @@ pub struct Settings {
     pub hide_hotkey: usize,
     /// Remember box positions separately for each monitor setup (laptop alone, docked, …).
     pub per_setup: bool,
+    /// With no auto-sort box, desktop items in no box (new downloads, installer shortcuts...)
+    /// go to this box, so they are never hidden. None (or a box that is gone) = the first box made.
+    pub default_box: Option<u64>,
     /// "DesktopShepherd ▸" in the desktop's right-click menu (new box / widget there).
     pub desktop_menu: bool,
     /// Quick search also lists Start menu programs.
@@ -405,6 +408,7 @@ impl Default for Settings {
             desktop_typing: 1,
             hide_hotkey: 5,
             per_setup: false,
+            default_box: None,
             desktop_menu: true,
             search_apps: true,
             fade_idle: false,
@@ -516,6 +520,22 @@ impl Layout {
     pub fn new_id(&mut self) -> u64 {
         self.next_id = self.next_id.max(1) + 1;
         self.next_id
+    }
+
+    /// Whether an auto-sort box collects the desktop items no other box holds.
+    pub fn has_auto_box(&self) -> bool {
+        self.fences.iter().any(|f| f.auto_sort)
+    }
+
+    /// The box that takes desktop items in no box when there is no auto-sort box: the one
+    /// chosen in Settings, or else the first box made. Only plain icon boxes qualify (not
+    /// widgets or folder boxes).
+    pub fn default_box_id(&self) -> Option<u64> {
+        let plain = |f: &&Fence| !f.auto_sort && f.widget.is_none() && f.folder.is_none();
+        self.settings
+            .default_box
+            .filter(|id| self.fences.iter().filter(plain).any(|f| f.id == *id))
+            .or_else(|| self.fences.iter().filter(plain).map(|f| f.id).min())
     }
 
     /// A copy for the OneDrive sync file: agenda links can hold secret calendar addresses, so
@@ -866,5 +886,26 @@ mod move_tests {
         assert!(c.auto_sort && !c.kind_tabs && c.rule_tabs());
         let g: Fence = serde_json::from_str(r#"{"id": 3}"#).unwrap();
         assert!(!g.kind_tabs && !g.rule_tabs());
+    }
+}
+
+#[cfg(test)]
+mod default_box_tests {
+    use super::*;
+
+    fn plain(id: u64) -> Fence {
+        Fence { id, ..Fence::default() }
+    }
+
+    #[test]
+    fn chosen_box_or_first_made() {
+        let mut l = Layout::default();
+        l.fences = vec![plain(7), plain(3), Fence { id: 2, folder: Some("C:/x".into()), ..Fence::default() }];
+        assert_eq!(l.default_box_id(), Some(3), "first made = lowest id, folder boxes skipped");
+        l.settings.default_box = Some(7);
+        assert_eq!(l.default_box_id(), Some(7));
+        l.settings.default_box = Some(99);
+        assert_eq!(l.default_box_id(), Some(3), "a deleted choice falls back to the first box");
+        assert!(!l.has_auto_box());
     }
 }
