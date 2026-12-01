@@ -240,7 +240,7 @@ static TYPING_STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::
 const TYPING_ID: i32 = 100;
 
 /// The keys borrowed while the desktop has the focus, as (modifiers, key): digits and letters
-/// (type to jump), Enter, Esc, arrows, Delete, F2, the menu key, Ctrl+A / C / X / V, and the
+/// (type to jump), Enter, Esc, arrows, Delete, F2, the menu key, Ctrl+A / C / X / V / Z, and the
 /// desktop's other keys: Alt+Enter (Properties), Shift+Delete (delete for good), Shift+F10
 /// (right-click menu) and Ctrl+Shift+N (new folder). Without them those would go to Windows'
 /// hidden icon list and act on whatever it had selected.
@@ -249,7 +249,7 @@ fn typing_keys() -> impl Iterator<Item = (u32, u32)> {
         .chain(0x41..=0x5Au32)
         .chain([0x0D, 0x1B, 0x25, 0x26, 0x27, 0x28, 0x2E, 0x71, 0x5D])
         .map(|vk| (0u32, vk))
-        .chain([0x41u32, 0x43, 0x56, 0x58].map(|vk| (0x0002u32, vk)))
+        .chain([0x41u32, 0x43, 0x56, 0x58, 0x5A].map(|vk| (0x0002u32, vk)))
         .chain([(0x0001u32, 0x0Du32), (0x0004, 0x2E), (0x0004, 0x79), (0x0006, 0x4E)])
 }
 
@@ -405,13 +405,16 @@ unsafe extern "system" fn main_wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) 
                     // back now and pass this key on, so the person's typing is never lost.
                     set_typing_keys(false, false);
                     use windows::Win32::UI::Input::KeyboardAndMouse::{keybd_event, KEYEVENTF_KEYUP};
-                    if mods & 0x0002 != 0 {
-                        keybd_event(0x11, 0, Default::default(), 0);
+                    // Modifiers as pressed (MOD_ALT 1 = VK_MENU, MOD_CONTROL 2 = VK_CONTROL,
+                    // MOD_SHIFT 4 = VK_SHIFT), so Shift+Delete stays Shift+Delete.
+                    let held: Vec<u8> = [(0x0001u32, 0x12u8), (0x0002, 0x11), (0x0004, 0x10)].iter().filter(|(m, _)| mods & m != 0).map(|(_, k)| *k).collect();
+                    for k in &held {
+                        keybd_event(*k, 0, Default::default(), 0);
                     }
                     keybd_event(vk as u8, 0, Default::default(), 0);
                     keybd_event(vk as u8, 0, KEYEVENTF_KEYUP, 0);
-                    if mods & 0x0002 != 0 {
-                        keybd_event(0x11, 0, KEYEVENTF_KEYUP, 0);
+                    for k in held.iter().rev() {
+                        keybd_event(*k, 0, KEYEVENTF_KEYUP, 0);
                     }
                     wake_after(Duration::ZERO);
                 }

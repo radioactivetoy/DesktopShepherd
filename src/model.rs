@@ -358,6 +358,9 @@ pub struct Settings {
     /// With no auto-sort box, desktop items in no box (new downloads, installer shortcuts...)
     /// go to this box, so they are never hidden. None (or a box that is gone) = the first box made.
     pub default_box: Option<u64>,
+    /// Shortcuts never show ".lnk" / ".url", even when File Explorer shows other extensions
+    /// (Windows' own behaviour).
+    pub hide_shortcut_ext: bool,
     /// "DesktopShepherd ▸" in the desktop's right-click menu (new box / widget there).
     pub desktop_menu: bool,
     /// Quick search also lists Start menu programs.
@@ -409,6 +412,7 @@ impl Default for Settings {
             hide_hotkey: 5,
             per_setup: false,
             default_box: None,
+            hide_shortcut_ext: true,
             desktop_menu: true,
             search_apps: true,
             fade_idle: false,

@@ -462,7 +462,12 @@ fn send_to_server(kind: usize, args: Vec<String>) -> bool {
             });
             let Ok(Some((kind, args))) = next else { break };
             if !deliver(kind, &args) && kind == REQ_MENU {
-                crate::storage::log_line("menu server could not be reached");
+                // Stuck (a menu add-on hangs) or gone: replace it next time, and let the app show
+                // its own menu now.
+                crate::storage::log_line("menu server did not answer: replaced, own menu shown");
+                reset_server();
+                FAILED.store(true, std::sync::atomic::Ordering::SeqCst);
+                crate::runloop::wake_after(std::time::Duration::ZERO);
             }
         });
         if started.is_err() {
@@ -483,6 +488,8 @@ fn server_window() -> Option<(isize, u32)> {
         if alive && unsafe { IsWindow(HWND(*h as *mut _)).as_bool() } {
             return Some((*h, child.id()));
         }
+        // Its window is gone but the process may live on: end it.
+        let _ = child.kill();
     }
     *s = None;
     let exe = std::env::current_exe().ok()?;
@@ -573,9 +580,10 @@ pub fn on_app_copydata(lp: LPARAM) -> LRESULT {
     LRESULT(0)
 }
 
-/// Asks the server to quit (the app is closing).
+/// Asks the server to quit (the app is closing). Never waits: if a request is just starting
+/// the server, that one quits by itself once the app's window is gone.
 pub fn stop_server() {
-    if let Ok(mut s) = SERVER.lock() {
+    if let Ok(mut s) = SERVER.try_lock() {
         if let Some((_, h)) = s.take() {
             unsafe {
                 let _ = PostMessageW(HWND(h as *mut _), WM_CLOSE, WPARAM(0), LPARAM(0));
@@ -610,6 +618,14 @@ unsafe extern "system" fn server_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -
             LRESULT(0)
         }
         WM_TIMER => {
+            // A menu built ahead but not asked for within a minute: let it go (memory).
+            PREPARED.with(|p| {
+                if let Ok(mut p) = p.try_borrow_mut() {
+                    if p.as_ref().map(|(_, at, _)| at.elapsed().as_secs() >= 60).unwrap_or(false) {
+                        *p = None;
+                    }
+                }
+            });
             // The app is gone (it closed or crashed): leave too.
             let main = MAIN.with(|m| m.get());
             if main != 0 && !IsWindow(HWND(main as *mut _)).as_bool() {
@@ -763,6 +779,11 @@ pub fn run_server(args: &[String]) -> i32 {
             }
         }
         let _ = DestroyWindow(owner);
+        // Other programs' menu add-ons loaded here may never finish their own cleanup when a
+        // process ends normally (seen: the helper lingered after the app closed). Nothing here
+        // needs saving (the clipboard was handed over after each command), so end at once.
+        let _ = OleFlushClipboard();
+        let _ = windows::Win32::System::Threading::TerminateProcess(windows::Win32::System::Threading::GetCurrentProcess(), 0);
     }
     0
 }
@@ -771,4 +792,24 @@ pub fn run_server(args: &[String]) -> i32 {
 /// button went down), so it shows at once when the button is released. Nothing is shown.
 pub fn prepare(paths: &[String], extras: &[Extra]) {
     let _ = send_to_server(REQ_PREPARE, menu_args(paths, extras));
+}
+
+/// The menu server didn't answer a right-click (the app shows its own menu instead).
+static FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the last right-click got no menu from the server (taken once).
+pub fn take_failed() -> bool {
+    FAILED.swap(false, std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Ends the server (stuck or gone); the next request starts a new one.
+fn reset_server() {
+    if let Ok(mut s) = SERVER.lock() {
+        if let Some((mut child, _)) = s.take() {
+            let _ = child.kill();
+        }
+    }
+    if let Ok(mut o) = OUTBOX.lock() {
+        o.0 = None;
+    }
 }

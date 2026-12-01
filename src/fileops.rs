@@ -67,7 +67,11 @@ fn file_op(func: u32, from: &[String], to: Option<&str>, flags: u16) -> bool {
 pub fn recycle(paths: Vec<String>, done: impl FnOnce() + Send + 'static) {
     let _ = std::thread::Builder::new().name("recycle".into()).spawn(move || {
         let _com = ComGuard::new();
-        let _ = file_op(FO_DELETE, &paths, None, FOF_ALLOWUNDO);
+        if file_op(FO_DELETE, &paths, None, FOF_ALLOWUNDO) {
+            // (Only what really went: the person may have said no to some.)
+            let gone: Vec<String> = paths.iter().filter(|p| !std::path::Path::new(p).exists()).cloned().collect();
+            push_undo(Undo { recycled: gone, ..Default::default() });
+        }
         done();
     });
 }
@@ -165,13 +169,15 @@ fn clipboard_files(owner: isize) -> (Vec<String>, bool) {
 }
 
 /// Pastes files from the clipboard into `dest` (a desktop folder): copies them, or moves them
-/// if they were cut. Then calls `done` with the new paths that exist.
-pub fn paste_into(owner: isize, dest: String, done: impl FnOnce(Vec<String>) + Send + 'static) {
+/// if they were cut; with `shortcut`, makes shortcuts to them instead ("Paste shortcut"). Then
+/// calls `done` with the new paths that exist.
+pub fn paste_into(owner: isize, dest: String, shortcut: bool, done: impl FnOnce(Vec<String>) + Send + 'static) {
     let (files, cut) = clipboard_files(owner);
     if files.is_empty() {
         return;
     }
     let _ = std::thread::Builder::new().name("paste".into()).spawn(move || {
+        let _busy = Busy::start();
         let _com = ComGuard::new();
         let flags = FOF_ALLOWUNDO | FOF_RENAMEONCOLLISION;
         // What is in the folder before, so the new files are known exactly afterwards (a copy of a
@@ -180,6 +186,17 @@ pub fn paste_into(owner: isize, dest: String, done: impl FnOnce(Vec<String>) + S
             std::fs::read_dir(d).map(|rd| rd.flatten().map(|e| e.path().to_string_lossy().to_lowercase()).collect()).unwrap_or_default()
         };
         let before = list(&dest);
+        if shortcut {
+            for f in &files {
+                let _ = make_shortcut(f, &dest);
+            }
+            let landed: Vec<String> = std::fs::read_dir(&dest)
+                .map(|rd| rd.flatten().map(|e| e.path().to_string_lossy().to_string()).filter(|p| !before.contains(&p.to_lowercase())).collect())
+                .unwrap_or_default();
+            push_undo(Undo { created: landed.clone(), ..Default::default() });
+            done(landed);
+            return;
+        }
         let dest_l = dest.trim_end_matches(['\\', '/']).to_lowercase();
         // Files already in this folder that were cut: nothing to move, just place them. (Copied
         // ones are copied again, as Explorer does: "x - Copy".)
@@ -206,6 +223,19 @@ pub fn paste_into(owner: isize, dest: String, done: impl FnOnce(Vec<String>) + S
         let mut landed: Vec<String> = std::fs::read_dir(&dest)
             .map(|rd| rd.flatten().map(|e| e.path().to_string_lossy().to_string()).filter(|p| !before.contains(&p.to_lowercase())).collect())
             .unwrap_or_default();
+        // For Undo: cut files moved here, copied ones are new.
+        let mut unmatched = landed.clone();
+        let mut undo = Undo::default();
+        if cut {
+            for f in &to_do {
+                if let Some(to) = take_match(f, &mut unmatched) {
+                    undo.moved.push((f.clone(), to));
+                }
+            }
+        } else {
+            undo.created = unmatched;
+        }
+        push_undo(undo);
         landed.extend(in_place.into_iter().filter(|p| std::path::Path::new(p).exists()));
         done(landed);
     });
@@ -224,32 +254,39 @@ pub fn same_drive(a: &str, b: &str) -> bool {
 /// Files dropped on a box from another program (Explorer, 7-Zip...) or onto a folder in a box:
 /// moves, copies or makes shortcuts to them in `dest` (`op`; None = like the desktop: same drive
 /// moves, another copies). Files an archive tool unpacked were already copied out of its
-/// temporary folder by `droptarget` and are always moved from there. Then calls `done` with the
-/// new paths in `dest`.
+/// temporary folder by `droptarget` and are always moved from there. Nothing happens if `dest`
+/// is not an existing folder (a folder shortcut whose folder is gone): Windows would otherwise
+/// use the folder's name as the file's new name. Then calls `done` with the new paths in
+/// `dest`; what was done is remembered for Undo (Ctrl+Z).
 pub fn drop_into(files: Vec<String>, dest: String, op: Option<crate::droptarget::DropOp>, done: impl FnOnce(Vec<String>) + Send + 'static) {
     use crate::droptarget::DropOp;
     if files.is_empty() {
         return;
     }
+    let guard = Busy::start();
     let _ = std::thread::Builder::new().name("drop".into()).spawn(move || {
+        let _busy = guard;
         let _com = ComGuard::new();
+        if !std::path::Path::new(&dest).is_dir() {
+            crate::storage::log_line(&format!("drop: {dest} is not a folder (any more): nothing done"));
+            done(Vec::new());
+            return;
+        }
         // Folders the drop target kept files from archive tools in (emptied by the move below).
         let is_kept = |p: &std::path::Path| p.parent().and_then(|g| g.file_name()).map(|n| n == "DesktopShepherd-drop").unwrap_or(false);
         let kept_dirs: std::collections::HashSet<std::path::PathBuf> =
             files.iter().filter_map(|f| std::path::Path::new(f).parent().map(|p| p.to_path_buf())).filter(|p| is_kept(p)).collect();
         let files: Vec<String> = files.into_iter().filter(|f| std::path::Path::new(f).exists()).collect();
-        let list = |d: &str| -> std::collections::HashSet<String> {
-            std::fs::read_dir(d).map(|rd| rd.flatten().map(|e| e.path().to_string_lossy().to_lowercase()).collect()).unwrap_or_default()
-        };
-        let before = list(&dest);
+        let before = list_dir(&dest);
         let flags = FOF_ALLOWUNDO | FOF_RENAMEONCOLLISION;
         let mut to_move = Vec::new();
         let mut to_copy = Vec::new();
         let mut to_link = Vec::new();
+        let mut kept_files = Vec::new();
         for f in files {
             let kept = std::path::Path::new(&f).parent().map(|p| is_kept(p)).unwrap_or(false);
             match op {
-                _ if kept => to_move.push(f),
+                _ if kept => kept_files.push(f),
                 Some(DropOp::Move) => to_move.push(f),
                 Some(DropOp::Copy) => to_copy.push(f),
                 Some(DropOp::Link) => to_link.push(f),
@@ -257,9 +294,13 @@ pub fn drop_into(files: Vec<String>, dest: String, op: Option<crate::droptarget:
                 None => to_copy.push(f),
             }
         }
+        let mut undo = Undo::default();
         if !to_move.is_empty() {
             let ok = file_op(FO_MOVE, &to_move, Some(&dest), flags);
             crate::storage::log_line(&format!("drop: moving {} item(s) to {dest}: ok={ok}", to_move.len()));
+        }
+        if !kept_files.is_empty() {
+            let _ = file_op(FO_MOVE, &kept_files, Some(&dest), flags);
         }
         if !to_copy.is_empty() {
             let ok = file_op(FO_COPY, &to_copy, Some(&dest), flags);
@@ -275,8 +316,206 @@ pub fn drop_into(files: Vec<String>, dest: String, op: Option<crate::droptarget:
         let landed: Vec<String> = std::fs::read_dir(&dest)
             .map(|rd| rd.flatten().map(|e| e.path().to_string_lossy().to_string()).filter(|p| !before.contains(&p.to_lowercase())).collect())
             .unwrap_or_default();
+        // For Undo: where each moved file went; everything else new was created (copies,
+        // shortcuts, files unpacked from an archive).
+        let mut unmatched = landed.clone();
+        for f in &to_move {
+            if let Some(to) = take_match(f, &mut unmatched) {
+                undo.moved.push((f.clone(), to));
+            }
+        }
+        undo.created = unmatched;
+        push_undo(undo);
         done(landed);
     });
+}
+
+/// Lower-case paths of what is in a folder now.
+fn list_dir(d: &str) -> std::collections::HashSet<String> {
+    std::fs::read_dir(d).map(|rd| rd.flatten().map(|e| e.path().to_string_lossy().to_lowercase()).collect()).unwrap_or_default()
+}
+
+/// The new path `from` got in its new folder (same name, or "name (2)" after a name clash),
+/// taken out of `landed`.
+fn take_match(from: &str, landed: &mut Vec<String>) -> Option<String> {
+    let p = std::path::Path::new(from);
+    let name = p.file_name()?.to_string_lossy().to_lowercase();
+    let stem = p.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let ext = p.extension().map(|s| s.to_string_lossy().to_lowercase());
+    let file_of = |l: &String| std::path::Path::new(l).file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let pos = landed.iter().position(|l| file_of(l) == name).or_else(|| {
+        landed.iter().position(|l| {
+            let lp = std::path::Path::new(l);
+            let ls = lp.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
+            ls.starts_with(&format!("{stem} (")) && lp.extension().map(|s| s.to_string_lossy().to_lowercase()) == ext
+        })
+    })?;
+    Some(landed.remove(pos))
+}
+
+/// What one file operation did, so Ctrl+Z can reverse it, like on the desktop.
+#[derive(Clone, Debug, Default)]
+pub struct Undo {
+    /// (where it was, where it went)
+    pub moved: Vec<(String, String)>,
+    /// New files and folders (copies, shortcuts, New folder…): Undo sends them to the Recycle Bin.
+    pub created: Vec<String>,
+    /// Sent to the Recycle Bin: Undo brings them back.
+    pub recycled: Vec<String>,
+    /// (old path, new path)
+    pub renamed: Option<(String, String)>,
+}
+
+impl Undo {
+    fn is_empty(&self) -> bool {
+        self.moved.is_empty() && self.created.is_empty() && self.recycled.is_empty() && self.renamed.is_none()
+    }
+}
+
+/// The operations Ctrl+Z can still reverse, newest last (at most 30).
+static UNDO: std::sync::Mutex<Vec<Undo>> = std::sync::Mutex::new(Vec::new());
+
+/// Remembers a file operation for Ctrl+Z.
+pub fn push_undo(u: Undo) {
+    if u.is_empty() {
+        return;
+    }
+    if let Ok(mut s) = UNDO.lock() {
+        s.push(u);
+        let n = s.len();
+        if n > 30 {
+            s.drain(..n - 30);
+        }
+    }
+}
+
+/// Ctrl+Z: reverses the newest file operation DesktopShepherd did (moves back, sends new files to
+/// the Recycle Bin, renames back, restores from the Recycle Bin). Then calls `done`. False if
+/// there was nothing to undo.
+pub fn undo_last(done: impl FnOnce() + Send + 'static) -> bool {
+    let Some(u) = UNDO.lock().ok().and_then(|mut s| s.pop()) else { return false };
+    let _ = std::thread::Builder::new().name("undo".into()).spawn(move || {
+        let _com = ComGuard::new();
+        const FOF_MULTIDESTFILES: u16 = 0x1;
+        for (from, to) in &u.moved {
+            // Back to where it was, unless something with that name is there now.
+            if std::path::Path::new(to).exists() && !std::path::Path::new(from).exists() {
+                let _ = file_op(FO_MOVE, std::slice::from_ref(to), Some(from), FOF_MULTIDESTFILES | FOF_ALLOWUNDO);
+            }
+        }
+        let created: Vec<String> = u.created.iter().filter(|p| std::path::Path::new(p).exists()).cloned().collect();
+        if !created.is_empty() {
+            let _ = file_op(FO_DELETE, &created, None, FOF_ALLOWUNDO);
+        }
+        if let Some((old, new)) = &u.renamed {
+            if std::path::Path::new(new).exists() && !std::path::Path::new(old).exists() {
+                let _ = std::fs::rename(new, old);
+            }
+        }
+        if !u.recycled.is_empty() {
+            let n = restore_from_recycle_bin(&u.recycled);
+            crate::storage::log_line(&format!("undo: restored {n} of {} item(s) from the Recycle Bin", u.recycled.len()));
+        }
+        crate::storage::log_line("undo: done");
+        done();
+    });
+    true
+}
+
+/// Brings items back from the Recycle Bin by their original paths (the newest deleted one for
+/// each), with Windows' own "Restore". Returns how many were found.
+pub fn restore_from_recycle_bin(paths: &[String]) -> usize {
+    use windows::core::{Interface, PCSTR};
+    use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+    use windows::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY;
+    use windows::Win32::UI::Shell::{
+        FOLDERID_RecycleBinFolder, IContextMenu, IEnumIDList, IShellFolder, IShellFolder2, SHGetDesktopFolder, SHGetKnownFolderIDList, CMF_NORMAL, CMINVOKECOMMANDINFO, KF_FLAG_DEFAULT,
+        SHCONTF_NONFOLDERS, SHCONTF_FOLDERS, SHGDN_INFOLDER,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{CreatePopupMenu, DestroyMenu};
+    // The Recycle Bin's "Deleted from" and "Date deleted" columns.
+    const RECYCLE: windows::core::GUID = windows::core::GUID::from_u128(0x9b174b33_40ff_11d2_a27e_00c04fc30871);
+    let deleted_from = PROPERTYKEY { fmtid: RECYCLE, pid: 2 };
+    let date_deleted = PROPERTYKEY { fmtid: RECYCLE, pid: 3 };
+    let norm = |s: &str| s.trim_end_matches(['\\', '/']).to_lowercase();
+    let stem = |s: &str| std::path::Path::new(s).file_stem().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+    unsafe {
+        let Ok(bin_pidl) = SHGetKnownFolderIDList(&FOLDERID_RecycleBinFolder, KF_FLAG_DEFAULT.0 as u32, None) else { return 0 };
+        let Ok(desktop) = SHGetDesktopFolder() else { return 0 };
+        let bin: Option<IShellFolder> = desktop.BindToObject(bin_pidl, None).ok();
+        windows::Win32::System::Com::CoTaskMemFree(Some(bin_pidl as *const _));
+        let Some(bin) = bin else { return 0 };
+        let Ok(bin2) = bin.cast::<IShellFolder2>() else { return 0 };
+        let mut list: Option<IEnumIDList> = None;
+        if bin.EnumObjects(None, (SHCONTF_FOLDERS.0 | SHCONTF_NONFOLDERS.0) as u32, &mut list).is_err() {
+            return 0;
+        }
+        let Some(list) = list else { return 0 };
+        // Every item in the bin: (its ID, original folder, name, when deleted).
+        let mut items: Vec<(*mut ITEMIDLIST, String, String, f64)> = Vec::new();
+        loop {
+            let mut one = [std::ptr::null_mut::<ITEMIDLIST>(); 1];
+            let mut got = 0u32;
+            if list.Next(&mut one, Some(&mut got)).is_err() || got == 0 {
+                break;
+            }
+            let pidl = one[0];
+            let text = |key: &PROPERTYKEY| -> String {
+                bin2.GetDetailsEx(pidl, key).ok().and_then(|v| windows::Win32::System::Variant::VariantToStringAlloc(&v).ok()).map(|s| {
+                    let out = s.to_string().unwrap_or_default();
+                    windows::Win32::System::Com::CoTaskMemFree(Some(s.0 as *const _));
+                    out
+                }).unwrap_or_default()
+            };
+            let from = text(&deleted_from);
+            let when = bin2.GetDetailsEx(pidl, &date_deleted).ok().and_then(|v| windows::Win32::System::Variant::VariantToDouble(&v).ok()).unwrap_or(0.0);
+            let mut sr = windows::Win32::UI::Shell::Common::STRRET::default();
+            let name = if bin.GetDisplayNameOf(pidl, SHGDN_INFOLDER, &mut sr).is_ok() {
+                let mut buf = [0u16; 520];
+                if windows::Win32::UI::Shell::StrRetToBufW(&mut sr, Some(pidl), &mut buf).is_ok() {
+                    String::from_utf16_lossy(&buf[..buf.iter().position(|c| *c == 0).unwrap_or(0)])
+                } else {
+                    String::new()
+                }
+            } else {
+                String::new()
+            };
+            items.push((pidl, from, name, when));
+        }
+        // For each path: the newest deleted item from that folder with that name.
+        let mut chosen: Vec<*const ITEMIDLIST> = Vec::new();
+        for p in paths {
+            let path = std::path::Path::new(p);
+            let parent = path.parent().map(|x| norm(&x.to_string_lossy())).unwrap_or_default();
+            let full = path.file_name().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+            let best = items
+                .iter()
+                .filter(|(_, from, name, _)| norm(from) == parent && (name.to_lowercase() == full || stem(name) == stem(p) || name.to_lowercase() == stem(p)))
+                .max_by(|a, b| a.3.partial_cmp(&b.3).unwrap_or(std::cmp::Ordering::Equal));
+            if let Some((pidl, ..)) = best {
+                if !chosen.contains(&(*pidl as *const _)) {
+                    chosen.push(*pidl as *const _);
+                }
+            }
+        }
+        let mut restored = 0;
+        if !chosen.is_empty() {
+            if let Ok(cm) = bin.GetUIObjectOf::<_, IContextMenu>(None, &chosen, None) {
+                if let Ok(menu) = CreatePopupMenu() {
+                    let _ = cm.QueryContextMenu(menu, 0, 1, 0x7FFF, CMF_NORMAL);
+                    let info = CMINVOKECOMMANDINFO { cbSize: std::mem::size_of::<CMINVOKECOMMANDINFO>() as u32, lpVerb: PCSTR(b"undelete\0".as_ptr()), nShow: 1, ..Default::default() };
+                    if cm.InvokeCommand(&info).is_ok() {
+                        restored = chosen.len();
+                    }
+                    let _ = DestroyMenu(menu);
+                }
+            }
+        }
+        for (pidl, ..) in items {
+            windows::Win32::System::Com::CoTaskMemFree(Some(pidl as *const _));
+        }
+        restored
+    }
 }
 
 /// A free name in `dir`: `base` + `ext`, or with " (2)", " (3)"... added.
@@ -350,17 +589,20 @@ pub fn show_properties(path: &str) {
     }
 }
 
-/// The folder a shortcut (.lnk) points to, if it points to a folder (also a network folder on a
-/// NAS). Read from the shortcut file only (what it recorded when made): the network is never
-/// touched, so this never waits. None for anything else.
-pub fn link_folder(lnk: &str) -> Option<String> {
+/// Where a shortcut (.lnk) points: the path it recorded and whether that was a folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkTarget {
+    pub path: String,
+    pub is_dir: bool,
+}
+
+/// Reads a shortcut file (what it recorded when made: the network or a cloud file behind it is
+/// never touched). Call on a thread with COM started. None if it isn't a readable shortcut.
+fn read_link(lnk: &str) -> Option<LinkTarget> {
     use windows::core::{Interface, HSTRING};
     use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, WIN32_FIND_DATAW};
     use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ};
     use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
-    if !lnk.to_lowercase().ends_with(".lnk") {
-        return None;
-    }
     unsafe {
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
         link.cast::<IPersistFile>().ok()?.Load(&HSTRING::from(lnk), STGM_READ).ok()?;
@@ -370,6 +612,220 @@ pub fn link_folder(lnk: &str) -> Option<String> {
         link.GetPath(&mut buf, &mut fd, SLGP_RAWPATH).ok()?;
         let n = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
         let path = String::from_utf16_lossy(&buf[..n]);
-        (!path.is_empty() && fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0).then_some(path)
+        (!path.is_empty()).then(|| LinkTarget { path, is_dir: fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0 })
     }
+}
+
+/// Shortcuts already read: lower-case path -> (the shortcut's modified time, what it points to).
+static LINKS: std::sync::Mutex<Option<std::collections::HashMap<String, (u64, Option<LinkTarget>)>>> = std::sync::Mutex::new(None);
+/// The one helper thread that reads shortcuts (started on first use, lives on).
+static LINK_READER: std::sync::Mutex<Option<std::sync::mpsc::Sender<(String, u64)>>> = std::sync::Mutex::new(None);
+
+/// Where shortcut `lnk` points (`modified`: the shortcut's modified time, so an edited shortcut
+/// is read again). Never waits: `Some(answer)` once known, None while the helper thread is
+/// still reading it (the app is woken when it's done).
+pub fn link_target(lnk: &str, modified: u64) -> Option<Option<LinkTarget>> {
+    if !lnk.to_lowercase().ends_with(".lnk") {
+        return Some(None);
+    }
+    let key = lnk.to_lowercase();
+    if let Ok(l) = LINKS.lock() {
+        if let Some((m, t)) = l.as_ref().and_then(|l| l.get(&key)) {
+            if *m == modified {
+                return Some(t.clone());
+            }
+        }
+    }
+    let Ok(mut reader) = LINK_READER.lock() else { return Some(None) };
+    if reader.is_none() {
+        let (tx, rx) = std::sync::mpsc::channel::<(String, u64)>();
+        let started = std::thread::Builder::new().name("shortcut-reader".into()).spawn(move || {
+            let _com = ComGuard::new();
+            while let Ok((lnk, modified)) = rx.recv() {
+                let key = lnk.to_lowercase();
+                let known = LINKS.lock().ok().and_then(|l| l.as_ref().and_then(|l| l.get(&key)).map(|(m, _)| *m == modified)).unwrap_or(false);
+                if known {
+                    continue;
+                }
+                let t = read_link(&lnk);
+                if let Ok(mut l) = LINKS.lock() {
+                    l.get_or_insert_with(Default::default).insert(key, (modified, t));
+                }
+                crate::runloop::wake_after(std::time::Duration::ZERO);
+            }
+        });
+        if started.is_err() {
+            return Some(None);
+        }
+        *reader = Some(tx);
+    }
+    if let Some(tx) = reader.as_ref() {
+        let _ = tx.send((lnk.to_string(), modified));
+    }
+    None
+}
+
+#[cfg(test)]
+mod undo_tests {
+    /// Recycle a throwaway file, then Undo: it must come back. Uses the real Recycle Bin, so
+    /// it is run by hand: --ignored --nocapture.
+    #[test]
+    #[ignore]
+    fn undo_restores_from_recycle_bin_and_moves_back() {
+        let _com = super::ComGuard::new();
+        let dir = std::env::temp_dir().join("ds-undo-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("dest")).unwrap();
+        let f = dir.join("undo me.txt");
+        std::fs::write(&f, b"x").unwrap();
+        let p = f.to_string_lossy().to_string();
+        assert!(super::file_op(super::FO_DELETE, std::slice::from_ref(&p), None, super::FOF_ALLOWUNDO | 0x10 | 0x4));
+        assert!(!f.exists());
+        super::push_undo(super::Undo { recycled: vec![p.clone()], ..Default::default() });
+        let (tx, rx) = std::sync::mpsc::channel();
+        assert!(super::undo_last(move || {
+            let _ = tx.send(());
+        }));
+        rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
+        println!("restored from the Recycle Bin: {}", f.exists());
+        assert!(f.exists());
+        // A move, undone.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let dest = dir.join("dest").to_string_lossy().to_string();
+        super::drop_into(vec![p.clone()], dest.clone(), Some(crate::droptarget::DropOp::Move), move |landed| {
+            let _ = tx.send(landed);
+        });
+        let landed = rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
+        println!("moved to: {landed:?}");
+        let (tx, rx) = std::sync::mpsc::channel();
+        assert!(super::undo_last(move || {
+            let _ = tx.send(());
+        }));
+        rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
+        println!("moved back: {}", f.exists());
+        assert!(f.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// How many drops and pastes are still copying or moving files.
+static IN_FLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Counts one drop or paste in progress while it lives.
+struct Busy;
+
+impl Busy {
+    fn start() -> Busy {
+        IN_FLIGHT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Busy
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        IN_FLIGHT.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Whether a drop or paste is still copying or moving files (their new desktop items are about
+/// to be placed in the box they were dropped on).
+pub fn busy() -> bool {
+    IN_FLIGHT.load(std::sync::atomic::Ordering::SeqCst) > 0
+}
+
+/// Files dropped on a program's icon: the program opens them (like on the desktop). On a
+/// helper thread, so a slow start never holds up the boxes.
+pub fn open_with(program: &str, files: &[String]) {
+    let program = program.to_string();
+    let args: String = files.iter().map(|f| format!("\"{f}\"")).collect::<Vec<_>>().join(" ");
+    let _ = std::thread::Builder::new().name("open-with".into()).spawn(move || {
+        use windows::core::HSTRING;
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        let _com = ComGuard::new();
+        let dir = std::path::Path::new(&program).parent().map(|d| d.to_string_lossy().to_string()).unwrap_or_default();
+        let r = unsafe { ShellExecuteW(None, &HSTRING::from("open"), &HSTRING::from(program.as_str()), &HSTRING::from(args.as_str()), &HSTRING::from(dir.as_str()), SW_SHOWNORMAL) };
+        crate::storage::log_line(&format!("opened dropped files with a program: {}", r.0 as isize > 32));
+    });
+}
+
+/// Windows' name for a kind of file ("Text Document", "Application"...), by extension, from
+/// the type information only (the file isn't opened). Remembered per extension.
+fn type_name(ext: &str, is_dir: bool) -> String {
+    use windows::core::HSTRING;
+    use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL};
+    use windows::Win32::UI::Shell::{SHGetFileInfoW, SHFILEINFOW, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES};
+    static TYPES: std::sync::Mutex<Option<std::collections::HashMap<String, String>>> = std::sync::Mutex::new(None);
+    let key = if is_dir { "<folder>".to_string() } else { ext.to_lowercase() };
+    if let Some(t) = TYPES.lock().ok().and_then(|t| t.as_ref().and_then(|t| t.get(&key).cloned())) {
+        return t;
+    }
+    let mut info = SHFILEINFOW::default();
+    let (name, attr) = if is_dir { ("folder".to_string(), FILE_ATTRIBUTE_DIRECTORY) } else { (format!("x.{ext}"), FILE_ATTRIBUTE_NORMAL) };
+    let ok = unsafe { SHGetFileInfoW(&HSTRING::from(name), attr, Some(&mut info), std::mem::size_of::<SHFILEINFOW>() as u32, SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES) } != 0;
+    let t = if ok { String::from_utf16_lossy(&info.szTypeName[..info.szTypeName.iter().position(|c| *c == 0).unwrap_or(0)]) } else { String::new() };
+    if let Ok(mut m) = TYPES.lock() {
+        m.get_or_insert_with(Default::default).insert(key, t.clone());
+    }
+    t
+}
+
+/// A size the way File Explorer writes it ("1.5 KB", in the person's language).
+fn size_text(bytes: u64) -> String {
+    use windows::Win32::UI::Shell::{StrFormatByteSizeEx, SFBS_FLAGS_ROUND_TO_NEAREST_DISPLAYED_DIGIT};
+    let mut buf = [0u16; 64];
+    if unsafe { StrFormatByteSizeEx(bytes, SFBS_FLAGS_ROUND_TO_NEAREST_DISPLAYED_DIGIT, &mut buf) }.is_ok() {
+        String::from_utf16_lossy(&buf[..buf.iter().position(|c| *c == 0).unwrap_or(0)])
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+/// A date and time the way Windows writes them for this person (short date, time without seconds).
+fn date_text(unix_secs: u64) -> String {
+    use chrono::{Datelike, TimeZone, Timelike};
+    use windows::Win32::Foundation::SYSTEMTIME;
+    use windows::Win32::Globalization::{GetDateFormatEx, GetTimeFormatEx, DATE_SHORTDATE, TIME_NOSECONDS};
+    let Some(t) = chrono::Local.timestamp_opt(unix_secs as i64, 0).single() else { return String::new() };
+    let st = SYSTEMTIME { wYear: t.year() as u16, wMonth: t.month() as u16, wDay: t.day() as u16, wDayOfWeek: t.weekday().num_days_from_sunday() as u16, wHour: t.hour() as u16, wMinute: t.minute() as u16, wSecond: t.second() as u16, wMilliseconds: 0 };
+    let mut d = [0u16; 64];
+    let mut h = [0u16; 64];
+    unsafe {
+        let nd = GetDateFormatEx(None, DATE_SHORTDATE, Some(&st), None, Some(&mut d), None);
+        let nh = GetTimeFormatEx(None, TIME_NOSECONDS, Some(&st), None, Some(&mut h));
+        let part = |b: &[u16], n: i32| String::from_utf16_lossy(&b[..(n.max(1) as usize - 1).min(b.len())]);
+        format!("{} {}", part(&d, nd), part(&h, nh))
+    }
+}
+
+/// The text shown when the mouse rests on an icon, like the desktop's: the type, size and date
+/// modified (a shortcut: where it points).
+pub fn info_tip(path: &str, ext: &str, is_dir: bool, size: u64, modified: u64) -> String {
+    use crate::i18n::t;
+    let mut lines = Vec::new();
+    let kind = type_name(ext, is_dir);
+    if !kind.is_empty() {
+        lines.push(format!("{}: {kind}", t("Type")));
+    }
+    if let Some(Some(target)) = link_target(path, modified) {
+        lines.push(format!("{}: {}", t("Location"), target.path));
+    }
+    if !is_dir && ext != "lnk" {
+        lines.push(format!("{}: {}", t("Size"), size_text(size)));
+    }
+    if modified > 0 {
+        lines.push(format!("{}: {}", t("Date modified"), date_text(modified)));
+    }
+    lines.join("\n")
+}
+
+/// Whether the clipboard holds files (Paste / Paste shortcut can be offered). Doesn't open the
+/// clipboard.
+pub fn clipboard_has_files() -> bool {
+    unsafe { windows::Win32::System::DataExchange::IsClipboardFormatAvailable(CF_HDROP).is_ok() }
+}
+
+/// Whether Ctrl+Z has something to undo.
+pub fn can_undo() -> bool {
+    UNDO.lock().map(|s| !s.is_empty()).unwrap_or(false)
 }

@@ -89,8 +89,16 @@ These rules decide what goes in and what stays out.
 - F2 renames in place, Delete sends to the Recycle Bin (Shift+Delete deletes for good, Windows asks
   first), Enter opens, Alt+Enter shows Properties, Shift+F10 or the menu key opens the right-click
   menu, Ctrl+Shift+N makes a new folder, arrow keys move the selection.
+- Ctrl+Z undoes the last move, copy, rename, new item or delete done in the boxes (deleted files
+  come back from the Recycle Bin), like on the desktop. Also in the box menu, with Paste and Paste
+  shortcut.
 - Right-click a box > New > Folder or Text document: made on the desktop (or in a folder box's
   folder), placed in the box and ready to name.
+- Rest the mouse on an icon to see its type, size and date modified (a shortcut: where it points);
+  Ctrl + mouse wheel makes a box's icons bigger or smaller. Files dropped on a program's icon open
+  in that program.
+- File extensions show or hide as set in File Explorer; shortcuts never show ".lnk" (can be changed
+  in Settings).
 - No file is ever hidden: with Windows' icons hidden and no auto-sort box, anything that lands on
   the desktop outside a box (a download, an installer's shortcut) goes to a box you pick in
   Settings (default: the first box you made), with a short note.

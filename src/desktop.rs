@@ -21,6 +21,40 @@ pub fn desktop_dirs() -> Vec<PathBuf> {
     v
 }
 
+/// File Explorer shows file name extensions (View > Show > File name extensions).
+static SHOW_EXT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Shortcuts' ".lnk" / ".url" stay hidden even when other extensions show (Settings; Windows'
+/// own behaviour, so on by default).
+static HIDE_SHORTCUT_EXT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+/// Sets the Settings option for shortcuts' extensions (the next desktop read uses it).
+pub fn set_hide_shortcut_ext(hide: bool) {
+    HIDE_SHORTCUT_EXT.store(hide, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Reads File Explorer's "File name extensions" choice (HideFileExt; hidden when unreadable,
+/// Windows' default).
+fn read_explorer_ext_setting() {
+    #[cfg(windows)]
+    unsafe {
+        use windows::core::w;
+        use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+        let mut v: u32 = 1;
+        let mut size = std::mem::size_of::<u32>() as u32;
+        let ok = RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced"),
+            w!("HideFileExt"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some(&mut v as *mut u32 as *mut _),
+            Some(&mut size),
+        )
+        .is_ok();
+        SHOW_EXT.store(ok && v == 0, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 pub fn item_from_path(path: &Path) -> Option<DeskItem> {
     let meta = std::fs::metadata(path).ok()?;
     let is_dir = meta.is_dir();
@@ -30,8 +64,12 @@ pub fn item_from_path(path: &Path) -> Option<DeskItem> {
     } else {
         path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
     };
-    // Like Explorer with known extensions hidden: shortcuts and files show their plain name.
-    let name = if is_dir || ext.is_empty() {
+    // Names like File Explorer shows them: extensions shown or hidden as set there ("File name
+    // extensions"); shortcuts never show theirs (".lnk", ".url", like Windows), unless that is
+    // turned off in Settings.
+    let shortcut = matches!(ext.as_str(), "lnk" | "url" | "pif");
+    let show_ext = if shortcut { !HIDE_SHORTCUT_EXT.load(std::sync::atomic::Ordering::Relaxed) } else { SHOW_EXT.load(std::sync::atomic::Ordering::Relaxed) };
+    let name = if is_dir || ext.is_empty() || show_ext {
         file_name
     } else {
         path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or(file_name)
@@ -69,6 +107,8 @@ fn is_hidden(path: &Path) -> bool {
 /// Reads the desktop folders plus any extra paths boxes refer to (files dropped in from
 /// elsewhere). Returns items keyed by lower-case path.
 pub fn scan(extra: &[String]) -> HashMap<String, DeskItem> {
+    // File Explorer's "File name extensions" may have changed since the last read.
+    read_explorer_ext_setting();
     let mut out = HashMap::new();
     for dir in desktop_dirs() {
         let Ok(rd) = std::fs::read_dir(&dir) else { continue };

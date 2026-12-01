@@ -47,6 +47,12 @@ enum Act {
     /// Build Windows' right-click menu for an icon ahead (the mouse rests on it, or the right
     /// button went down), so it opens at once.
     PrepareMenu { from: u64, path: String },
+    /// Files dropped onto a program's icon: that program opens them.
+    OpenWith { program: String, paths: Vec<String> },
+    /// Box menu > Paste / Paste shortcut into this box.
+    PasteHere { into: u64, shortcut: bool },
+    /// Undo the last file operation (Ctrl+Z, box menu > Undo).
+    Undo,
     MoveToNewFence { path: String },
     NewFence { auto: bool },
     NewWidget(&'static str),
@@ -83,6 +89,9 @@ struct IconRename {
     text: String,
     /// The whole name was selected once (typing replaces it).
     selected_once: bool,
+    /// How many characters of the name are selected at first: the name without its extension,
+    /// when the extension shows (like File Explorer).
+    select_chars: usize,
     /// The box had the keyboard at least once (losing it afterwards keeps the new name).
     had_focus: bool,
 }
@@ -96,11 +105,11 @@ struct UiState {
     item_drag: Option<(u64, Vec<String>)>,
     /// The folder (a folder icon, or a folder shortcut such as one to a NAS) the dragged icons
     /// are over in their own box: dropping there puts them into it.
-    drag_into: Option<String>,
-    /// Shortcut path (lower case) -> the folder it points to (None = not a folder): read once.
-    link_dirs: HashMap<String, Option<String>>,
+    drag_into: Option<Spot>,
     /// The icon the mouse rests on: path, since when, and whether its menu was prepared.
     menu_hover: Option<(String, Instant, bool)>,
+    /// Ctrl + wheel movement not yet turned into an icon size step (less than one click).
+    zoom_wheel: f32,
     /// Selection rectangle in progress: box id and where it started (window points).
     band: Option<(u64, Pos2)>,
     /// The icon picture flying with the mouse during an icon drag (window handle).
@@ -270,6 +279,9 @@ pub struct DeskApp {
     pasted: Arc<Mutex<Vec<(String, u64, usize)>>>,
     /// What an open Windows menu is for: clicked path, all paths, "Move to" box ids by position.
     menu_ctx: Option<(String, Vec<String>, Vec<u64>)>,
+    /// The icon whose Windows menu was asked for (box, path): DesktopShepherd's own menu opens for it
+    /// if the menu helper does not answer.
+    menu_fallback: Option<(u64, String)>,
     /// The quick-search shortcut registered with Windows (index into SEARCH_HOTKEYS) and
     /// whether Windows accepted it.
     hotkey_applied: usize,
@@ -427,6 +439,7 @@ impl DeskApp {
         let first_run = loaded.is_none();
         let mut layout = loaded.unwrap_or_default();
 
+        desktop::set_hide_shortcut_ext(layout.settings.hide_shortcut_ext);
         // The first desktop read happens right away (it is quick) so boxes start filled.
         let initial = desktop::scan(&clean_paths(&layout));
         if first_run {
@@ -581,6 +594,7 @@ impl DeskApp {
             restack_at: Vec::new(),
             search: None,
             menu_ctx: None,
+            menu_fallback: None,
             rename: None,
             picked_folder: Arc::new(Mutex::new(None)),
             pasted: Arc::new(Mutex::new(Vec::new())),
@@ -1030,6 +1044,7 @@ impl DeskApp {
                         let (paths, extras, targets) = self.item_menu_parts(from, &path);
                         if crate::shellmenu::spawn(&paths, &extras) {
                             self.menu_ctx = Some((path.clone(), paths, targets));
+                            self.menu_fallback = Some((from, path.clone()));
                         } else {
                             // The helper couldn't start: DesktopShepherd' own menu instead.
                             let at = desktop::cursor_points(desktop::system_scale()).unwrap_or_default();
@@ -1038,6 +1053,14 @@ impl DeskApp {
                     }
                     #[cfg(not(windows))]
                     let _ = (from, path);
+                }
+                Act::PasteHere { into, shortcut } => self.paste_files(Some(into), shortcut),
+                Act::Undo => self.undo_last(),
+                Act::OpenWith { program, paths } => {
+                    #[cfg(windows)]
+                    crate::fileops::open_with(&program, &paths);
+                    #[cfg(not(windows))]
+                    let _ = (program, paths);
                 }
                 Act::PrepareMenu { from, path } => {
                     #[cfg(windows)]
@@ -1200,7 +1223,9 @@ impl DeskApp {
                         let paths = self.selected_paths();
                         crate::fileops::set_clipboard_files(crate::runloop::main_hwnd(), &paths, vk == 0x58);
                     }
-                    (2, 0x56) => self.paste_files(),
+                    (2, 0x56) => self.paste_files(None, false),
+                    // Ctrl+Z: undo the last file operation done in the boxes, like on the desktop.
+                    (2, 0x5A) => self.undo_last(),
                     (0, _) => {
                         if let Some(c) = char::from_u32(vk).map(|c| c.to_ascii_lowercase()).filter(|c| c.is_ascii_alphanumeric()) {
                             if mode == 2 {
@@ -1666,6 +1691,15 @@ impl DeskApp {
             }
         }
 
+        // The menu helper did not answer: DesktopShepherd's own menu for that icon instead.
+        #[cfg(windows)]
+        if crate::shellmenu::take_failed() {
+            if let Some((from, path)) = self.menu_fallback.take() {
+                let at = desktop::cursor_points(desktop::system_scale()).unwrap_or_default();
+                self.ui.menu = Some(OpenMenu { target: MenuTarget::Item(from, path), page: MenuPage::Main, at, size: Vec2::new(270.0, 120.0), frames: 0, was_focused: false, rounded: false });
+                self.redraw_all = true;
+            }
+        }
         // A DesktopShepherd entry chosen in Windows' menu (helper process). Windows' own commands may
         // also have renamed, deleted or added files: read the desktop again either way.
         #[cfg(windows)]
@@ -2155,11 +2189,14 @@ fn fence_window(
     if !dropped.is_empty() && fence.widget.is_none() {
         // What to do and where (a folder icon, or a folder box's folder), as the pointer showed.
         #[cfg(windows)]
-        let (op, folder) = crate::droptarget::take_last_drop(fence.id).map(|(o, f)| (drop_op_code(o), f)).unwrap_or((0, None));
+        let (op, spot) = crate::droptarget::take_last_drop(fence.id).map(|(o, s)| (drop_op_code(o), s)).unwrap_or((0, None));
         #[cfg(not(windows))]
-        let (op, folder): (u8, Option<String>) = (0, None);
-        let folder = folder.or_else(|| fence.folder.clone());
-        actions.push(Act::DropFiles { paths: dropped, to: fence.id, tab: fence.sel_tab, op, folder });
+        let (op, spot): (u8, Option<Spot>) = (0, None);
+        match spot {
+            Some(Spot::Program(program)) => actions.push(Act::OpenWith { program, paths: dropped }),
+            Some(Spot::Folder(dir)) => actions.push(Act::DropFiles { paths: dropped, to: fence.id, tab: fence.sel_tab, op, folder: Some(dir) }),
+            None => actions.push(Act::DropFiles { paths: dropped, to: fence.id, tab: fence.sel_tab, op, folder: fence.folder.clone() }),
+        }
         wake = true;
     }
     // Files from another program are being dragged over this box: where in it (box points).
@@ -2169,7 +2206,7 @@ fn fence_window(
     let ole_hover: Option<Pos2> = None;
     let hovering_files = ole_hover.is_some() && fence.widget.is_none();
     // The folder icon under those files (filled in by the icon grid below).
-    let mut drop_folder: Option<String> = None;
+    let mut drop_folder: Option<Spot> = None;
 
     egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
         let rect = ui.max_rect();
@@ -2462,6 +2499,34 @@ fn fence_window(
             }
         } else if let Some((_, items)) = tabs.get(sel) {
             let item_keys: &[String] = tabs_data.keys.get(sel).map(|k| k.as_slice()).unwrap_or(&[]);
+            // Ctrl + mouse wheel over the box: bigger or smaller icons, like on the desktop (the
+            // spacing follows the size). One step per wheel click: the clicks are counted from the
+            // wheel itself (a click can arrive spread over several frames), finer touchpad
+            // scrolling adds up to whole clicks.
+            let notches: f32 = ui.input(|i| {
+                i.events
+                    .iter()
+                    .map(|e| match e {
+                        egui::Event::MouseWheel { delta, modifiers, .. } if modifiers.ctrl => delta.y,
+                        _ => 0.0,
+                    })
+                    .sum()
+            });
+            if notches != 0.0 && ui.rect_contains_pointer(ui.max_rect()) {
+                st.zoom_wheel += notches;
+                const SIZES: [u32; 10] = [16, 24, 32, 40, 48, 56, 64, 80, 96, 128];
+                while st.zoom_wheel.abs() >= 1.0 {
+                    let up = st.zoom_wheel > 0.0;
+                    st.zoom_wheel -= if up { 1.0 } else { -1.0 };
+                    let now = fence.icon_size;
+                    let next = if up { SIZES.iter().copied().find(|s| *s > now) } else { SIZES.iter().rev().copied().find(|s| *s < now) };
+                    if let Some(s) = next {
+                        fence.icon_size = s;
+                        fence.icon_spacing = 0.0;
+                        dirty = true;
+                    }
+                }
+            }
             // Icon grid.
             let cell = fv::cell_size(fence, desk.spacing);
             let style = fv::text_style(fence);
@@ -2574,7 +2639,7 @@ fn fence_window(
                     // Icons dragged inside this box: the folder (or folder shortcut) under them,
                     // whether they were dropped into it this frame, and where the icons are.
                     let own_drag = st.item_drag.as_ref().filter(|d| d.0 == fence.id).map(|d| d.1.clone());
-                    let mut drag_found: Option<String> = None;
+                    let mut drag_found: Option<Spot> = None;
                     let mut dropped_into = false;
                     let mut item_rects: Vec<Rect> = Vec::new();
                     let clip = ui.clip_rect();
@@ -2590,24 +2655,13 @@ fn fence_window(
                         }
                         let resp = ui.interact(cr, ui.id().with(("item", &it.path)), Sense::click_and_drag());
                         item_rects.push(cr);
-                        // Files from another program, or icons dragged in this box, over a folder
-                        // icon or a shortcut to a folder (a NAS share...): they would go into it.
+                        // Files from another program, or icons dragged in this box, over a folder (or a
+                        // shortcut to one, e.g. a NAS share): they would go into it; over a program:
+                        // it would open them.
                         let dragged_self = own_drag.as_ref().map(|d| d.iter().any(|p| p.eq_ignore_ascii_case(&it.path))).unwrap_or(false);
                         let over = ole_hover.or_else(|| own_drag.as_ref().filter(|_| !dragged_self).and_then(|_| ui.ctx().pointer_latest_pos()));
                         if over.map(|p| cr.contains(p)).unwrap_or(false) {
-                            let target = if it.is_dir {
-                                Some(it.path.clone())
-                            } else {
-                                #[cfg(windows)]
-                                {
-                                    st.link_dirs.entry(it.path.to_lowercase()).or_insert_with(|| crate::fileops::link_folder(&it.path)).clone()
-                                }
-                                #[cfg(not(windows))]
-                                {
-                                    None
-                                }
-                            };
-                            if let Some(t) = target {
+                            if let Some(t) = drop_spot(it) {
                                 if ole_hover.is_some() {
                                     drop_folder = Some(t);
                                 } else {
@@ -2704,12 +2758,18 @@ fn fence_window(
                                 img.destroy();
                             }
                             if let Some((from, paths)) = st.item_drag.take() {
-                                if let Some(dir) = st.drag_into.take() {
-                                    // Onto a folder (or folder shortcut) in this box: into it, like
-                                    // on the desktop (Ctrl copies, Shift moves, Alt makes shortcuts).
-                                    let m = ui.input(|i| i.modifiers);
-                                    let op = if m.alt || (m.ctrl && m.shift) { 3 } else if m.ctrl { 2 } else if m.shift { 1 } else { 0 };
-                                    actions.push(Act::DropFiles { paths, to: from, tab: fence.sel_tab, op, folder: Some(dir) });
+                                if let Some(spot) = st.drag_into.take() {
+                                    match spot {
+                                        // Onto a folder (or folder shortcut) in this box: into it, like on
+                                        // the desktop (Ctrl copies, Shift moves, Alt makes shortcuts).
+                                        Spot::Folder(dir) => {
+                                            let m = ui.input(|i| i.modifiers);
+                                            let op = if m.alt || (m.ctrl && m.shift) { 3 } else if m.ctrl { 2 } else if m.shift { 1 } else { 0 };
+                                            actions.push(Act::DropFiles { paths, to: from, tab: fence.sel_tab, op, folder: Some(dir) });
+                                        }
+                                        // Onto a program: it opens them.
+                                        Spot::Program(program) => actions.push(Act::OpenWith { program, paths }),
+                                    }
                                     dropped_into = true;
                                 } else if let Some(at) = desktop::cursor_points(desktop::system_scale()) {
                                     if debug_flag(3) {
@@ -2734,7 +2794,7 @@ fn fence_window(
                             }
                         }
                         // Windows' right-click menu is built ahead when the mouse rests on the icon
-                        // (0.4 s) or the right button goes down, so it opens at once on release.
+                        // (0.5 s) or the right button goes down, so it opens at once on release.
                         #[cfg(windows)]
                         if resp.hovered() && own_drag.is_none() {
                             let pressed = ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Secondary));
@@ -2743,7 +2803,7 @@ fn fence_window(
                                 st.menu_hover = Some((it.path.clone(), Instant::now(), false));
                             }
                             if let Some((_, since, sent)) = st.menu_hover.as_mut() {
-                                let rest = Duration::from_millis(400);
+                                let rest = Duration::from_millis(500);
                                 if !*sent && (pressed || since.elapsed() >= rest) {
                                     *sent = true;
                                     actions.push(Act::PrepareMenu { from: fence.id, path: it.path.clone() });
@@ -2762,7 +2822,14 @@ fn fence_window(
                             // Windows' own menu with DesktopShepherd' entries on top (falls back to ours).
                             actions.push(Act::ItemMenu { from: fence.id, path: it.path.clone() });
                         }
-                        resp.on_hover_text_at_pointer(it.name.as_str());
+                        // Resting on an icon: its name, type, size and date modified, like the desktop.
+                        if resp.hovered() {
+                            #[cfg(windows)]
+                            let tip = format!("{}\n{}", it.name, crate::fileops::info_tip(&it.path, &it.ext, it.is_dir, it.size, it.modified));
+                            #[cfg(not(windows))]
+                            let tip = it.name.clone();
+                            resp.on_hover_text_at_pointer(tip.trim_end());
+                        }
                     }
                     if own_drag.is_some() && !dropped_into {
                         st.drag_into = drag_found;
@@ -2883,7 +2950,9 @@ fn fence_window(
         use crate::droptarget::Target;
         let target = if fence.widget.is_some() {
             Target::Refuse
-        } else if let Some(f) = drop_folder.or_else(|| fence.folder.clone()) {
+        } else if let Some(Spot::Program(p)) = &drop_folder {
+            Target::Program(p.clone())
+        } else if let Some(f) = drop_folder.and_then(|s| if let Spot::Folder(f) = s { Some(f) } else { None }).or_else(|| fence.folder.clone()) {
             Target::Folder(f)
         } else {
             Target::Desktop
@@ -2904,6 +2973,36 @@ fn drop_op_code(op: crate::droptarget::DropOp) -> u8 {
         crate::droptarget::DropOp::Copy => 2,
         crate::droptarget::DropOp::Link => 3,
     }
+}
+
+/// A place in a box files can be dropped on: a folder (or a shortcut to one), or a program.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Spot {
+    Folder(String),
+    Program(String),
+}
+
+/// What dropping files on this icon does, like on the desktop: into a folder (a folder icon, or
+/// a shortcut to a folder such as a NAS share), or open them with a program (a program, or a
+/// shortcut to one). None for other icons. A shortcut not read yet counts as none (it is read in
+/// the background and the box drawn again).
+fn drop_spot(it: &DeskItem) -> Option<Spot> {
+    if it.is_dir {
+        return Some(Spot::Folder(it.path.clone()));
+    }
+    if it.ext.eq_ignore_ascii_case("exe") {
+        return Some(Spot::Program(it.path.clone()));
+    }
+    #[cfg(windows)]
+    if let Some(Some(t)) = crate::fileops::link_target(&it.path, it.modified) {
+        if t.is_dir {
+            return Some(Spot::Folder(t.path));
+        }
+        if t.path.to_lowercase().ends_with(".exe") {
+            return Some(Spot::Program(t.path));
+        }
+    }
+    None
 }
 
 #[cfg(windows)]
@@ -3584,7 +3683,7 @@ fn rename_in_place(ui: &mut egui::Ui, st: &mut UiState, actions: &mut Vec<Act>, 
     let te = out.response.clone();
     if !r.selected_once {
         let mut state = out.state;
-        let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(r.text.chars().count()));
+        let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(r.select_chars.min(r.text.chars().count())));
         state.cursor.set_char_range(Some(all));
         state.store(ui.ctx(), te.id);
         r.selected_once = true;
@@ -3642,6 +3741,23 @@ fn fence_menu(ui: &mut egui::Ui, fence: &mut Fence, st: &mut UiState, page: &mut
                 }
                 if sub(ui, icon::SORT, t("Sort by")) {
                     *page = MenuPage::Sort;
+                }
+                // Like the desktop's right-click menu: Paste, Paste shortcut, Undo.
+                #[cfg(windows)]
+                {
+                    let has_files = crate::fileops::clipboard_has_files();
+                    if row(ui, icon::PASTE, t("Paste"), None, has_files).clicked() {
+                        actions.push(Act::PasteHere { into: fence.id, shortcut: false });
+                        close = true;
+                    }
+                    if row(ui, icon::PASTE, t("Paste shortcut"), None, has_files).clicked() {
+                        actions.push(Act::PasteHere { into: fence.id, shortcut: true });
+                        close = true;
+                    }
+                    if row(ui, icon::UNDO, t("Undo"), None, crate::fileops::can_undo()).on_hover_text(t("Ctrl+Z on the desktop")).clicked() {
+                        actions.push(Act::Undo);
+                        close = true;
+                    }
                 }
                 if !fence.rule_tabs() && row(ui, icon::TAB, t("New tab"), None, true).clicked() {
                     let n = fence.tabs.len() + 1;
@@ -4444,6 +4560,7 @@ impl DeskApp {
         let s = &mut self.layout.settings;
         let mut dirty = false;
         let mut icons_changed = false;
+        let mut shortcut_ext_changed = false;
         ui.horizontal_wrapped(|ui| {
             ui.label(crate::i18n::t("Language"));
             // A drop-down list (each language in its own name; "Automatic" translated).
@@ -4473,6 +4590,11 @@ impl DeskApp {
             icons_changed = true;
         }
         ui.label(egui::RichText::new(t("They always come back when DesktopShepherd closes, even after a crash.")).color(crate::theme::faint()).size(12.0));
+        if ui.checkbox(&mut s.hide_shortcut_ext, t("Hide \".lnk\" on shortcuts, even when other file extensions show")).changed() {
+            dirty = true;
+            shortcut_ext_changed = true;
+        }
+        ui.label(egui::RichText::new(t("File extensions follow File Explorer (View > Show > File name extensions).")).color(crate::theme::faint()).size(12.0));
         if s.hide_desktop_icons && !plain_boxes.is_empty() {
             ui.horizontal_wrapped(|ui| {
                 ui.label(t("New desktop items go to"));
@@ -4747,6 +4869,11 @@ impl DeskApp {
         }
         if icons_changed {
             self.apply_icon_hiding();
+        }
+        if shortcut_ext_changed {
+            // Names change: read the desktop again with the new choice.
+            desktop::set_hide_shortcut_ext(self.layout.settings.hide_shortcut_ext);
+            let _ = self.scan_wake.send(());
         }
         if monitors_changed && self.persist {
             self.relayout_monitors();
@@ -5045,6 +5172,14 @@ impl DeskApp {
     /// put it in the default box (Settings, or the first box made) and say so.
     fn adopt_loose_items(&mut self) {
         if !self.layout.settings.hide_desktop_icons || self.layout.has_auto_box() || self.items.is_empty() {
+            return;
+        }
+        // A drop or paste is still under way: its files go to the box they were dropped on, so
+        // wait (and look again shortly).
+        #[cfg(windows)]
+        if crate::fileops::busy() {
+            self.adopted_rev = u64::MAX;
+            crate::runloop::wake_after(Duration::from_millis(500));
             return;
         }
         let Some(to) = self.layout.default_box_id() else { return };
@@ -5439,6 +5574,8 @@ mod icon {
     pub const OPEN: char = '\u{E8E5}';
     pub const FOLDER: char = '\u{E838}';
     pub const DOCUMENT: char = '\u{E8A5}';
+    pub const PASTE: char = '\u{E77F}';
+    pub const UNDO: char = '\u{E7A7}';
     pub const MOVE: char = '\u{E8DE}';
     pub const REMOVE: char = '\u{E711}';
     pub const TAB: char = '\u{E8A9}';
@@ -5825,6 +5962,8 @@ struct RenameState {
     was_focused: bool,
     /// The whole name was selected once (typing replaces it, like Explorer).
     selected_once: bool,
+    /// Characters selected at first (the name without a showing extension).
+    select_chars: usize,
 }
 
 #[cfg(windows)]
@@ -5912,11 +6051,11 @@ impl DeskApp {
 
     /// Ctrl+V: files from the clipboard are copied (or moved, if cut) to the desktop and put in
     /// the box being worked in.
-    fn paste_files(&mut self) {
+    fn paste_files(&mut self, into: Option<u64>, shortcut: bool) {
         let Some(dest) = desktop::desktop_dirs().into_iter().next() else { return };
         // The box under the mouse (like pasting in an Explorer window); with the mouse elsewhere,
         // the box of the selected icon.
-        let picked = self.box_under_mouse().or_else(|| self.active_box().map(|b| b.0));
+        let picked = into.or_else(|| self.box_under_mouse()).or_else(|| self.active_box().map(|b| b.0));
         // A folder box: paste into its folder (it shows the new files by itself).
         let folder = picked.and_then(|id| self.layout.fences.iter().find(|f| f.id == id)).and_then(|f| f.folder.clone());
         let dest = folder.map(std::path::PathBuf::from).unwrap_or(dest);
@@ -5926,7 +6065,7 @@ impl DeskApp {
         {
             let wake = self.scan_wake.clone();
             let landed = self.pasted.clone();
-            crate::fileops::paste_into(crate::runloop::main_hwnd(), dest.to_string_lossy().to_string(), move |paths| {
+            crate::fileops::paste_into(crate::runloop::main_hwnd(), dest.to_string_lossy().to_string(), shortcut, move |paths| {
                 if let (Some(to), Ok(mut l)) = (target, landed.lock()) {
                     l.extend(paths.into_iter().map(|p| (p, to, tab)));
                 }
@@ -5970,6 +6109,19 @@ impl DeskApp {
         (paths, extras, targets.iter().map(|t| t.0).collect())
     }
 
+    /// Undoes the last file operation done in the boxes (moves back, restores from the Recycle
+    /// Bin...), like Ctrl+Z on the desktop.
+    fn undo_last(&mut self) {
+        #[cfg(windows)]
+        {
+            let wake = self.scan_wake.clone();
+            crate::fileops::undo_last(move || {
+                let _ = wake.send(());
+                crate::runloop::wake_after(Duration::ZERO);
+            });
+        }
+    }
+
     /// The box shown under the mouse pointer now, if any.
     fn box_under_mouse(&self) -> Option<u64> {
         let c = desktop::cursor_points(desktop::system_scale())?;
@@ -6008,6 +6160,8 @@ impl DeskApp {
             return;
         }
         let path = path.to_string_lossy().to_string();
+        #[cfg(windows)]
+        crate::fileops::push_undo(crate::fileops::Undo { created: vec![path.clone()], ..Default::default() });
         // In a plain box: placed in it as soon as the desktop is read again.
         if let Some(f) = fence.filter(|f| f.folder.is_none() && f.widget.is_none() && !f.auto_sort) {
             if let Ok(mut l) = self.pasted.lock() {
@@ -6071,12 +6225,12 @@ impl DeskApp {
         let Some(p) = self.ui.selected.clone() else { return };
         let Some(it) = self.items.get(&p.to_lowercase()) else { return };
         if let Some((box_id, _, _)) = self.active_box() {
-            self.ui.icon_rename = Some(IconRename { path: it.path.clone(), box_id, text: it.name.clone(), selected_once: false, had_focus: false });
+            self.ui.icon_rename = Some(IconRename { path: it.path.clone(), box_id, text: it.name.clone(), selected_once: false, had_focus: false, select_chars: name_part_chars(&it) });
             self.ui.box_cmds.push((box_id, ViewportCommand::Focus));
             self.redraw_all = true;
             return;
         }
-        self.rename = Some(RenameState { path: it.path.clone(), text: it.name.clone(), was_focused: false, selected_once: false });
+        self.rename = Some(RenameState { path: it.path.clone(), text: it.name.clone(), was_focused: false, selected_once: false, select_chars: name_part_chars(&it) });
     }
 
     /// Renames the file, keeping a hidden extension, and updates every box that holds it.
@@ -6103,7 +6257,9 @@ impl DeskApp {
         let Some(dir) = old.parent() else { return };
         // The extension comes from the real path (the item's `ext` is lower-cased).
         let real_ext = old.extension().map(|e| e.to_string_lossy().to_string()).unwrap_or_default();
-        let file = if it.is_dir || real_ext.is_empty() { new_name.to_string() } else { format!("{new_name}.{real_ext}") };
+        // A name shown with its extension was edited whole; a hidden extension is kept.
+        let shown_with_ext = name_part_chars(&it) < it.name.chars().count();
+        let file = if it.is_dir || real_ext.is_empty() || shown_with_ext { new_name.to_string() } else { format!("{new_name}.{real_ext}") };
         let new_path = dir.join(file);
         // Only the letter case changes ("foo" -> "Foo"): the "existing" file is this one.
         let same_file = new_path.to_string_lossy().to_lowercase() == it.path.to_lowercase();
@@ -6125,6 +6281,8 @@ impl DeskApp {
             return;
         }
         let new_s = new_path.to_string_lossy().to_string();
+        #[cfg(windows)]
+        crate::fileops::push_undo(crate::fileops::Undo { renamed: Some((old.to_string_lossy().to_string(), new_s.clone())), ..Default::default() });
         for f in &mut self.layout.fences {
             for t in &mut f.tabs {
                 // A box may still list a deleted file with the new name (kept in case it comes
@@ -6180,7 +6338,7 @@ impl DeskApp {
                     if !r.selected_once {
                         // Select the whole name, so typing replaces it.
                         let mut state = out.state;
-                        let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(r.text.chars().count()));
+                        let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(r.select_chars.min(r.text.chars().count())));
                         state.cursor.set_char_range(Some(all));
                         state.store(ui.ctx(), te.id);
                         r.selected_once = true;
@@ -6688,5 +6846,21 @@ impl DeskApp {
         }
         ctx.request_repaint_after(left + Duration::from_millis(50));
         crate::runloop::wake_after(left + Duration::from_millis(50));
+    }
+}
+
+/// How many characters of an icon's shown name are the name itself: all of it, or without the
+/// extension when the extension shows ("report.txt" -> 6), so renaming selects just that part
+/// like File Explorer.
+fn name_part_chars(it: &DeskItem) -> usize {
+    let n = it.name.chars().count();
+    if it.is_dir || it.ext.is_empty() {
+        return n;
+    }
+    let suffix = format!(".{}", it.ext);
+    if it.name.to_lowercase().ends_with(&suffix) && n > suffix.chars().count() {
+        n - suffix.chars().count()
+    } else {
+        n
     }
 }

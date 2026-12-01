@@ -779,6 +779,7 @@ impl HostSystem {
                 Ok(m) => m,
                 Err(e) => {
                     SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                    crate::droptarget::unregister(hwnd);
                     let _ = DestroyWindow(hwnd);
                     drop(Arc::from_raw(Arc::as_ptr(&shared)));
                     return Err(e);

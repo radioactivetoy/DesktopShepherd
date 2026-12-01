@@ -37,6 +37,8 @@ pub enum Target {
     Desktop,
     /// Into this folder (a folder icon in the box, or a folder box's folder).
     Folder(String),
+    /// Onto a program (or a shortcut to one): it opens them.
+    Program(String),
     /// Not here (widgets).
     Refuse,
 }
@@ -46,7 +48,7 @@ static HOVER: Mutex<Option<(u64, egui::Pos2)>> = Mutex::new(None);
 /// The target the app worked out for the box under the mouse.
 static TARGET: Mutex<Option<(u64, Target)>> = Mutex::new(None);
 /// The last drop: box, what to do, folder (None = the desktop).
-static LAST_DROP: Mutex<Option<(u64, DropOp, Option<String>)>> = Mutex::new(None);
+static LAST_DROP: Mutex<Option<(u64, DropOp, Option<crate::app::Spot>)>> = Mutex::new(None);
 
 /// While files from another program are dragged over box `id`: the mouse position in it.
 pub fn hover_in(id: u64) -> Option<egui::Pos2> {
@@ -65,7 +67,7 @@ fn target_of(id: u64) -> Target {
 }
 
 /// What the last drop on box `id` should do (taken once). None = an old-style drop (WM_DROPFILES).
-pub fn take_last_drop(id: u64) -> Option<(DropOp, Option<String>)> {
+pub fn take_last_drop(id: u64) -> Option<(DropOp, Option<crate::app::Spot>)> {
     let mut l = LAST_DROP.lock().ok()?;
     if l.as_ref().map(|(b, _, _)| *b == id).unwrap_or(false) {
         l.take().map(|(_, op, f)| (op, f))
@@ -190,10 +192,21 @@ fn files_of(data: &IDataObject) -> Vec<PathBuf> {
     files
 }
 
-/// Whether a file sits in the temporary folder (where archive tools unpack dragged files).
+/// Whether a file sits in the folder an archive tool unpacks dragged files into: inside the
+/// temporary folder, in a folder named like 7-Zip's / NanaZip's ("7z…"), WinRAR's ("Rar$…") or
+/// Bandizip's ("BNZ.…"). Other files in the temporary folder are ordinary files.
 pub fn in_temp(p: &std::path::Path) -> bool {
     let temp = std::env::temp_dir().to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase();
-    !temp.is_empty() && p.to_string_lossy().to_lowercase().starts_with(&format!("{temp}\\"))
+    let path = p.to_string_lossy().to_lowercase();
+    let Some(rest) = path.strip_prefix(&format!("{temp}\\")).filter(|_| !temp.is_empty()) else { return false };
+    let top = rest.split('\\').next().unwrap_or("");
+    rest.contains('\\') && (top.starts_with("7z") || top.starts_with("rar$") || top.starts_with("bnz."))
+}
+
+/// Before the mouse button is released, archive tools name only their own unpack folder
+/// (e.g. %TEMP%\7zE1234): that folder itself counts as theirs.
+fn in_temp_folder_itself(p: &std::path::Path) -> bool {
+    in_temp(&p.join("x"))
 }
 
 /// Copies files from the temporary folder to a folder of our own (in the same temporary
@@ -228,14 +241,19 @@ impl BoxDropTarget_Impl {
     }
 
     /// Where the files would go now, and what dropping would do.
-    fn decide(&self, keys: u32) -> (Option<DropOp>, Option<String>) {
+    fn decide(&self, keys: u32) -> (Option<DropOp>, Option<crate::app::Spot>) {
         let s = self.state.borrow();
         if !s.accepts {
             return (None, None);
         }
         let (dest, folder) = match target_of(self.id) {
             Target::Refuse => return (None, None),
-            Target::Folder(f) => (f.clone(), Some(f)),
+            Target::Folder(f) => (f.clone(), Some(crate::app::Spot::Folder(f))),
+            // A program opens them (the pointer shows "copy", as File Explorer's does).
+            Target::Program(p) => {
+                let op = if s.allowed & DROPEFFECT_COPY.0 != 0 { Some(DropOp::Copy) } else if s.allowed & DROPEFFECT_LINK.0 != 0 { Some(DropOp::Link) } else { None };
+                return (op, Some(crate::app::Spot::Program(p)));
+            }
             Target::Desktop => (crate::desktop::desktop_dirs().first().map(|d| d.to_string_lossy().to_string()).unwrap_or_default(), None),
         };
         (choose_op(keys, s.first.as_deref(), &dest, s.from_temp, s.allowed), folder)
@@ -266,20 +284,18 @@ impl BoxDropTarget_Impl {
 
 impl IDropTarget_Impl for BoxDropTarget_Impl {
     fn DragEnter(&self, data: Option<&IDataObject>, keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
-        {
-            let mut s = self.state.borrow_mut();
-            *s = Dragging::default();
-            if let Some(d) = data {
-                s.accepts = unsafe { d.QueryGetData(&hdrop_format()).is_ok() };
-                if s.accepts {
-                    // Before the button is released archive tools only name their temporary folder.
-                    let files = files_of(d);
-                    s.from_temp = files.iter().any(|f| in_temp(f));
-                    s.first = files.first().map(|f| f.to_string_lossy().to_string());
-                }
-            }
-            s.allowed = if effect.is_null() { DROPEFFECT_COPY.0 } else { unsafe { (*effect).0 } };
-        }
+        // (Asked before touching our state: the other program may take a moment to answer.)
+        let accepts = data.map(|d| unsafe { d.QueryGetData(&hdrop_format()).is_ok() }).unwrap_or(false);
+        // Before the button is released archive tools only name their unpack folder.
+        let files = if accepts { data.map(files_of).unwrap_or_default() } else { Vec::new() };
+        let allowed = if effect.is_null() { DROPEFFECT_COPY.0 } else { unsafe { (*effect).0 } };
+        *self.state.borrow_mut() = Dragging {
+            accepts,
+            from_temp: files.iter().any(|f| in_temp(f) || in_temp_folder_itself(f)),
+            first: files.first().map(|f| f.to_string_lossy().to_string()),
+            allowed,
+            right: false,
+        };
         self.DragOver(keys, pt, effect)
     }
 
@@ -307,7 +323,8 @@ impl IDropTarget_Impl for BoxDropTarget_Impl {
         let (mut op, folder) = self.decide(keys.0);
         // Dragged with the right button: ask, like File Explorer (the usual action in bold).
         let (right, allowed) = { let s = self.state.borrow(); (s.right, s.allowed) };
-        if let (true, Some(usual)) = (right, op) {
+        let to_program = matches!(folder, Some(crate::app::Spot::Program(_)));
+        if let (true, Some(usual), false) = (right, op, to_program) {
             op = right_drop_menu(pt, usual, allowed);
         }
         let files = match (op, data) {
@@ -357,6 +374,9 @@ mod tests {
     fn temp_folder_files_are_recognised() {
         let t = std::env::temp_dir();
         assert!(super::in_temp(&t.join("7zE123").join("a.txt")));
+        assert!(super::in_temp(&t.join("Rar$DIa1.2").join("a.txt")));
+        assert!(!super::in_temp(&t.join("a.txt")), "an ordinary file in the temporary folder");
+        assert!(!super::in_temp(&t.join("other").join("a.txt")));
         assert!(!super::in_temp(std::path::Path::new(r"C:\Users\x\Documents\a.txt")));
     }
 

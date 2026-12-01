@@ -41,6 +41,20 @@ Right-click menu speed: a new helper per click spent 0.5-1.2 s loading menu add-
 and even warm ~240 ms; now one menu server process stays running (`shellmenu::run_server`, ~20 MB private,
 quits when the app's window is gone), builds the menu ahead (`REQ_PREPARE`, kept 60 s) and shows it on
 release; one menu at a time (`EndMenu` on a newer request). `DESKTOPSHEPHERD_DEBUG_MENU=1` logs the timings.
+Also unreleased (review fixes + desktop gaps, 2026-12-01): `drop_into` refuses a destination that is not
+an existing folder (Windows would rename the file to it); a menu server that does not answer is killed
+and replaced, and the app shows its own menu (`shellmenu::take_failed`, `menu_fallback`); the server
+ends with TerminateProcess (a menu add-on hung normal process exit, so the server lingered and
+stop.ps1 had to force; stop.ps1 now also ignores exited-but-not-removed processes); `adopt_loose_items`
+waits while drops/pastes run (`fileops::busy`); only real archive unpack folders (7z*, Rar$*, BNZ.*)
+in %TEMP% are rescued; shortcuts are read on one background thread, cached by modified time
+(`fileops::link_target`); prepared menus expire after 60 s. Undo: `fileops::Undo` stack (30), filled
+by drop_into, paste_into, recycle, rename, New; `undo_last` moves back, recycles created items, renames
+back, restores from the Recycle Bin (`restore_from_recycle_bin`, "undelete" verb). Windows' own
+undo is not usable from another process (tested). Extensions follow HideFileExt (read each scan);
+`Settings.hide_shortcut_ext` (default on). F2 selects the name without a shown extension. Info tips
+(`fileops::info_tip`), Ctrl+wheel icon size, drop onto programs (`Spot::Program`, `fileops::open_with`),
+box menu Paste / Paste shortcut / Undo. Not done yet: a Recycle Bin item in boxes.
 1.0.5: release builds have the C runtime built in (`RUSTFLAGS=-C target-feature=+crt-static` in
 release.yml, plus a step that fails if the exe still names VCRUNTIME/MSVCP DLLs): winget's clean
 test machine has no Visual C++ runtime, so Windows showed "VCRUNTIME140.dll was not found" and
