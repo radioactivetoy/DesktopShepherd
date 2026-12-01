@@ -1,6 +1,6 @@
-# Status (1.0.7, 2026-11-29)
+# Status (1.0.8, 2026-12-01)
 
-Current version: **1.0.7** (1.0.0 was the first stable release; tags v0.2.0-beta.1..5, v1.0.0-rc.1..3 before it).
+Current version: **1.0.8** (1.0.0 was the first stable release; tags v0.2.0-beta.1..5, v1.0.0-rc.1..3 before it).
 v1.0.0-rc.1, rc.2 and rc.3. The workflow (read-only build job + separate publish job, actions
 pinned to SHAs, Rust 1.100.0) publishes the Setup exe, the Portable zip and `SHA256SUMS.txt`, and
 marks beta and rc tags as pre-releases. Release notes live in `docs/release-notes/<tag>.md`; after
@@ -16,13 +16,13 @@ a missing monitor role: hidden, role kept, back when restored. Not yet tested wi
 `show_here_for_now` / `hide_again`; cleared when the monitor setup changes, never rebound so the
 assignment is kept). Also: a box window minimized by another program is shown again at once and its
 parked rect is never saved (`IsIconic` check at the start of the box pass in `host.rs`).
-Next (unreleased): drag and drop with other programs through OLE (`src/droptarget.rs`): boxes are
+1.0.8: drag and drop with other programs through OLE (`src/droptarget.rs`): boxes are
 `IDropTarget`s (WM_DROPFILES only as fallback); files in %TEMP% (archive tools unpack there only
 during the drop) are copied to %TEMP%DesktopShepherd-drop before `Drop` returns; files not on the
 desktop are moved (same drive) or copied onto it (`fileops::drop_into`, `Act::DropFiles`). Icons
 dragged out of a box over another program start `SHDoDragDrop` (`Act::DragOut`,
 `desktop::other_program_under_cursor`).
-Also unreleased (the six desktop gaps): `Settings.default_box` + `Layout::default_box_id` / `has_auto_box`;
+1.0.8 (the six desktop gaps): `Settings.default_box` + `Layout::default_box_id` / `has_auto_box`;
 `adopt_loose_items` puts desktop items in no box into it when icons are hidden and there is no
 auto-sort box (also once at start, `adopted_rev`), and icons dropped on the bare desktop then stay in
 their box. Drop pointer follows the desktop rules (`droptarget::choose_op`, Ctrl/Shift/Alt; the source
@@ -41,7 +41,7 @@ Right-click menu speed: a new helper per click spent 0.5-1.2 s loading menu add-
 and even warm ~240 ms; now one menu server process stays running (`shellmenu::run_server`, ~20 MB private,
 quits when the app's window is gone), builds the menu ahead (`REQ_PREPARE`, kept 60 s) and shows it on
 release; one menu at a time (`EndMenu` on a newer request). `DESKTOPSHEPHERD_DEBUG_MENU=1` logs the timings.
-Also unreleased (review fixes + desktop gaps, 2026-12-01): `drop_into` refuses a destination that is not
+1.0.8 (review fixes + desktop gaps, 2026-12-01): `drop_into` refuses a destination that is not
 an existing folder (Windows would rename the file to it); a menu server that does not answer is killed
 and replaced, and the app shows its own menu (`shellmenu::take_failed`, `menu_fallback`); the server
 ends with TerminateProcess (a menu add-on hung normal process exit, so the server lingered and
