@@ -44,7 +44,8 @@ pub const REGISTRY: &[WidgetKind] = &[
     WidgetKind { id: "note", label: "Sticky note", icon: '\u{E70B}', default_size: [280.0, 220.0], make: || Box::new(Note) },
     WidgetKind { id: "sketch", label: "Drawing pad", icon: '\u{E70F}', default_size: [360.0, 280.0], make: || Box::new(Sketch) },
     WidgetKind { id: "sysmon", label: "System monitor", icon: '\u{E9D9}', default_size: [310.0, 270.0], make: || Box::new(SysMon) },
-    WidgetKind { id: "laptop", label: "Laptop status", icon: '\u{E83F}', default_size: [300.0, 150.0], make: || Box::new(Laptop) },
+    // (Saved as "laptop": it began as "Laptop status".)
+    WidgetKind { id: "laptop", label: "Computer", icon: '\u{E7F8}', default_size: [300.0, 210.0], make: || Box::new(Laptop) },
     WidgetKind { id: "media", label: "Now playing", icon: '\u{E8D6}', default_size: [360.0, 140.0], make: || Box::new(Media) },
     WidgetKind { id: "weather", label: "Weather", icon: '\u{E706}', default_size: [340.0, 330.0], make: || Box::new(crate::weather::Weather) },
     WidgetKind { id: "timer", label: "Timer", icon: '\u{E916}', default_size: [260.0, 190.0], make: || Box::new(crate::timer::Timer) },
@@ -898,6 +899,9 @@ impl DeskWidget for SysMon {
         meter(ui, "RAM", load, &format!("{used:.1}/{total:.0} GB"), sc, base);
         if show_net {
             net_rows(ui, bits, sc, base);
+            if data_bool(data, "ip", true) {
+                netinfo_rows(ui, sc, data_bool(data, "public_ip", false), data_bool(data, "wifi_name", false));
+            }
         }
         // Many drives: the list scrolls.
         egui::ScrollArea::vertical().id_salt("disks").auto_shrink([false, true]).show(ui, |ui| {
@@ -923,6 +927,22 @@ impl DeskWidget for SysMon {
         let mut bits = data_bool(data, "bits", false);
         if ui.add_enabled(net, egui::Checkbox::new(&mut bits, t("Bits per second (Mb/s)"))).changed() {
             data["bits"] = json!(bits);
+            changed = true;
+        }
+        let mut ip = data_bool(data, "ip", true);
+        if ui.add_enabled(net, egui::Checkbox::new(&mut ip, t("Show the connection and the PC's address"))).changed() {
+            data["ip"] = json!(ip);
+            changed = true;
+        }
+        let mut wifi = data_bool(data, "wifi_name", false);
+        if ui.add_enabled(net && ip, egui::Checkbox::new(&mut wifi, t("Show the Wi-Fi network's name"))).changed() {
+            data["wifi_name"] = json!(wifi);
+            changed = true;
+        }
+        ui.label(egui::RichText::new(t("Windows only gives the Wi-Fi name to apps with the Location permission (Settings > Privacy & security > Location). DesktopShepherd uses it only to read the name: it never reads or keeps your location, and stores nothing.")).size(11.5).color(crate::theme::faint()));
+        let mut public = data_bool(data, "public_ip", false);
+        if ui.add_enabled(net && ip, egui::Checkbox::new(&mut public, t("Also show the internet address (asks api.ipify.org every 30 minutes)"))).changed() {
+            data["public_ip"] = json!(public);
             changed = true;
         }
         changed
@@ -1974,6 +1994,8 @@ struct LaptopInfo {
     bluetooth: Option<(bool, Vec<String>)>,
     /// Connected Bluetooth devices that report a battery: (name, percent). Read every 5 minutes.
     bt_batteries: Vec<(String, u8)>,
+    /// Connected networks: (name, IPv4 address, Wi-Fi).
+    addresses: Vec<(String, String, bool)>,
 }
 
 /// Last reading (and when), Wi-Fi/Bluetooth read on a helper thread at most every 30 s while a laptop widget shows
@@ -2158,7 +2180,17 @@ fn read_laptop() -> LaptopInfo {
             info.bluetooth = Some((on, names));
         }
     }
-    info.bt_batteries = bt_batteries_cached();
+    // Connected devices, classic and Low Energy (the radio call above only sees classic ones).
+    let devices = bt_devices_cached();
+    if let Some((true, names)) = info.bluetooth.as_mut() {
+        for (n, _) in &devices {
+            if !names.contains(n) {
+                names.push(n.clone());
+            }
+        }
+    }
+    info.bt_batteries = devices.into_iter().filter_map(|(n, b)| b.map(|b| (n, b))).collect();
+    info.addresses = read_addresses();
     info
 }
 #[cfg(not(windows))]
@@ -2186,7 +2218,8 @@ fn status_line(ui: &mut Ui, icon: char, text: &str, detail: &str, color: Color32
         ui.add(egui::Label::new(egui::RichText::new(text).size(13.5 * sc).color(crate::ink::gray(235))).truncate());
         if !detail.is_empty() {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(egui::RichText::new(detail).size(12.0 * sc).color(crate::ink::gray(175)));
+                // (Bright enough to read on any wallpaper: just a little softer than the main text.)
+                ui.label(egui::RichText::new(detail).size(13.0 * sc).color(crate::ink::gray(220)));
             });
         }
     });
@@ -2194,48 +2227,159 @@ fn status_line(ui: &mut Ui, icon: char, text: &str, detail: &str, color: Color32
 
 struct Laptop;
 
+/// The Computer widget's lines that can be turned on or off: data key, label, shown by default.
+const COMPUTER_LINES: [(&str, &str, bool); 8] = [
+    ("show_name", "Computer name", true),
+    ("show_uptime", "Time since Windows started", true),
+    ("show_windows", "Windows version", false),
+    ("show_battery", "Battery (when the computer has one)", true),
+    ("show_network", "Network connection", true),
+    ("show_addresses", "Address of each connected network", true),
+    ("show_bluetooth", "Bluetooth", true),
+    ("show_bt_batteries", "Bluetooth devices' batteries", true),
+];
+
+/// This computer's name (as on the network).
+#[cfg(windows)]
+fn computer_name() -> String {
+    use windows::core::PWSTR;
+    use windows::Win32::System::SystemInformation::{ComputerNameDnsHostname, GetComputerNameExW};
+    let mut buf = [0u16; 256];
+    let mut len = buf.len() as u32;
+    if unsafe { GetComputerNameExW(ComputerNameDnsHostname, PWSTR(buf.as_mut_ptr()), &mut len) }.is_ok() {
+        String::from_utf16_lossy(&buf[..len as usize])
+    } else {
+        std::env::var("COMPUTERNAME").unwrap_or_default()
+    }
+}
+#[cfg(not(windows))]
+fn computer_name() -> String {
+    String::new()
+}
+
+/// "Windows 11 · 24H2 · build 26100.2454" (read once; it only changes with an update and a restart).
+#[cfg(windows)]
+fn windows_version() -> String {
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RRF_RT_REG_SZ};
+    let key = w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion");
+    let text = |name: PCWSTR| -> String {
+        let mut buf = [0u16; 128];
+        let mut size = (buf.len() * 2) as u32;
+        if unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, key, name, RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr() as *mut _), Some(&mut size)) }.is_ok() {
+            String::from_utf16_lossy(&buf[..buf.iter().position(|c| *c == 0).unwrap_or(0)])
+        } else {
+            String::new()
+        }
+    };
+    let build = text(w!("CurrentBuild"));
+    let release = text(w!("DisplayVersion"));
+    let mut ubr: u32 = 0;
+    let mut size = 4u32;
+    let has_ubr = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, key, w!("UBR"), RRF_RT_REG_DWORD, None, Some(&mut ubr as *mut u32 as *mut _), Some(&mut size)) }.is_ok();
+    // (The registry's product name still says "Windows 10" on Windows 11: the build number tells.)
+    let name = if build.parse::<u32>().map(|b| b >= 22000).unwrap_or(false) { "Windows 11" } else { "Windows 10" };
+    let build = if has_ubr { format!("{build}.{ubr}") } else { build };
+    [name.to_string(), release, crate::i18n::tf("build {}", &[&build])].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
+}
+#[cfg(not(windows))]
+fn windows_version() -> String {
+    String::new()
+}
+
+/// How long Windows has been running: "3 d 4 h", "5 h 12 min", "8 min".
+fn uptime_text() -> String {
+    #[cfg(windows)]
+    let secs = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } / 1000;
+    #[cfg(not(windows))]
+    let secs = 0u64;
+    let (d, h, m) = (secs / 86_400, secs % 86_400 / 3600, secs % 3600 / 60);
+    if d > 0 {
+        tf("{} d {} h", &[&d, &h])
+    } else if h > 0 {
+        tf("{} h {} min", &[&h, &m])
+    } else {
+        tf("{} min", &[&m])
+    }
+}
+
 impl DeskWidget for Laptop {
     fn ui(&self, ui: &mut Ui, data: &mut Value) -> WidgetOutput {
+        let on = |key: &str| COMPUTER_LINES.iter().find(|l| l.0 == key).map(|l| data_bool(data, key, l.2)).unwrap_or(true);
         let info = laptop_now();
         let sc = text_scale(data);
         let base = has_accent(data).then(|| widget_accent(data, Color32::WHITE));
         let blue = base.unwrap_or_else(|| Color32::from_rgb(110, 190, 255));
         ui.add_space(2.0);
-        match info.battery {
-            Some((pct, charging, left)) => {
-                let icon = if charging { '\u{E83E}' } else { '\u{E83F}' };
-                let detail = match (charging, left) {
-                    (true, _) if pct >= 100 => t("charged").to_string(),
-                    (true, _) => t("charging").to_string(),
-                    (false, Some(m)) => tf("{}h {}m left", &[&(m / 60), &format!("{:02}", m % 60)]),
-                    (false, None) => String::new(),
-                };
-                status_line(ui, icon, &tf("Battery {} %", &[&pct]), &detail, level_color_base(1.0 - pct as f32 / 100.0, base), sc);
-                // The charge as a bar.
-                let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.0), Sense::hover());
-                ui.painter().rect_filled(r, 3.0, crate::ink::white_alpha(28));
-                let mut fill = r;
-                fill.set_width(r.width() * pct as f32 / 100.0);
-                ui.painter().rect_filled(fill, 3.0, if pct <= 15 { Color32::from_rgb(255, 110, 100) } else { base.unwrap_or(Color32::from_rgb(110, 210, 120)) });
-                ui.add_space(4.0);
+        if on("show_name") {
+            static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+            status_line(ui, '\u{E7F8}', NAME.get_or_init(computer_name), "", blue, sc);
+        }
+        if on("show_uptime") {
+            status_line(ui, '\u{E823}', t("Running for"), &uptime_text(), blue, sc);
+        }
+        if on("show_windows") {
+            static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+            status_line(ui, '\u{E770}', VERSION.get_or_init(windows_version), "", blue, sc);
+        }
+        // The battery only on computers that have one (a desktop PC shows nothing here).
+        if let (true, Some((pct, charging, left))) = (on("show_battery"), info.battery) {
+            let icon = if charging { '\u{E83E}' } else { '\u{E83F}' };
+            let detail = match (charging, left) {
+                (true, _) if pct >= 100 => t("charged").to_string(),
+                (true, _) => t("charging").to_string(),
+                (false, Some(m)) => tf("{}h {}m left", &[&(m / 60), &format!("{:02}", m % 60)]),
+                (false, None) => String::new(),
+            };
+            status_line(ui, icon, &tf("Battery {} %", &[&pct]), &detail, level_color_base(1.0 - pct as f32 / 100.0, base), sc);
+            // The charge as a bar.
+            let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 6.0), Sense::hover());
+            ui.painter().rect_filled(r, 3.0, crate::ink::white_alpha(28));
+            let mut fill = r;
+            fill.set_width(r.width() * pct as f32 / 100.0);
+            ui.painter().rect_filled(fill, 3.0, if pct <= 15 { Color32::from_rgb(255, 110, 100) } else { base.unwrap_or(Color32::from_rgb(110, 210, 120)) });
+            ui.add_space(4.0);
+        }
+        if on("show_network") {
+            match info.connection {
+                Some((true, speed)) => status_line(ui, '\u{E839}', t("Wired network"), &link_speed_text(speed), blue, sc),
+                Some((false, speed)) => status_line(ui, '\u{E701}', t("Wi-Fi"), &link_speed_text(speed), blue, sc),
+                None => status_line(ui, '\u{EB5E}', t("Not connected"), "", crate::ink::gray(170), sc),
             }
-            None => status_line(ui, '\u{E83E}', t("No battery (plugged in)"), "", crate::ink::gray(170), sc),
         }
-        match info.connection {
-            Some((true, speed)) => status_line(ui, '\u{E839}', t("Wired network"), &link_speed_text(speed), blue, sc),
-            Some((false, speed)) => status_line(ui, '\u{E701}', t("Wi-Fi"), &link_speed_text(speed), blue, sc),
-            None => status_line(ui, '\u{EB5E}', t("Not connected"), "", crate::ink::gray(170), sc),
+        // Each connected network with its address ("Ethernet 2   192.168.1.20").
+        if on("show_addresses") {
+            for (name, ip, wifi) in &info.addresses {
+                status_line(ui, if *wifi { '\u{E701}' } else { '\u{E839}' }, name, ip, blue, sc);
+            }
         }
-        match &info.bluetooth {
-            Some((true, names)) if !names.is_empty() => status_line(ui, '\u{E702}', &names.join(", "), t("connected"), blue, sc),
-            Some((true, _)) => status_line(ui, '\u{E702}', t("Bluetooth on"), t("nothing connected"), blue, sc),
-            Some((false, _)) => status_line(ui, '\u{E702}', t("Bluetooth off"), "", crate::ink::gray(150), sc),
-            None => status_line(ui, '\u{E702}', t("No Bluetooth"), "", crate::ink::gray(140), sc),
+        // Each device once: one that reports its battery shows with it (below), the others as
+        // "connected" here.
+        let batteries_shown = on("show_bt_batteries") && !info.bt_batteries.is_empty();
+        if on("show_bluetooth") {
+            let without_battery: Vec<&String> = match &info.bluetooth {
+                Some((true, names)) => names.iter().filter(|n| !on("show_bt_batteries") || !info.bt_batteries.iter().any(|(b, _)| b == *n)).collect(),
+                _ => Vec::new(),
+            };
+            match &info.bluetooth {
+                Some((true, _)) if !without_battery.is_empty() => {
+                    let names: Vec<&str> = without_battery.iter().map(|s| s.as_str()).collect();
+                    status_line(ui, '\u{E702}', &names.join(", "), t("connected"), blue, sc)
+                }
+                // Everything connected shows with its battery below.
+                Some((true, _)) if batteries_shown => {}
+                Some((true, _)) => status_line(ui, '\u{E702}', t("Bluetooth on"), t("nothing connected"), blue, sc),
+                Some((false, _)) => status_line(ui, '\u{E702}', t("Bluetooth off"), "", crate::ink::gray(150), sc),
+                None => status_line(ui, '\u{E702}', t("No Bluetooth"), "", crate::ink::gray(140), sc),
+            }
         }
-        for (name, pct) in &info.bt_batteries {
-            let color = if *pct <= 20 { Color32::from_rgb(255, 110, 100) } else { blue };
-            status_line(ui, bt_device_icon(name), name, &format!("{pct} %"), color, sc);
+        if on("show_bt_batteries") {
+            for (name, pct) in &info.bt_batteries {
+                let color = if *pct <= 20 { Color32::from_rgb(255, 110, 100) } else { blue };
+                status_line(ui, bt_device_icon(name), name, &format!("{pct} %"), color, sc);
+            }
         }
+        // (The time since start changes by the minute; the rest is read every 30 s.)
         WidgetOutput { changed: false, repaint_after: Some(Duration::from_secs(5)) }
     }
 
@@ -2244,7 +2388,17 @@ impl DeskWidget for Laptop {
     }
 
     fn settings(&self, ui: &mut Ui, data: &mut Value) -> bool {
-        look_settings(ui, data, true)
+        let mut changed = look_settings(ui, data, true);
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new(t("Show")).size(13.0).color(crate::theme::soft()));
+        for (key, label, default) in COMPUTER_LINES {
+            let mut v = data_bool(data, key, default);
+            if ui.checkbox(&mut v, t(label)).changed() {
+                data[key] = json!(v);
+                changed = true;
+            }
+        }
+        changed
     }
 }
 
@@ -2683,89 +2837,27 @@ pub(crate) fn media_wake() {
 
 // ---- Bluetooth device batteries (Laptop widget) -------------------------------------------------
 
-/// Last Bluetooth battery reading and when: read at most every 5 minutes, on the laptop Poller thread.
+/// Last reading of connected Bluetooth devices (name, battery) and when: read at most once a
+/// minute, on the laptop Poller thread.
 #[cfg(windows)]
-static BT_BATT: std::sync::Mutex<Option<(std::time::Instant, Vec<(String, u8)>)>> = std::sync::Mutex::new(None);
+static BT_DEVICES: std::sync::Mutex<Option<(std::time::Instant, Vec<(String, Option<u8>)>)>> = std::sync::Mutex::new(None);
 
 #[cfg(windows)]
-fn bt_batteries_cached() -> Vec<(String, u8)> {
-    let stale = BT_BATT.lock().ok().map(|g| g.as_ref().map(|(t, _)| t.elapsed() >= Duration::from_secs(300)).unwrap_or(true)).unwrap_or(false);
+fn bt_devices_cached() -> Vec<(String, Option<u8>)> {
+    let stale = BT_DEVICES.lock().ok().map(|g| g.as_ref().map(|(t, _)| t.elapsed() >= Duration::from_secs(60)).unwrap_or(true)).unwrap_or(false);
     if stale {
-        let rows = std::panic::catch_unwind(read_bt_batteries).unwrap_or_default();
-        if let Ok(mut g) = BT_BATT.lock() {
+        let rows = std::panic::catch_unwind(read_bt_devices).unwrap_or_default();
+        if let Ok(mut g) = BT_DEVICES.lock() {
             *g = Some((std::time::Instant::now(), rows));
         }
     }
-    BT_BATT.lock().ok().and_then(|g| g.as_ref().map(|(_, r)| r.clone())).unwrap_or_default()
+    BT_DEVICES.lock().ok().and_then(|g| g.as_ref().map(|(_, r)| r.clone())).unwrap_or_default()
 }
 #[cfg(not(windows))]
-fn bt_batteries_cached() -> Vec<(String, u8)> {
+fn bt_devices_cached() -> Vec<(String, Option<u8>)> {
     Vec::new()
 }
 
-/// Connected Bluetooth devices that report a battery level to Windows (the property Settings >
-/// Bluetooth shows). Devices that don't report one are simply not listed. Any error gives no rows.
-#[cfg(windows)]
-fn read_bt_batteries() -> Vec<(String, u8)> {
-    use windows::core::{Interface, HSTRING};
-    use windows::Devices::Enumeration::{DeviceInformation, DeviceInformationKind};
-    use windows::Foundation::Collections::IIterable;
-    use windows::Foundation::IReference;
-    use windows::Storage::Search::QueryOptions;
-    use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
-    thread_local! {
-        /// COM is started once for this thread; the list of requested properties is kept too.
-        static READY: std::cell::RefCell<Option<IIterable<HSTRING>>> = const { std::cell::RefCell::new(None) };
-    }
-    const KEY: &str = "{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2"; // DEVPKEY_Bluetooth_Battery
-    let props = READY.with(|r| {
-        let mut r = r.borrow_mut();
-        if r.is_none() {
-            unsafe {
-                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            }
-            // A WinRT list of strings to ask with (QueryOptions hands out an empty one).
-            *r = (|| -> Option<IIterable<HSTRING>> {
-                let v = QueryOptions::new().ok()?.FileTypeFilter().ok()?;
-                v.Append(&HSTRING::from(KEY)).ok()?;
-                v.cast::<IIterable<HSTRING>>().ok()
-            })();
-        }
-        r.clone()
-    });
-    let Some(props) = props else { return Vec::new() };
-    let key = HSTRING::from(KEY);
-    let mut rows: Vec<(String, u8)> = Vec::new();
-    // Paired Bluetooth (classic and low energy) that is connected now, then connected devices of
-    // the device tree (where classic headsets keep the property).
-    let queries = [
-        (
-            "System.Devices.Aep.ProtocolId:=\"{e0cbf06c-cd8b-4647-bb8a-263b43f0f974}\" OR System.Devices.Aep.ProtocolId:=\"{bb7bb05e-5972-42b5-94fc-76eaa7084d49}\"",
-            DeviceInformationKind::AssociationEndpoint,
-        ),
-        ("System.Devices.Connected:=System.StructuredQueryType.Boolean#True", DeviceInformationKind::Device),
-    ];
-    for (filter, kind) in queries {
-        let Ok(op) = DeviceInformation::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(&HSTRING::from(filter), &props, kind) else { continue };
-        let Ok(list) = op.get() else { continue };
-        for d in list {
-            let Ok(map) = d.Properties() else { continue };
-            let Ok(v) = map.Lookup(&key) else { continue };
-            let Ok(r) = v.cast::<IReference<u8>>() else { continue };
-            let Ok(pct) = r.Value() else { continue };
-            let name = d.Name().map(|n| n.to_string()).unwrap_or_default();
-            if pct <= 100 && !name.is_empty() && !rows.iter().any(|(n, _)| *n == name) {
-                rows.push((name, pct));
-            }
-            if rows.len() >= 12 {
-                break;
-            }
-        }
-    }
-    rows
-}
-
-/// An icon for a Bluetooth device from its name (mouse, keyboard, headphones), else the Bluetooth sign.
 fn bt_device_icon(name: &str) -> char {
     let n = name.to_lowercase();
     if ["mouse", "mx master", "mx anywhere", "trackpad"].iter().any(|k| n.contains(k)) {
@@ -2868,4 +2960,355 @@ fn media_volume_controls(ui: &mut Ui, cy: f32, x_min: f32, x_max: f32, vol: &cra
         }
         media_wake();
     }
+}
+
+
+/// The connection the PC uses for the internet, for the system monitor: its name as Windows shows
+/// it ("Wi-Fi", "Ethernet"), the PC's address on the local network, and, only when the person
+/// turned it on, the address the internet sees (asked from api.ipify.org now and then).
+#[derive(Clone, Default)]
+struct NetInfo {
+    name: String,
+    local: String,
+    public: Option<String>,
+    /// When the public address was last asked for, and for which local address.
+    public_at: Option<(std::time::Instant, String)>,
+}
+
+static NETINFO: std::sync::Mutex<Option<NetInfo>> = std::sync::Mutex::new(None);
+/// Reads the connection every 30 s on one long-lived thread while a system monitor shows it.
+static NETINFO_POLL: Poller = Poller::new();
+/// A shown system monitor wants the internet address (its setting is on).
+static PUBLIC_IP_WANTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The adapter that has a gateway (the one used for the internet): its name and IPv4 address.
+/// Read from Windows' adapter list only (no Wi-Fi calls, which would need location permission).
+#[cfg(windows)]
+fn read_local_address() -> Option<(String, String)> {
+    use windows::Win32::NetworkManagement::IpHelper::{GetAdaptersAddresses, GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH};
+    use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+    use windows::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
+    let flags = GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    let mut size: u32 = 16 * 1024;
+    let mut buf: Vec<u64> = Vec::new();
+    for _ in 0..3 {
+        buf = vec![0u64; (size as usize).div_ceil(8)];
+        let r = unsafe { GetAdaptersAddresses(AF_INET.0 as u32, flags, None, Some(buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH), &mut size) };
+        if r == 0 {
+            break;
+        }
+        if r != 111 {
+            return None; // not ERROR_BUFFER_OVERFLOW: give up
+        }
+    }
+    unsafe {
+        let mut a = buf.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
+        while !a.is_null() {
+            let ad = &*a;
+            // Up, not loopback (24), and with a gateway: the way to the internet.
+            if ad.OperStatus == IfOperStatusUp && ad.IfType != 24 && !ad.FirstGatewayAddress.is_null() {
+                let mut u = ad.FirstUnicastAddress;
+                while !u.is_null() {
+                    let sa = (*u).Address.lpSockaddr;
+                    if !sa.is_null() && (*sa).sa_family == AF_INET {
+                        let sin = &*(sa as *const SOCKADDR_IN);
+                        let b = sin.sin_addr.S_un.S_un_b;
+                        let ip = format!("{}.{}.{}.{}", b.s_b1, b.s_b2, b.s_b3, b.s_b4);
+                        let name = ad.FriendlyName.to_string().unwrap_or_default();
+                        return Some((name, ip));
+                    }
+                    u = (*u).Next;
+                }
+            }
+            a = ad.Next;
+        }
+    }
+    None
+}
+#[cfg(not(windows))]
+fn read_local_address() -> Option<(String, String)> {
+    None
+}
+
+/// The poller's job: the local connection every time; the internet address (when wanted) at
+/// most every 30 minutes, or right away after the local address changed (another network).
+fn read_netinfo() {
+    let (name, local) = read_local_address().unwrap_or_default();
+    // The Wi-Fi network's name, only when asked for (it needs the Location permission).
+    let wifi = if WIFI_NAME_WANTED.load(std::sync::atomic::Ordering::Relaxed) { Some(read_wifi_name()) } else { None };
+    if let Ok(mut g) = WIFI_NAME.lock() {
+        *g = wifi;
+    }
+    let prev = NETINFO.lock().ok().and_then(|g| g.clone()).unwrap_or_default();
+    let mut info = NetInfo { name, local: local.clone(), public: prev.public.clone(), public_at: prev.public_at.clone() };
+    let want = PUBLIC_IP_WANTED.load(std::sync::atomic::Ordering::Relaxed);
+    if !want || local.is_empty() {
+        info.public = None;
+        info.public_at = None;
+    } else {
+        let due = match &prev.public_at {
+            Some((at, for_local)) => *for_local != local || at.elapsed() >= Duration::from_secs(30 * 60),
+            None => true,
+        };
+        if due {
+            let got = crate::net::get_text("https://api.ipify.org").ok().map(|s| s.trim().to_string()).filter(|s| s.len() <= 45 && s.chars().all(|c| c.is_ascii_hexdigit() || c == '.' || c == ':'));
+            info.public = got;
+            info.public_at = Some((std::time::Instant::now(), local));
+        }
+    }
+    if let Ok(mut g) = NETINFO.lock() {
+        *g = Some(info);
+    }
+}
+
+/// The "Wi-Fi · 192.168.1.20" line (and the internet address, when on) under the network speed.
+fn netinfo_rows(ui: &mut Ui, sc: f32, show_public: bool, show_wifi: bool) {
+    PUBLIC_IP_WANTED.store(show_public, std::sync::atomic::Ordering::Relaxed);
+    WIFI_NAME_WANTED.store(show_wifi, std::sync::atomic::Ordering::Relaxed);
+    NETINFO_POLL.ask("network-info", Duration::from_secs(30), read_netinfo);
+    let Some(info) = NETINFO.lock().ok().and_then(|g| g.clone()) else { return };
+    let col = crate::ink::gray(190);
+    if info.local.is_empty() {
+        ui.label(egui::RichText::new(t("Not connected")).size(12.0 * sc).color(col));
+        return;
+    }
+    // "Wi-Fi · MyNetwork · 192.168.1.20" when the Wi-Fi name is shown.
+    let wifi = if show_wifi { WIFI_NAME.lock().ok().and_then(|g| g.clone()) } else { None };
+    match wifi {
+        Some(WifiName::Name(n)) => {
+            ui.label(egui::RichText::new(format!("{} · {n} · {}", info.name, info.local)).size(12.0 * sc).color(col));
+        }
+        Some(WifiName::NeedsLocation) => {
+            ui.label(egui::RichText::new(format!("{} · {}", info.name, info.local)).size(12.0 * sc).color(col));
+            ui.label(egui::RichText::new(t("Wi-Fi name: turn on Location for DesktopShepherd in Windows Settings")).size(11.0 * sc).color(crate::ink::gray(160)));
+        }
+        _ => {
+    ui.label(egui::RichText::new(format!("{} · {}", info.name, info.local)).size(12.0 * sc).color(col));
+        }
+    }
+    if show_public {
+        let shown = info.public.unwrap_or_else(|| t("…").to_string());
+        ui.label(egui::RichText::new(tf("Internet address: {}", &[&shown])).size(12.0 * sc).color(col));
+    }
+}
+
+/// A shown system monitor wants the Wi-Fi network's name (its setting is on).
+static WIFI_NAME_WANTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// What reading the Wi-Fi name gave: the name, "no permission" (Windows' Location setting is off
+/// for this app), or nothing (not on Wi-Fi).
+#[derive(Clone, PartialEq)]
+enum WifiName {
+    Name(String),
+    NeedsLocation,
+    None,
+}
+
+/// The connected Wi-Fi network's name. Windows 11 allows this only with the Location permission
+/// (the app never reads the location itself and keeps nothing). The handle to Windows' Wi-Fi
+/// service is opened once on the poller's thread and kept (not one per reading).
+#[cfg(windows)]
+fn read_wifi_name() -> WifiName {
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::NetworkManagement::WiFi::{
+        wlan_interface_state_connected, wlan_intf_opcode_current_connection, WlanEnumInterfaces, WlanFreeMemory, WlanOpenHandle, WlanQueryInterface, WLAN_CONNECTION_ATTRIBUTES,
+        WLAN_INTERFACE_INFO_LIST,
+    };
+    thread_local! {
+        static HANDLE_KEPT: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+    }
+    unsafe {
+        let mut h = HANDLE(HANDLE_KEPT.with(|c| c.get()) as *mut _);
+        if h.0.is_null() {
+            let mut version = 0u32;
+            if WlanOpenHandle(2, None, &mut version, &mut h) != 0 || h.0.is_null() {
+                return WifiName::None; // no Wi-Fi service (a PC without Wi-Fi)
+            }
+            HANDLE_KEPT.with(|c| c.set(h.0 as isize));
+        }
+        let mut list: *mut WLAN_INTERFACE_INFO_LIST = std::ptr::null_mut();
+        if WlanEnumInterfaces(h, None, &mut list) != 0 || list.is_null() {
+            return WifiName::None;
+        }
+        let mut out = WifiName::None;
+        let n = (*list).dwNumberOfItems as usize;
+        let items = std::slice::from_raw_parts((*list).InterfaceInfo.as_ptr(), n);
+        for it in items.iter().filter(|i| i.isState == wlan_interface_state_connected) {
+            let mut size = 0u32;
+            let mut data: *mut core::ffi::c_void = std::ptr::null_mut();
+            let r = WlanQueryInterface(h, &it.InterfaceGuid, wlan_intf_opcode_current_connection, None, &mut size, &mut data, None);
+            if r == 5 {
+                out = WifiName::NeedsLocation; // ERROR_ACCESS_DENIED: Location is off for this app
+                break;
+            }
+            if r == 0 && !data.is_null() {
+                let attrs = &*(data as *const WLAN_CONNECTION_ATTRIBUTES);
+                let ssid = &attrs.wlanAssociationAttributes.dot11Ssid;
+                let len = (ssid.uSSIDLength as usize).min(ssid.ucSSID.len());
+                let name = String::from_utf8_lossy(&ssid.ucSSID[..len]).to_string();
+                WlanFreeMemory(data);
+                if !name.is_empty() {
+                    out = WifiName::Name(name);
+                    break;
+                }
+            }
+        }
+        WlanFreeMemory(list as *const _);
+        out
+    }
+}
+#[cfg(not(windows))]
+fn read_wifi_name() -> WifiName {
+    WifiName::None
+}
+
+static WIFI_NAME: std::sync::Mutex<Option<WifiName>> = std::sync::Mutex::new(None);
+
+#[cfg(test)]
+mod netinfo_probe {
+    /// Prints this PC's connection as the widgets would show it. Run by hand.
+    #[test]
+    #[ignore]
+    fn show_local_connection() {
+        println!("connection: {:?}", super::read_local_address());
+        println!("name: {} | windows: {} | running for: {}", super::computer_name(), super::windows_version(), super::uptime_text());
+        println!("bluetooth devices: {:?}", super::read_bt_devices());
+        println!("addresses: {:?}", super::read_addresses());
+    }
+}
+
+/// Connected Bluetooth devices, classic and Low Energy (controllers, mice, keyboards, headphones),
+/// with their battery when they report one (as Settings > Bluetooth & devices shows it). Both come
+/// from Windows' device list: the battery property and "connected" live on each device. Any error
+/// gives no rows. Read on the laptop Poller thread, at most every 5 minutes for batteries.
+#[cfg(windows)]
+fn read_bt_devices() -> Vec<(String, Option<u8>)> {
+    use windows::core::{Interface, HSTRING};
+    use windows::Devices::Enumeration::{DeviceInformation, DeviceInformationKind};
+    use windows::Foundation::Collections::IIterable;
+    use windows::Foundation::IReference;
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+    const BATTERY: &str = "{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2"; // DEVPKEY_Bluetooth_Battery
+    const CONNECTED: &str = "{83DA6326-97A6-4088-9453-A1923F573B29} 15"; // DEVPKEY_Device_IsConnected
+    thread_local! {
+        /// COM is started once for this thread; the list of requested properties is kept too.
+        static READY: std::cell::RefCell<Option<IIterable<HSTRING>>> = const { std::cell::RefCell::new(None) };
+    }
+    let props = READY.with(|r| {
+        let mut r = r.borrow_mut();
+        if r.is_none() {
+            unsafe {
+                let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            }
+            // The device values to ask for, as a WinRT list.
+            *r = IIterable::<HSTRING>::try_from(vec![HSTRING::from(BATTERY), HSTRING::from(CONNECTED)]).ok();
+        }
+        r.clone()
+    });
+    let Some(props) = props else { return Vec::new() };
+    let (battery_key, connected_key) = (HSTRING::from(BATTERY), HSTRING::from(CONNECTED));
+    // Bluetooth devices in the device tree: classic ones (BTHENUM\...) and Low Energy ones (BTHLE\...).
+    // (AQS doesn't take the backslash here: the prefixes are matched loosely, then checked below.)
+    let filter = HSTRING::from("System.Devices.DeviceInstanceId:~<\"BTHLE\" OR System.Devices.DeviceInstanceId:~<\"BTHENUM\"");
+    let Ok(op) = DeviceInformation::FindAllAsyncWithKindAqsFilterAndAdditionalProperties(&filter, &props, DeviceInformationKind::Device) else { return Vec::new() };
+    let Ok(list) = op.get() else { return Vec::new() };
+    let mut rows: Vec<(String, Option<u8>)> = Vec::new();
+    for d in list {
+        // The device itself ("BTHLE\Dev_…", "BTHENUM\…"), not the parts Windows lists under a Low
+        // Energy device ("BTHLEDevice\…": "GATT compliant HID device" and the like).
+        let id = d.Id().map(|i| i.to_string().to_uppercase()).unwrap_or_default();
+        if !(id.starts_with("BTHLE\\DEV_") || id.starts_with("BTHENUM\\")) {
+            continue;
+        }
+        let Ok(map) = d.Properties() else { continue };
+        let connected = map.Lookup(&connected_key).ok().and_then(|v| v.cast::<IReference<bool>>().ok()).and_then(|r| r.Value().ok()).unwrap_or(false);
+        if !connected {
+            continue;
+        }
+        let battery = map.Lookup(&battery_key).ok().and_then(|v| v.cast::<IReference<u8>>().ok()).and_then(|r| r.Value().ok()).filter(|p| *p <= 100);
+        let name = d.Name().map(|n| n.to_string()).unwrap_or_default();
+        if name.is_empty() {
+            continue;
+        }
+        // One device can have several entries (a headset's audio parts): keep one, with a battery if any has it.
+        match rows.iter_mut().find(|(n, _)| *n == name) {
+            Some(row) => {
+                if row.1.is_none() {
+                    row.1 = battery;
+                }
+            }
+            None => rows.push((name, battery)),
+        }
+        if rows.len() >= 12 {
+            break;
+        }
+    }
+    rows
+}
+
+
+/// Every network the computer is connected to now: (its name as Windows shows it, its IPv4
+/// address, Wi-Fi). Real adapters only (cable and Wi-Fi), not virtual ones (VPN tunnels, Hyper-V
+/// switches, WSL), and not self-assigned addresses (169.254…: no network answered).
+#[cfg(windows)]
+fn read_addresses() -> Vec<(String, String, bool)> {
+    use windows::Win32::NetworkManagement::IpHelper::{GetAdaptersAddresses, GetIfEntry2, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH, MIB_IF_ROW2};
+    use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+    use windows::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
+    let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    let mut size: u32 = 16 * 1024;
+    let mut buf: Vec<u64> = Vec::new();
+    let mut ok = false;
+    for _ in 0..3 {
+        buf = vec![0u64; (size as usize).div_ceil(8)];
+        let r = unsafe { GetAdaptersAddresses(AF_INET.0 as u32, flags, None, Some(buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH), &mut size) };
+        if r == 0 {
+            ok = true;
+            break;
+        }
+        if r != 111 {
+            break; // not ERROR_BUFFER_OVERFLOW
+        }
+    }
+    let mut out = Vec::new();
+    if !ok {
+        return out;
+    }
+    unsafe {
+        let mut a = buf.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
+        while !a.is_null() {
+            let ad = &*a;
+            // Cable (6) or Wi-Fi (71), up, and a hardware adapter that isn't an end point (the same
+            // test the network speed uses, so virtual switches and tunnels are left out).
+            let mut row = MIB_IF_ROW2 { InterfaceLuid: ad.Luid, ..Default::default() };
+            let hardware = GetIfEntry2(&mut row).is_ok() && {
+                let f = row.InterfaceAndOperStatusFlags._bitfield;
+                f & 1 != 0 && f & 0x80 == 0
+            };
+            if ad.OperStatus == IfOperStatusUp && (ad.IfType == 6 || ad.IfType == 71) && hardware {
+                let mut u = ad.FirstUnicastAddress;
+                while !u.is_null() {
+                    let sa = (*u).Address.lpSockaddr;
+                    if !sa.is_null() && (*sa).sa_family == AF_INET {
+                        let b = (*(sa as *const SOCKADDR_IN)).sin_addr.S_un.S_un_b;
+                        if !(b.s_b1 == 169 && b.s_b2 == 254) {
+                            let ip = format!("{}.{}.{}.{}", b.s_b1, b.s_b2, b.s_b3, b.s_b4);
+                            out.push((ad.FriendlyName.to_string().unwrap_or_default(), ip, ad.IfType == 71));
+                            break;
+                        }
+                    }
+                    u = (*u).Next;
+                }
+            }
+            a = ad.Next;
+            if out.len() >= 6 {
+                break;
+            }
+        }
+    }
+    out
+}
+#[cfg(not(windows))]
+fn read_addresses() -> Vec<(String, String, bool)> {
+    Vec::new()
 }

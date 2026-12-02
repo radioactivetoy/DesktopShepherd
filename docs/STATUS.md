@@ -71,6 +71,16 @@ browse subfolders (`Fence.browse`, not saved; `shown_folder`; `Act::Browse`; Bac
 Broken shortcuts (`fileops::find_broken_shortcuts`: local, present drives only; Settings section).
 Wallpaper colour (`backdrop` main colour weighted to vivid pixels, `main_color`; `Fence.wallpaper_tint`,
 `wallpaper_border` (45% lighter), `wall_rgb` set each pass).
+Next (unreleased): System monitor shows the connection and local IPv4 (`widgets::read_local_address`,
+GetAdaptersAddresses, adapter with a gateway) via `NETINFO_POLL` (30 s, only while shown). Optional,
+off by default: the Wi-Fi name (`read_wifi_name`, WLAN handle kept on the poller thread; needs Windows'
+Location permission, shows a hint when denied) and the public address (api.ipify.org via WinHTTP, at most
+every 30 min or when the local address changes). Idle CPU with a system monitor shown: ~0.07 %.
+The Laptop status widget is now "Computer" (still saved as "laptop"): lines chosen in its settings
+(`COMPUTER_LINES`), computer name, uptime and Windows version added; no battery line on PCs without one. Bluetooth devices (classic and Low Energy) and their batteries
+come from Windows' device list (`read_bt_devices`, once a minute; the old battery query never worked: its
+property list was built with QueryOptions, which rejects property names). Each connected network's
+address (`read_addresses`: cable/Wi-Fi hardware adapters, no 169.254).
 1.0.5: release builds have the C runtime built in (`RUSTFLAGS=-C target-feature=+crt-static` in
 release.yml, plus a step that fails if the exe still names VCRUNTIME/MSVCP DLLs): winget's clean
 test machine has no Visual C++ runtime, so Windows showed "VCRUNTIME140.dll was not found" and
