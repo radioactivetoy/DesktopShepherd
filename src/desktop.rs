@@ -8,6 +8,11 @@ use std::path::{Path, PathBuf};
 
 /// The folders whose contents show up on the desktop: the user's and the shared (Public) one.
 pub fn desktop_dirs() -> Vec<PathBuf> {
+    // For the README screenshots only: a folder of sample files stands in for the desktop, so no
+    // one's real desktop shows (never set in normal use).
+    if let Some(demo) = std::env::var_os("DESKTOPSHEPHERD_DEMO_DESKTOP").map(PathBuf::from).filter(|d| d.is_dir()) {
+        return vec![demo];
+    }
     let mut v = Vec::new();
     if let Some(d) = dirs::desktop_dir() {
         v.push(d);

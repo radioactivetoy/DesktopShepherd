@@ -42,6 +42,9 @@ Start-Process .\target\debug\desktopshepherd.exe
   `.\target\debug\desktopshepherd.exe --screenshot C:\temp\shot.png` (draws the settings view
   off-screen with the D3D renderer, no window at all, ~4 s, exits by itself; uses the default
   layout, not your saved one).
+- README screenshots: run a portable copy (`portable.txt` + its own `data\layout.json`) with
+  `DESKTOPSHEPHERD_DEMO_DESKTOP=<folder of sample files>`, so no real desktop shows; capture the main
+  screen DPI-aware, with the chat window moved off it, and above the taskbar.
 - Logs: `%APPDATA%\DesktopShepherd\log.txt`. Layout: `%APPDATA%\DesktopShepherd\layout.json` (back it up
   before experiments; backups are in `backups\`).
 - Synthetic mouse tests: add waits of ≥150 ms between press/move/release, or egui won't start

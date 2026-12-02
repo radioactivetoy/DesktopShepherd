@@ -76,7 +76,7 @@ impl DeskWidget for Timer {
         } else if done {
             t("Time's up!")
         } else {
-            t("Timer")
+            "" // (the box's title already says "Timer")
         };
         let p = ui.painter();
         p.text(Pos2::new(full.center().x, full.min.y + 12.0), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(12.5 * sc), crate::ink::gray(200));
@@ -91,45 +91,51 @@ impl DeskWidget for Timer {
         let mut fill = bar;
         fill.set_width(bar.width() * (1.0 - shown as f32 / total).clamp(0.0, 1.0));
         p.rect_filled(fill, 1.5, accent);
-        // Buttons: start / pause, reset; presets below.
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_max(Pos2::new(full.min.x, bar_y + 8.0), full.max)).layout(egui::Layout::top_down(egui::Align::Center)));
-        crate::widgets::scale_text_styles(&mut child, sc);
-        child.horizontal(|ui| {
-            let start_label = if running { t("Pause") } else if paused > 0 { t("Resume") } else { t("Start") };
-            if ui.button(start_label).clicked() {
-                if running {
-                    data["paused"] = json!((end - now).max(0));
-                    data["end"] = json!(0);
-                } else {
-                    let l = if paused > 0 { paused } else { data["len"].as_i64().unwrap_or(len) };
-                    data["end"] = json!(now + l);
-                    data["paused"] = json!(0);
-                    data["done"] = json!(false);
-                }
-                out.changed = true;
-            }
-            if ui.button(t("Reset")).clicked() {
+        // Buttons, centred under the time: Start / Pause / Resume (filled, the accent colour) and
+        // Reset (outlined), then the preset lengths as small rounded chips (the current one marked).
+        let start_label = if running { t("Pause") } else if paused > 0 { t("Resume") } else { t("Start") };
+        let (bw, bh, gap) = (96.0 * sc, 30.0 * sc, 10.0 * sc);
+        let row_y = bar_y + 12.0;
+        let bx = full.center().x - bw - gap / 2.0;
+        let start_rect = egui::Rect::from_min_size(Pos2::new(bx, row_y), egui::vec2(bw, bh));
+        let reset_rect = egui::Rect::from_min_size(Pos2::new(bx + bw + gap, row_y), egui::vec2(bw, bh));
+        if pill(ui, start_rect, start_label, Some(accent), false, sc, "timer-start").clicked() {
+            if running {
+                data["paused"] = json!((end - now).max(0));
                 data["end"] = json!(0);
+            } else {
+                let l = if paused > 0 { paused } else { data["len"].as_i64().unwrap_or(len) };
+                data["end"] = json!(now + l);
                 data["paused"] = json!(0);
                 data["done"] = json!(false);
-                if pomodoro {
-                    data["round"] = json!(0);
-                    data["len"] = json!(25 * 60_000);
-                }
-                out.changed = true;
             }
-        });
-        if !pomodoro && !running && full.height() > 150.0 {
-            child.horizontal(|ui| {
-                for m in [5i64, 10, 25] {
-                    if ui.small_button(tf("{} min", &[&m])).clicked() {
-                        data["len"] = json!(m * 60_000);
-                        data["paused"] = json!(0);
-                        data["done"] = json!(false);
-                        out.changed = true;
-                    }
+            out.changed = true;
+        }
+        if pill(ui, reset_rect, t("Reset"), None, false, sc, "timer-reset").clicked() {
+            data["end"] = json!(0);
+            data["paused"] = json!(0);
+            data["done"] = json!(false);
+            if pomodoro {
+                data["round"] = json!(0);
+                data["len"] = json!(25 * 60_000);
+            }
+            out.changed = true;
+        }
+        let chips_y = row_y + bh + 10.0 * sc;
+        if !pomodoro && !running && chips_y + 24.0 * sc <= full.max.y {
+            let (cw, ch, cg) = (64.0 * sc, 24.0 * sc, 8.0 * sc);
+            let x0 = full.center().x - (3.0 * cw + 2.0 * cg) / 2.0;
+            let current = data["len"].as_i64().unwrap_or(len);
+            for (i, m) in [5i64, 10, 25].into_iter().enumerate() {
+                let r = egui::Rect::from_min_size(Pos2::new(x0 + i as f32 * (cw + cg), chips_y), egui::vec2(cw, ch));
+                let on = current == m * 60_000 && paused == 0;
+                if pill(ui, r, &tf("{} min", &[&m]), None, on, sc * 0.9, ("timer-preset", m)).clicked() {
+                    data["len"] = json!(m * 60_000);
+                    data["paused"] = json!(0);
+                    data["done"] = json!(false);
+                    out.changed = true;
                 }
-            });
+            }
         }
         // A click anywhere stops the flashing.
         if done && ui.interact(full, ui.id().with("timer-ack"), Sense::click()).clicked() {
@@ -175,4 +181,38 @@ impl DeskWidget for Timer {
         }
         changed
     }
+}
+
+/// A rounded button drawn on the widget: filled with `fill` (the main action), or outlined (with
+/// `selected`, outlined in the text colour and lightly filled). Lighter on hover, darker pressed.
+fn pill(ui: &mut Ui, r: egui::Rect, text: &str, fill: Option<Color32>, selected: bool, sc: f32, id: impl std::hash::Hash) -> egui::Response {
+    let resp = ui.interact(r, ui.id().with(id), Sense::click());
+    let p = ui.painter();
+    let radius = r.height() / 2.0;
+    let k = if resp.is_pointer_button_down_on() { 0.8 } else if resp.hovered() { 1.15 } else { 1.0 };
+    let shade = |c: Color32| {
+        let [cr, cg, cb, ca] = c.to_array();
+        let f = |v: u8| ((v as f32 * k).round().clamp(0.0, 255.0)) as u8;
+        Color32::from_rgba_premultiplied(f(cr), f(cg), f(cb), ca)
+    };
+    let text_colour = match fill {
+        Some(c) => {
+            p.rect_filled(r, radius, shade(c));
+            // Dark text on a light accent, white on a dark one.
+            let [cr, cg, cb, _] = c.to_array();
+            if (cr as f32 * 0.299 + cg as f32 * 0.587 + cb as f32 * 0.114) > 135.0 { Color32::from_gray(20) } else { Color32::WHITE }
+        }
+        None => {
+            // A see-through fill that contrasts with the text: dark behind white text, light behind
+            // dark text (bright wallpapers), so the label reads on any backdrop.
+            let a = if resp.hovered() { 110 } else if selected { 95 } else { 70 };
+            let bg = if crate::ink::is_dark() { Color32::from_white_alpha(a + 40) } else { Color32::from_black_alpha(a) };
+            p.rect_filled(r, radius, bg);
+            let line = if selected { crate::ink::strong() } else { crate::ink::white_alpha(90) };
+            p.rect_stroke(r, radius, egui::Stroke::new(1.0_f32, line), egui::StrokeKind::Inside);
+            crate::ink::strong()
+        }
+    };
+    p.text(r.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(13.5 * sc), text_colour);
+    resp
 }

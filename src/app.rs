@@ -1938,7 +1938,15 @@ impl DeskApp {
                 let look = crate::host::Look {
                     tint: {
                         // Tinted from the wallpaper's main colour, when chosen (and known).
-                        let c = if fence.wallpaper_tint { fence.wall_rgb.unwrap_or(fence.color) } else { fence.color };
+                        let c = match (fence.wallpaper_tint, fence.wall_rgb) {
+                            // White text on the box: a deeper shade of the wallpaper's colour keeps it
+                            // readable (a light colour under white text washes it out).
+                            (true, Some([r, g, b])) if !(self.layout.settings.auto_ink && self.ink_dark.get(&fence.id).copied().unwrap_or(false)) => {
+                                [(r as f32 * 0.5) as u8, (g as f32 * 0.5) as u8, (b as f32 * 0.5) as u8]
+                            }
+                            (true, Some(rgb)) => rgb,
+                            _ => fence.color,
+                        };
                         [c[0], c[1], c[2], fence.alpha]
                     },
                     corner_points: fence.corner,

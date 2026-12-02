@@ -7,7 +7,7 @@
 [Download the latest release](https://github.com/radioactivetoy/DesktopShepherd/releases/latest)
 (Setup or Portable) - current version: 1.0.10
 
-<img src="docs/screenshots/overview.png" alt="DesktopShepherd boxes on a Windows 11 desktop" width="100%">
+<img src="docs/screenshots/overview.png" alt="DesktopShepherd boxes on a Windows 11 desktop: apps with This PC and the Recycle Bin, documents in tabs by kind, a Downloads folder box, and widgets" width="100%">
 
 *Translucent boxes hold your icons and widgets, and sit right on the desktop.*
 

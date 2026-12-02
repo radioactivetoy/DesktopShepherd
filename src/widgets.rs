@@ -377,6 +377,7 @@ pub fn text_scale(data: &Value) -> f32 {
 
 /// Makes the labels and buttons made with the normal text styles inside `ui` follow the text
 /// scale (only when it isn't 1.0, so the default look costs nothing).
+#[allow(dead_code)] // (kept for widgets with ordinary buttons)
 pub(crate) fn scale_text_styles(ui: &mut Ui, scale: f32) {
     if (scale - 1.0).abs() > f32::EPSILON {
         for font in ui.style_mut().text_styles.values_mut() {
