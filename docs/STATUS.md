@@ -92,8 +92,11 @@ Next (unreleased): Microsoft Store edition. `src/store.rs` detects the package (
 there: startup task (WinRT StartupTask, id DesktopShepherdStartup) instead of the Run key, no desktop
 right-click entry, no built-in updater or its first-run question; a start within 3 min of boot counts as
 `--boot`. `packaging/msix/` builds the unsigned MSIX (identity RadioactiveToy.DesktopShepherd); the release
-workflow uploads it as an artifact. Privacy policy for the listing: `docs/PRIVACY.md`. Not yet tested
-installed (needs Developer Mode or a trusted test certificate on this PC).
+workflow uploads it as an artifact. Privacy policy for the listing: `docs/PRIVACY.md`. Tested installed
+(Developer Mode, Add-AppxPackage -Register on the layout folder): runs from the package, same family name as
+the Store (RadioactiveToy.DesktopShepherd_yrbwfkdytd6ta), startup task enabled through the API, menu server
+runs. It used the normal %APPDATA%\DesktopShepherd folder (the folder already existed, no redirection), so
+GitHub and Store copies share boxes and settings.
 1.0.5: release builds have the C runtime built in (`RUSTFLAGS=-C target-feature=+crt-static` in
 release.yml, plus a step that fails if the exe still names VCRUNTIME/MSVCP DLLs): winget's clean
 test machine has no Visual C++ runtime, so Windows showed "VCRUNTIME140.dll was not found" and
