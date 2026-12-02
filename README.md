@@ -140,7 +140,7 @@ Create a widget from a box's "New" menu, or draw one anywhere.
 | Sticky note | Free text, copy and paste work |
 | Drawing pad | Quick sketches |
 | System monitor | CPU, memory, drive space and network speed (with a graph); the connection and the PC's address. Optional: the Wi-Fi name (needs Windows' Location permission; your location is never read or kept) and the internet address (asks api.ipify.org every 30 minutes) |
-| Computer | For laptops and desktop PCs: computer name, time since Windows started, Windows version, battery (when there is one), network connection and the address of each connected network, Bluetooth devices (including Low Energy ones like game controllers) and their batteries. Each line can be turned on or off |
+| Computer | For laptops and desktop PCs. Lines you can turn on or off: computer name, signed-in user, time since Windows started, Windows version, processor / memory / graphics, "restart to finish updates" (only when pending), power mode, battery and battery health (laptops), network connection and each network's address, screens, sound output, Bluetooth devices (including Low Energy ones like game controllers) and their batteries |
 | Now playing | Current track with cover, play/pause/next/previous; click or drag the progress bar to seek; volume slider and mute appear when you hover; several players switch with dots. The box menu has "Sound output" to pick the speakers |
 | Weather | Several places (dots to switch), Meteocons icons, feels-like, humidity, wind, chance of rain, sunrise/sunset, UV, hourly strip and 7 days. Looks: Compact, Standard, Detailed or adapts to the box size |
 | Timer | Countdown / Pomodoro timer |

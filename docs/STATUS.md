@@ -80,7 +80,12 @@ The Laptop status widget is now "Computer" (still saved as "laptop"): lines chos
 (`COMPUTER_LINES`), computer name, uptime and Windows version added; no battery line on PCs without one. Bluetooth devices (classic and Low Energy) and their batteries
 come from Windows' device list (`read_bt_devices`, once a minute; the old battery query never worked: its
 property list was built with QueryOptions, which rejects property names). Each connected network's
-address (`read_addresses`: cable/Wi-Fi hardware adapters, no 169.254).
+address (`read_addresses`: cable/Wi-Fi hardware adapters, no 169.254). Optional lines in `src/sysinfo.rs`: restart needed
+(registry RebootRequired / RebootPending), power mode (powrprof PowerGetEffectiveOverlayScheme + energy saver),
+user, hardware summary (registry CPU name, installed RAM, DXGI adapter with most VRAM; read once), sound
+output (Now playing's reading, else a kept IMMDeviceEnumerator every 2 min), screens (EnumDisplaySettings),
+battery health (IOCTL_BATTERY_QUERY_INFORMATION, every 10 min). Only lines switched on are read
+(`COMPUTER_WANT`).
 1.0.5: release builds have the C runtime built in (`RUSTFLAGS=-C target-feature=+crt-static` in
 release.yml, plus a step that fails if the exe still names VCRUNTIME/MSVCP DLLs): winget's clean
 test machine has no Visual C++ runtime, so Windows showed "VCRUNTIME140.dll was not found" and

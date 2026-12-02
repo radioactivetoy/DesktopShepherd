@@ -382,7 +382,9 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             LRESULT(0)
         }
         // No visible frame: the whole window is the box (kept harmless for old frame tricks).
-        WM_NCCALCSIZE if wp.0 != 0 => LRESULT(0),
+        // Only for windows without a title bar: the Settings / Personalize windows keep Windows'
+        // own title bar (doing this to them too made it vanish now and then).
+        WM_NCCALCSIZE if wp.0 != 0 && (GetWindowLongW(h, GWL_STYLE) as u32 & WS_CAPTION.0) != WS_CAPTION.0 => LRESULT(0),
         WM_WINDOWPOSCHANGING if lp.0 != 0 => {
             // A widget box takes the keyboard when clicked, and Windows lifts a window that becomes
             // active to the top. Boxes stay behind other windows: drop the z-order part of any move

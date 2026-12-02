@@ -1996,6 +1996,16 @@ struct LaptopInfo {
     bt_batteries: Vec<(String, u8)>,
     /// Connected networks: (name, IPv4 address, Wi-Fi).
     addresses: Vec<(String, String, bool)>,
+    /// Windows waits for a restart to finish updates.
+    restart: bool,
+    /// Power mode ("Balanced"...).
+    power: Option<String>,
+    /// Each screen: "2560×1440 · 165 Hz".
+    screens: Vec<String>,
+    /// Default sound output.
+    sound: Option<String>,
+    /// Battery health in percent (laptops).
+    battery_health: Option<u8>,
 }
 
 /// Last reading (and when), Wi-Fi/Bluetooth read on a helper thread at most every 30 s while a laptop widget shows
@@ -2191,6 +2201,45 @@ fn read_laptop() -> LaptopInfo {
     }
     info.bt_batteries = devices.into_iter().filter_map(|(n, b)| b.map(|b| (n, b))).collect();
     info.addresses = read_addresses();
+    // The Computer widget's optional lines, only those switched on.
+    let want = COMPUTER_WANT.load(std::sync::atomic::Ordering::Relaxed);
+    if want & 1 != 0 {
+        info.restart = crate::sysinfo::restart_needed();
+    }
+    if want & 2 != 0 {
+        info.power = crate::sysinfo::power_mode();
+    }
+    if want & 4 != 0 {
+        info.screens = crate::sysinfo::screens();
+    }
+    if want & 8 != 0 {
+        // The Now playing helper already knows it when it runs; otherwise read every 2 minutes.
+        thread_local! {
+            static SOUND: std::cell::RefCell<Option<(std::time::Instant, Option<String>)>> = const { std::cell::RefCell::new(None) };
+        }
+        info.sound = crate::audio::current().map(|v| v.device).filter(|d| !d.is_empty()).or_else(|| {
+            SOUND.with(|s| {
+                let mut s = s.borrow_mut();
+                if s.as_ref().map(|(at, _)| at.elapsed() >= Duration::from_secs(120)).unwrap_or(true) {
+                    *s = Some((std::time::Instant::now(), crate::sysinfo::sound_output()));
+                }
+                s.as_ref().and_then(|(_, n)| n.clone())
+            })
+        });
+    }
+    if want & 16 != 0 && read_battery().is_some() {
+        // Changes slowly: every 10 minutes is plenty.
+        thread_local! {
+            static HEALTH: std::cell::RefCell<Option<(std::time::Instant, Option<u8>)>> = const { std::cell::RefCell::new(None) };
+        }
+        info.battery_health = HEALTH.with(|h| {
+            let mut h = h.borrow_mut();
+            if h.as_ref().map(|(at, _)| at.elapsed() >= Duration::from_secs(600)).unwrap_or(true) {
+                *h = Some((std::time::Instant::now(), crate::sysinfo::battery_health()));
+            }
+            h.as_ref().and_then(|(_, v)| *v)
+        });
+    }
     info
 }
 #[cfg(not(windows))]
@@ -2228,16 +2277,27 @@ fn status_line(ui: &mut Ui, icon: char, text: &str, detail: &str, color: Color32
 struct Laptop;
 
 /// The Computer widget's lines that can be turned on or off: data key, label, shown by default.
-const COMPUTER_LINES: [(&str, &str, bool); 8] = [
+const COMPUTER_LINES: [(&str, &str, bool); 15] = [
     ("show_name", "Computer name", true),
+    ("show_user", "Signed-in user", false),
     ("show_uptime", "Time since Windows started", true),
     ("show_windows", "Windows version", false),
+    ("show_hardware", "Processor, memory and graphics", false),
+    ("show_restart", "Restart needed for updates (only when it is)", true),
+    ("show_power", "Power mode", false),
     ("show_battery", "Battery (when the computer has one)", true),
+    ("show_battery_health", "Battery health (laptops)", false),
     ("show_network", "Network connection", true),
     ("show_addresses", "Address of each connected network", true),
+    ("show_screens", "Screens", false),
+    ("show_sound", "Sound output", false),
     ("show_bluetooth", "Bluetooth", true),
     ("show_bt_batteries", "Bluetooth devices' batteries", true),
 ];
+
+/// Which slower readings a shown Computer widget wants (bits: 1 restart, 2 power, 4 screens,
+/// 8 sound, 16 battery health), so lines that are off cost nothing.
+static COMPUTER_WANT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// This computer's name (as on the network).
 #[cfg(windows)]
@@ -2306,6 +2366,9 @@ fn uptime_text() -> String {
 impl DeskWidget for Laptop {
     fn ui(&self, ui: &mut Ui, data: &mut Value) -> WidgetOutput {
         let on = |key: &str| COMPUTER_LINES.iter().find(|l| l.0 == key).map(|l| data_bool(data, key, l.2)).unwrap_or(true);
+        // Tell the reader which optional lines are wanted (bits as in COMPUTER_WANT).
+        let want = [("show_restart", 1u32), ("show_power", 2), ("show_screens", 4), ("show_sound", 8), ("show_battery_health", 16)].iter().filter(|(k, _)| on(k)).fold(0, |a, (_, b)| a | b);
+        COMPUTER_WANT.store(want, std::sync::atomic::Ordering::Relaxed);
         let info = laptop_now();
         let sc = text_scale(data);
         let base = has_accent(data).then(|| widget_accent(data, Color32::WHITE));
@@ -2315,12 +2378,27 @@ impl DeskWidget for Laptop {
             static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();
             status_line(ui, '\u{E7F8}', NAME.get_or_init(computer_name), "", blue, sc);
         }
+        #[cfg(windows)]
+        if on("show_user") {
+            status_line(ui, '\u{E77B}', &crate::sysinfo::user_name(), "", blue, sc);
+        }
         if on("show_uptime") {
             status_line(ui, '\u{E823}', t("Running for"), &uptime_text(), blue, sc);
         }
         if on("show_windows") {
             static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
             status_line(ui, '\u{E770}', VERSION.get_or_init(windows_version), "", blue, sc);
+        }
+        #[cfg(windows)]
+        if on("show_hardware") {
+            static HARDWARE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+            status_line(ui, '\u{E950}', HARDWARE.get_or_init(crate::sysinfo::hardware_summary), "", blue, sc);
+        }
+        if on("show_restart") && info.restart {
+            status_line(ui, '\u{E777}', t("Restart to finish updates"), "", Color32::from_rgb(255, 180, 80), sc);
+        }
+        if let (true, Some(mode)) = (on("show_power"), &info.power) {
+            status_line(ui, '\u{E945}', t("Power mode"), mode, blue, sc);
         }
         // The battery only on computers that have one (a desktop PC shows nothing here).
         if let (true, Some((pct, charging, left))) = (on("show_battery"), info.battery) {
@@ -2340,6 +2418,11 @@ impl DeskWidget for Laptop {
             ui.painter().rect_filled(fill, 3.0, if pct <= 15 { Color32::from_rgb(255, 110, 100) } else { base.unwrap_or(Color32::from_rgb(110, 210, 120)) });
             ui.add_space(4.0);
         }
+        // How much the battery holds compared with when it was new.
+        if let (true, Some(h)) = (on("show_battery_health"), info.battery_health) {
+            let color = if h < 60 { Color32::from_rgb(255, 180, 80) } else { blue };
+            status_line(ui, '\u{E83F}', t("Battery health"), &format!("{h} %"), color, sc);
+        }
         if on("show_network") {
             match info.connection {
                 Some((true, speed)) => status_line(ui, '\u{E839}', t("Wired network"), &link_speed_text(speed), blue, sc),
@@ -2352,6 +2435,14 @@ impl DeskWidget for Laptop {
             for (name, ip, wifi) in &info.addresses {
                 status_line(ui, if *wifi { '\u{E701}' } else { '\u{E839}' }, name, ip, blue, sc);
             }
+        }
+        if on("show_screens") {
+            for (i, s) in info.screens.iter().enumerate() {
+                status_line(ui, '\u{E7F4}', &tf("Screen {}", &[&(i + 1)]), s, blue, sc);
+            }
+        }
+        if let (true, Some(name)) = (on("show_sound"), &info.sound) {
+            status_line(ui, '\u{E767}', name, "", blue, sc);
         }
         // Each device once: one that reports its battery shows with it (below), the others as
         // "connected" here.

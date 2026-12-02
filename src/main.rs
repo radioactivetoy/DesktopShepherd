@@ -32,6 +32,8 @@ mod fileops;
 #[cfg(windows)]
 mod droptarget;
 #[cfg(windows)]
+mod sysinfo;
+#[cfg(windows)]
 mod install;
 #[cfg(windows)]
 mod drawbox;
