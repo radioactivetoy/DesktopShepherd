@@ -1,6 +1,6 @@
-# Status (1.0.9, 2026-12-01)
+# Status (1.0.10, 2026-12-02)
 
-Current version: **1.0.9** (1.0.0 was the first stable release; tags v0.2.0-beta.1..5, v1.0.0-rc.1..3 before it).
+Current version: **1.0.10** (1.0.0 was the first stable release; tags v0.2.0-beta.1..5, v1.0.0-rc.1..3 before it).
 v1.0.0-rc.1, rc.2 and rc.3. The workflow (read-only build job + separate publish job, actions
 pinned to SHAs, Rust 1.100.0) publishes the Setup exe, the Portable zip and `SHA256SUMS.txt`, and
 marks beta and rc tags as pre-releases. Release notes live in `docs/release-notes/<tag>.md`; after
@@ -71,7 +71,7 @@ browse subfolders (`Fence.browse`, not saved; `shown_folder`; `Act::Browse`; Bac
 Broken shortcuts (`fileops::find_broken_shortcuts`: local, present drives only; Settings section).
 Wallpaper colour (`backdrop` main colour weighted to vivid pixels, `main_color`; `Fence.wallpaper_tint`,
 `wallpaper_border` (45% lighter), `wall_rgb` set each pass).
-Next (unreleased): System monitor shows the connection and local IPv4 (`widgets::read_local_address`,
+1.0.10: System monitor shows the connection and local IPv4 (`widgets::read_local_address`,
 GetAdaptersAddresses, adapter with a gateway) via `NETINFO_POLL` (30 s, only while shown). Optional,
 off by default: the Wi-Fi name (`read_wifi_name`, WLAN handle kept on the poller thread; needs Windows'
 Location permission, shows a hint when denied) and the public address (api.ipify.org via WinHTTP, at most
