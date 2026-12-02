@@ -1,0 +1,50 @@
+# DesktopShepherd privacy policy
+
+*Last updated: 2 December 2026*
+
+DesktopShepherd organizes the icons on your Windows desktop. It is built to keep everything on
+your computer.
+
+## What DesktopShepherd collects
+
+**Nothing.** DesktopShepherd has no analytics, no telemetry, no crash reporting, no accounts and no
+advertising. It never sends anything about you, your computer or your files to its author or to
+anyone else.
+
+## What stays on your computer
+
+Your boxes, settings and backups are saved in your Windows user profile, or in the program's own
+folder for the portable copy. A small log file there helps with troubleshooting; it never leaves
+your computer unless you choose to share it.
+
+## Optional online features
+
+DesktopShepherd only goes online for features you turn on or add yourself. Each one connects
+directly to the service named below, using Windows' own networking, and sends only what that
+service needs to answer:
+
+| Feature | Connects to | What is sent |
+|---|---|---|
+| **Weather widget** | Open-Meteo (open-meteo.com) | The place you chose for the forecast (its coordinates), and the place name you type when searching for it. |
+| **Agenda widget** | The calendar links you add (for example a Google or Outlook calendar link) | A normal request for that calendar. |
+| **Internet address** (System monitor, off by default) | api.ipify.org, at most every 30 minutes | A plain request. Like any website, the service sees your internet address in order to reply with it. |
+| **Update checks** (off by default; not in the Microsoft Store version, which the Store updates) | GitHub (github.com) | A request for the latest release. |
+| **Layout sync** (off by default) | Your own OneDrive folder | Your layout file is copied to your OneDrive, which you control. Agenda links are left out. |
+
+These services have their own privacy policies. DesktopShepherd does not send them anything beyond
+what is listed above.
+
+## Wi-Fi name and location
+
+The System monitor can show the name of the Wi-Fi network you are on (off by default). Windows
+only gives that name to apps that have the **Location** permission. DesktopShepherd uses the
+permission only to read the network's name. It never reads your location and never stores it.
+
+## Children
+
+DesktopShepherd collects no personal information from anyone, including children.
+
+## Changes and contact
+
+If this policy changes, the new version will be published here with a new date. Questions:
+open an issue at https://github.com/radioactivetoy/DesktopShepherd/issues.

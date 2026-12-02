@@ -232,6 +232,8 @@ The program is not code-signed yet, so Windows SmartScreen may say "unknown publ
 
 `%APPDATA%\DesktopShepherd` holds `layout.json` (your boxes), `backups\` (older copies of the
 layout) and `log.txt`. The portable version keeps the same files in its `data` folder.
+Nothing is ever sent anywhere unless you turn on an online feature: see the
+[privacy policy](docs/PRIVACY.md).
 
 ## Building from source
 

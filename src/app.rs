@@ -1306,7 +1306,7 @@ impl DeskApp {
             }
         }
         // New versions on GitHub (Settings > Updates): at start (after 20 s) and once a day.
-        if self.persist && self.layout.settings.check_updates && self.layout.settings.updates_asked {
+        if self.persist && !crate::store::is_packaged() && self.layout.settings.check_updates && self.layout.settings.updates_asked {
             if self.started_at.elapsed() >= Duration::from_secs(20) {
                 crate::update::check(Duration::from_secs(24 * 3600), false);
             } else {
@@ -2089,9 +2089,9 @@ impl DeskApp {
             // "Version x is available · Update · Later", once per version.
             let offer = crate::update::status().0.filter(|r| r.version != self.layout.settings.skipped_version && self.layout.settings.check_updates && self.layout.settings.updates_asked);
             // The one-time question (nothing is checked until the person answered).
-            if self.persist && !self.layout.settings.updates_asked && self.started_at.elapsed() >= Duration::from_secs(10) {
+            if self.persist && !crate::store::is_packaged() && !self.layout.settings.updates_asked && self.started_at.elapsed() >= Duration::from_secs(10) {
                 self.show_updates_ask_toast(ctx);
-            } else if self.persist && !self.layout.settings.updates_asked {
+            } else if self.persist && !crate::store::is_packaged() && !self.layout.settings.updates_asked {
                 crate::runloop::wake_after(Duration::from_secs(11) - self.started_at.elapsed().min(Duration::from_secs(10)));
             } else if let Some(h) = self.hosts.as_mut() {
                 h.close_panel(UPDATES_ASK_PANEL);
@@ -4750,7 +4750,9 @@ impl DeskApp {
         });
         ui.add_space(6.0);
         ui.heading(t("Desktop"));
-        dirty |= ui.checkbox(&mut s.desktop_menu, t("Add \"DesktopShepherd\" to the desktop's right-click menu (new box or widget where you click)")).changed();
+        if !crate::store::is_packaged() {
+            dirty |= ui.checkbox(&mut s.desktop_menu, t("Add \"DesktopShepherd\" to the desktop's right-click menu (new box or widget where you click)")).changed();
+        }
         ui.label(egui::RichText::new(t("On Windows 11 it is under \"Show more options\". Or press Ctrl+Alt+B anywhere and drag a rectangle.")).color(crate::theme::faint()).size(12.0));
         if ui.checkbox(&mut s.hide_desktop_icons, t("Hide Windows' own desktop icons (the boxes show them)")).changed() {
             dirty = true;
@@ -4978,7 +4980,11 @@ impl DeskApp {
         }
         ui.add_space(10.0);
         ui.heading(t("Updates"));
-        {
+        if crate::store::is_packaged() {
+            // The Store edition: the Microsoft Store keeps it up to date.
+            ui.label(tf("This is version {}.", &[&env!("CARGO_PKG_VERSION")]));
+            ui.label(egui::RichText::new(t("Updates come through the Microsoft Store.")).size(12.0).color(crate::theme::faint()));
+        } else {
             let (newer, err, busy, note) = crate::update::status();
             ui.horizontal(|ui| {
                 ui.label(tf("This is version {}.", &[&env!("CARGO_PKG_VERSION")]));

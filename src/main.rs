@@ -33,6 +33,7 @@ mod fileops;
 mod droptarget;
 #[cfg(windows)]
 mod sysinfo;
+mod store;
 #[cfg(windows)]
 mod install;
 #[cfg(windows)]
@@ -221,7 +222,13 @@ fn main() {
         }
     }
     let worker = args.iter().any(|a| a == "--worker");
-    let boot = args.iter().any(|a| a == "--boot");
+    // Started with Windows: "--boot" from the Run entry; the Store edition's startup task passes
+    // nothing, so a start in the first 3 minutes after Windows started counts too.
+    #[cfg(windows)]
+    let early = crate::store::is_packaged() && unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } < 180_000;
+    #[cfg(not(windows))]
+    let early = false;
+    let boot = args.iter().any(|a| a == "--boot") || early;
 
     if screenshot.is_none() && !worker {
         // Only one copy runs at a time (a check picture may run beside it: it saves nothing).

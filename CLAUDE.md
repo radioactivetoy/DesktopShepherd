@@ -157,6 +157,10 @@ is no smaller, so the debug build, which is opt-level 3, is fine for daily use.)
   finished run `gh release edit <tag> --title "DesktopShepherd 1.0 RC N" --notes-file
   docs/release-notes/<tag>.md --prerelease=false --latest` (beta/rc tags start as pre-releases).
 - winget → `packaging/winget/` (manifests, `make-manifest.ps1`, README).
+- Microsoft Store (MSIX) → `packaging/msix/` (`AppxManifest.xml` with the Partner Center identity, `make-msix.ps1`;
+  the release workflow uploads the unsigned .msix as the "DesktopShepherd-Store" artifact, uploaded to
+  Partner Center by hand; the Store signs it). Store-edition behaviour → `src/store.rs` (`is_packaged`: startup
+  task instead of the Run entry, no desktop right-click entry, no built-in updater). Privacy policy: `docs/PRIVACY.md`.
 - Installer / uninstaller → `src/install.rs` (`--silent`, `--uninstall --silent`); build the setup file with `scripts\make-setup.ps1`.
 - Now playing volume, mute, sound output → `src/audio.rs` (Core Audio objects live on the media
   helper thread in `widgets.rs`; the UI only reads `audio::current()` and sends commands).

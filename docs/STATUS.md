@@ -88,6 +88,12 @@ user, hardware summary (registry CPU name, installed RAM, DXGI adapter with most
 output (Now playing's reading, else a kept IMMDeviceEnumerator every 2 min), screens (EnumDisplaySettings),
 battery health (IOCTL_BATTERY_QUERY_INFORMATION, every 10 min). Only lines switched on are read
 (`COMPUTER_WANT`).
+Next (unreleased): Microsoft Store edition. `src/store.rs` detects the package (GetCurrentPackageFullName);
+there: startup task (WinRT StartupTask, id DesktopShepherdStartup) instead of the Run key, no desktop
+right-click entry, no built-in updater or its first-run question; a start within 3 min of boot counts as
+`--boot`. `packaging/msix/` builds the unsigned MSIX (identity RadioactiveToy.DesktopShepherd); the release
+workflow uploads it as an artifact. Privacy policy for the listing: `docs/PRIVACY.md`. Not yet tested
+installed (needs Developer Mode or a trusted test certificate on this PC).
 1.0.5: release builds have the C runtime built in (`RUSTFLAGS=-C target-feature=+crt-static` in
 release.yml, plus a step that fails if the exe still names VCRUNTIME/MSVCP DLLs): winget's clean
 test machine has no Visual C++ runtime, so Windows showed "VCRUNTIME140.dll was not found" and

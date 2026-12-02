@@ -304,6 +304,11 @@ const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const RUN_NAME: &str = "DesktopShepherd";
 
 pub fn set_start_with_windows(on: bool) {
+    // The Store edition starts through its package's startup task (the Run entry would be ignored).
+    if crate::store::is_packaged() {
+        crate::store::set_startup_task(on);
+        return;
+    }
     #[cfg(windows)]
     {
         use winreg::enums::{HKEY_CURRENT_USER, KEY_SET_VALUE};
@@ -1541,6 +1546,10 @@ const DESKTOP_MENU_KEY: &str = "Software\\Classes\\DesktopBackground\\Shell\\Des
 /// in the registry that start this program (Windows shows them itself; nothing of ours runs in
 /// Explorer). On Windows 11 they appear under "Show more options".
 pub fn set_desktop_menu(on: bool) {
+    // The Store edition can't add it (its registry entries stay inside the package): leave it out.
+    if crate::store::is_packaged() {
+        return;
+    }
     #[cfg(windows)]
     {
         use winreg::enums::HKEY_CURRENT_USER;

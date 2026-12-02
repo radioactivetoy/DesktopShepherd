@@ -79,6 +79,21 @@ jobs:
           name: DesktopShepherd
           path: out/*
 
+      # The Microsoft Store package (MSIX, unsigned: the Store signs it). Kept as a separate
+      # download of this run, not published with the release (it can't be installed unsigned);
+      # it is uploaded to Partner Center by hand.
+      - name: Store package (MSIX)
+        shell: pwsh
+        run: |
+          $ver = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          pwsh -NoProfile -File packaging\msix\make-msix.ps1 -Exe target\dist\desktopshepherd.exe -Version $ver -Out store
+          Remove-Item store\layout -Recurse -Force
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: DesktopShepherd-Store
+          path: store/*.msix
+
   publish:
     # Tags only; the only job with write access.
     if: github.ref_type == 'tag'
