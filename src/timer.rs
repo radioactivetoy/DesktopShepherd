@@ -31,6 +31,48 @@ fn mmss(ms: i64) -> String {
     }
 }
 
+/// Time is up: chime, show "done", and in Pomodoro mode set up the next round.
+fn finish(data: &mut Value) {
+    chime();
+    data["done"] = json!(true);
+    data["end"] = json!(0);
+    data["paused"] = json!(0);
+    if data["pomodoro"].as_bool().unwrap_or(false) {
+        // Next: rest after work (long rest every 4th), work after rest.
+        let next_round = data["round"].as_i64().unwrap_or(0).saturating_add(1);
+        let work = next_round % 2 == 0;
+        let next_len = if work { 25 } else if (next_round / 2) % 4 == 3 { 15 } else { 5 } as i64 * 60_000;
+        data["round"] = json!(next_round);
+        data["len"] = json!(next_len);
+    }
+}
+
+/// Rings timers whose box isn't drawn (another page, hidden, screen locked, full-screen app), so
+/// they chime on time anyway. Returns true if a timer finished (the layout changed), and asks
+/// the run loop to wake when the next running timer ends.
+pub fn ring_due(widgets: &mut dyn Iterator<Item = &mut Value>) -> bool {
+    let now = now_ms();
+    let mut changed = false;
+    let mut next: Option<i64> = None;
+    for data in widgets {
+        let end = data["end"].as_i64().unwrap_or(0);
+        if end <= 0 {
+            continue;
+        }
+        if end <= now {
+            finish(data);
+            changed = true;
+        } else {
+            next = Some(next.map_or(end, |n| n.min(end)));
+        }
+    }
+    #[cfg(windows)]
+    if let Some(end) = next {
+        crate::runloop::wake_after(Duration::from_millis((end - now).clamp(0, 24 * 3_600_000) as u64 + 5));
+    }
+    changed
+}
+
 pub struct Timer;
 
 impl DeskWidget for Timer {
@@ -50,20 +92,8 @@ impl DeskWidget for Timer {
         let running = end > 0;
         let left = if running { end - now } else if paused > 0 { paused } else { len };
         if running && left <= 0 {
-            // Time is up.
-            chime();
+            finish(data);
             done = true;
-            data["done"] = json!(true);
-            data["end"] = json!(0);
-            data["paused"] = json!(0);
-            if pomodoro {
-                // Next: rest after work (long rest every 4th), work after rest.
-                let next_round = round + 1;
-                let work = next_round % 2 == 0;
-                let next_len = if work { 25 } else if (next_round / 2) % 4 == 3 { 15 } else { 5 } as i64 * 60_000;
-                data["round"] = json!(next_round);
-                data["len"] = json!(next_len);
-            }
             out.changed = true;
         }
         let full = ui.max_rect();

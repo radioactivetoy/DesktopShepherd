@@ -123,7 +123,8 @@ fn supervise(boot: bool) {
         let status = run_worker(&mut cmd, started);
         // However the app stopped (quit, crash, or force-closed), give the desktop icons back
         // right away; a restarted app hides them again itself.
-        if storage::load().map(|l| l.settings.hide_desktop_icons).unwrap_or(false) {
+        // (If the layout can't be read, show them anyway: hidden icons are worse than a guess.)
+        if storage::load().map(|l| l.settings.hide_desktop_icons).unwrap_or(true) {
             desktop::force_show_desktop_icons();
         }
         match status {

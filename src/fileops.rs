@@ -179,6 +179,12 @@ pub fn paste_into(owner: isize, dest: String, shortcut: bool, done: impl FnOnce(
     let _ = std::thread::Builder::new().name("paste".into()).spawn(move || {
         let _busy = Busy::start();
         let _com = ComGuard::new();
+        // Windows would use a missing folder's name as the file's new name: do nothing then.
+        if !std::path::Path::new(&dest).is_dir() {
+            crate::storage::log_line(&format!("paste: {dest} is not a folder (any more): nothing done"));
+            done(Vec::new());
+            return;
+        }
         let flags = FOF_ALLOWUNDO | FOF_RENAMEONCOLLISION;
         // What is in the folder before, so the new files are known exactly afterwards (a copy of a
         // file that is already there gets a new name, e.g. "x - Copy").
@@ -193,7 +199,7 @@ pub fn paste_into(owner: isize, dest: String, shortcut: bool, done: impl FnOnce(
             let landed: Vec<String> = std::fs::read_dir(&dest)
                 .map(|rd| rd.flatten().map(|e| e.path().to_string_lossy().to_string()).filter(|p| !before.contains(&p.to_lowercase())).collect())
                 .unwrap_or_default();
-            push_undo(Undo { created: landed.clone(), ..Default::default() });
+            push_undo(Undo { created: only_from(landed.clone(), &files), ..Default::default() });
             done(landed);
             return;
         }
@@ -233,7 +239,7 @@ pub fn paste_into(owner: isize, dest: String, shortcut: bool, done: impl FnOnce(
                 }
             }
         } else {
-            undo.created = unmatched;
+            undo.created = only_from(unmatched, &files);
         }
         push_undo(undo);
         landed.extend(in_place.into_iter().filter(|p| std::path::Path::new(p).exists()));
@@ -278,6 +284,7 @@ pub fn drop_into(files: Vec<String>, dest: String, op: Option<crate::droptarget:
             files.iter().filter_map(|f| std::path::Path::new(f).parent().map(|p| p.to_path_buf())).filter(|p| is_kept(p)).collect();
         let files: Vec<String> = files.into_iter().filter(|f| std::path::Path::new(f).exists()).collect();
         let before = list_dir(&dest);
+        let sources = files.clone();
         let flags = FOF_ALLOWUNDO | FOF_RENAMEONCOLLISION;
         let mut to_move = Vec::new();
         let mut to_copy = Vec::new();
@@ -324,10 +331,41 @@ pub fn drop_into(files: Vec<String>, dest: String, op: Option<crate::droptarget:
                 undo.moved.push((f.clone(), to));
             }
         }
-        undo.created = unmatched;
+        undo.created = only_from(unmatched, &sources);
         push_undo(undo);
         done(landed);
     });
+}
+
+/// Whether a new file called `new_name` plausibly came from one of the `sources` (paths or
+/// names): same name, "name (2)", "name - Copy", "name - Shortcut" or "name.lnk". Keeps Undo
+/// from recycling unrelated files that arrived meanwhile (e.g. a browser download).
+fn came_from(new_name: &str, sources: &[String]) -> bool {
+    let new_name = new_name.to_lowercase();
+    let new_p = std::path::Path::new(&new_name);
+    let new_stem = new_p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let new_ext = new_p.extension().map(|s| s.to_string_lossy().to_string());
+    sources.iter().any(|s| {
+        let sp = std::path::Path::new(s);
+        let Some(name) = sp.file_name().map(|n| n.to_string_lossy().to_lowercase()) else { return false };
+        let stem = sp.file_stem().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+        let ext = sp.extension().map(|n| n.to_string_lossy().to_lowercase());
+        new_name == name
+            || (new_stem.starts_with(&format!("{stem} (")) && new_stem.ends_with(')') && new_ext == ext)
+            || new_name.starts_with(&format!("{stem} - "))
+            || new_name.starts_with(&format!("{name} - "))
+            || new_name == format!("{stem}.lnk")
+            || new_name == format!("{name}.lnk")
+            || (new_ext.as_deref() == Some("lnk") && new_stem.starts_with(&format!("{stem} (")) && new_stem.ends_with(')'))
+    })
+}
+
+/// The ones of `paths` that plausibly came from `sources` (see `came_from`).
+fn only_from(paths: Vec<String>, sources: &[String]) -> Vec<String> {
+    paths
+        .into_iter()
+        .filter(|p| std::path::Path::new(p).file_name().map(|n| came_from(&n.to_string_lossy(), sources)).unwrap_or(false))
+        .collect()
 }
 
 /// Lower-case paths of what is in a folder now.
@@ -488,10 +526,19 @@ pub fn restore_from_recycle_bin(paths: &[String]) -> usize {
             let path = std::path::Path::new(p);
             let parent = path.parent().map(|x| norm(&x.to_string_lossy())).unwrap_or_default();
             let full = path.file_name().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
-            let best = items
-                .iter()
-                .filter(|(_, from, name, _)| norm(from) == parent && (name.to_lowercase() == full || stem(name) == stem(p) || name.to_lowercase() == stem(p)))
-                .max_by(|a, b| a.3.partial_cmp(&b.3).unwrap_or(std::cmp::Ordering::Equal));
+            // Items of that folder not taken by an earlier path; newest deleted first choice.
+            let free = |it: &&(*mut ITEMIDLIST, String, String, f64)| norm(&it.1) == parent && !chosen.contains(&(it.0 as *const _));
+            let newest = |a: &&(*mut ITEMIDLIST, String, String, f64), b: &&(*mut ITEMIDLIST, String, String, f64)| a.3.partial_cmp(&b.3).unwrap_or(std::cmp::Ordering::Equal);
+            // An exact name always wins. Only a bin entry shown without an extension ("foo", as
+            // Explorer does when it hides extensions) may match by name without the extension.
+            let exact = items.iter().filter(free).filter(|it| it.2.to_lowercase() == full).max_by(newest);
+            let best = exact.or_else(|| {
+                items
+                    .iter()
+                    .filter(free)
+                    .filter(|it| std::path::Path::new(&it.2).extension().is_none() && it.2.to_lowercase() == stem(p))
+                    .max_by(newest)
+            });
             if let Some((pidl, ..)) = best {
                 if !chosen.contains(&(*pidl as *const _)) {
                     chosen.push(*pidl as *const _);

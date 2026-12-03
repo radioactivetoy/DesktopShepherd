@@ -257,6 +257,9 @@ pub struct DeskApp {
     personalize_tab: u8,
     /// The box as it was when Personalize opened (Cancel puts it back).
     personalize_before: Option<Fence>,
+    /// Widget settings the Personalize window changed (Cancel undoes only these, not what was
+    /// typed into the widget meanwhile, like a note's text).
+    personalize_touched: HashSet<String>,
     /// Shared data changed (files, icons, layout, selection): every box draws on the next pass.
     /// Otherwise a DirectX box draws only for its own reasons (see `HostSystem::frame`).
     redraw_all: bool,
@@ -339,6 +342,8 @@ pub struct DeskApp {
     sync_check_at: Instant,
     /// The next RestoreBackup comes from the OneDrive copy: keep this PC's agenda links.
     restoring_sync: bool,
+    /// The whole layout was replaced this pass (backup, import, OneDrive): boxes keep their pages.
+    layout_replaced: bool,
     /// A short message at the bottom of the main monitor (e.g. a refused rename), with its start time.
     note: Option<(String, Instant)>,
     /// A folder or file just made with New: its name is edited as soon as its box shows it.
@@ -594,6 +599,7 @@ impl DeskApp {
             focus_personalize: false,
             personalize_tab: 0,
             personalize_before: None,
+            personalize_touched: HashSet::new(),
             redraw_all: true,
             icon_sizes: Vec::new(),
             cfg_fp: None,
@@ -634,6 +640,7 @@ impl DeskApp {
             sync_seen: None,
             sync_check_at: Instant::now() - Duration::from_secs(60),
             restoring_sync: false,
+            layout_replaced: false,
             note: None,
             pending_rename: None,
             adopted_rev: u64::MAX,
@@ -980,7 +987,7 @@ impl DeskApp {
                         f.id != from && f.folder.is_some() && Rect::from_min_size(Pos2::new(f.rect[0], f.rect[1]), Vec2::new(f.rect[2], h)).contains(at)
                     });
                     #[cfg(windows)]
-                    if let Some(dir) = folder_box.and_then(|f| f.folder.clone()) {
+                    if let Some(dir) = folder_box.and_then(|f| f.shown_folder().cloned()) {
                         let wake = self.scan_wake.clone();
                         crate::fileops::drop_into(paths, dir, None, move |_| {
                             let _ = wake.send(());
@@ -1036,9 +1043,20 @@ impl DeskApp {
                         storage::backup_now(&self.layout);
                         if from_sync {
                             l.keep_agenda_urls_from(&self.layout);
+                            // Choices that belong to this PC stay as they are here.
+                            let (mine, s) = (&self.layout.settings, &mut l.settings);
+                            s.start_with_windows = mine.start_with_windows;
+                            s.low_priority = mine.low_priority;
+                            s.desktop_menu = mine.desktop_menu;
+                            s.check_updates = mine.check_updates;
+                            s.updates_asked = mine.updates_asked;
+                            s.skipped_version = mine.skipped_version.clone();
+                            s.sync_onedrive = mine.sync_onedrive;
                         }
                         sanitize(&mut l);
                         self.layout = l;
+                        // Boxes keep the pages they were saved on.
+                        self.layout_replaced = true;
                         self.place_all_boxes();
                         self.mark_dirty();
                         self.apply_icon_hiding();
@@ -1467,7 +1485,7 @@ impl DeskApp {
                 self.page_hotkeys_set = true;
             }
             let step = crate::runloop::take_page_step() + std::mem::take(&mut self.ui.page_step);
-            let count = self.layout.fences.iter().map(|f| f.page + 1).max().unwrap_or(1).max(self.layout.current_page + 1);
+            let count = self.layout.fences.iter().map(|f| f.page.saturating_add(1)).max().unwrap_or(1).max(self.layout.current_page.saturating_add(1));
             if step != 0 && count > 1 {
                 let cur = self.layout.current_page as i64;
                 self.layout.current_page = (cur + step as i64).rem_euclid(count as i64) as u32;
@@ -1792,7 +1810,8 @@ impl DeskApp {
             let id = self.layout.new_id();
             let rect = self.new_fence_rect([520.0, 300.0]);
             let name = std::path::Path::new(&dir).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| dir.clone());
-            self.layout.fences.push(Fence { id, rect, name, sort: SortKind::Modified, folder: Some(dir), ..Fence::default() });
+            let page = self.layout.current_page;
+            self.layout.fences.push(Fence { id, rect, name, sort: SortKind::Modified, folder: Some(dir), page, ..Fence::default() });
             self.mark_dirty();
             if let Ok(mut e) = self.extra_paths.lock() {
                 *e = clean_paths(&self.layout);
@@ -1803,6 +1822,12 @@ impl DeskApp {
         let pasted: Vec<(String, u64, usize)> = self.pasted.lock().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default();
         for (path, to, tab) in pasted {
             self.actions.push(Act::MoveItem { path, to, tab });
+        }
+        // Timers chime on time even when their box isn't drawn.
+        let mut timers = self.layout.fences.iter_mut().filter_map(|f| f.widget.as_mut()).filter(|w| w.kind == "timer").map(|w| &mut w.data);
+        if crate::timer::ring_due(&mut timers) {
+            self.mark_dirty();
+            self.redraw_all = true;
         }
         let ids_before: HashSet<u64> = self.layout.fences.iter().map(|f| f.id).collect();
         if !self.actions.is_empty() {
@@ -1819,8 +1844,10 @@ impl DeskApp {
             self.rename_new_when_shown();
         }
         let cur_page = self.layout.current_page;
-        for f in self.layout.fences.iter_mut().filter(|f| !ids_before.contains(&f.id)) {
-            f.page = cur_page;
+        if !std::mem::take(&mut self.layout_replaced) {
+            for f in self.layout.fences.iter_mut().filter(|f| !ids_before.contains(&f.id)) {
+                f.page = cur_page;
+            }
         }
         // Something shared changed during this pass: draw every box once more, right away.
         if self.redraw_all && self.persist {
@@ -2264,7 +2291,7 @@ fn fence_window(
             Some(Spot::Program(program)) => actions.push(Act::OpenWith { program, paths: dropped }),
             Some(Spot::RecycleBin) => actions.push(Act::RecycleFiles(dropped)),
             Some(Spot::Folder(dir)) => actions.push(Act::DropFiles { paths: dropped, to: fence.id, tab: fence.sel_tab, op, folder: Some(dir) }),
-            None => actions.push(Act::DropFiles { paths: dropped, to: fence.id, tab: fence.sel_tab, op, folder: fence.folder.clone() }),
+            None => actions.push(Act::DropFiles { paths: dropped, to: fence.id, tab: fence.sel_tab, op, folder: fence.shown_folder().cloned() }),
         }
         wake = true;
     }
@@ -3045,7 +3072,7 @@ fn fence_window(
             Target::RecycleBin
         } else if let Some(Spot::Program(p)) = &drop_folder {
             Target::Program(p.clone())
-        } else if let Some(f) = drop_folder.and_then(|s| if let Spot::Folder(f) = s { Some(f) } else { None }).or_else(|| fence.folder.clone()) {
+        } else if let Some(f) = drop_folder.and_then(|s| if let Spot::Folder(f) = s { Some(f) } else { None }).or_else(|| fence.shown_folder().cloned()) {
             Target::Folder(f)
         } else {
             Target::Desktop
@@ -5470,7 +5497,10 @@ fn sanitize(layout: &mut Layout) {
     // A folder box can't also collect desktop items; older files with both split it by kind.
     for f in &mut layout.fences {
         f.normalize_kind_tabs();
+        // A damaged or hand-edited file can't ask for absurd page numbers.
+        f.page = f.page.min(99);
     }
+    layout.current_page = layout.current_page.min(99);
     // Version 2: boxes still on the first build's guessed look (opacity 170, 6 px corners)
     // move to the defaults read from the original (opacity 50, see model.rs).
     if layout.version < 2 {
@@ -6234,7 +6264,7 @@ impl DeskApp {
         // the box of the selected icon.
         let picked = into.or_else(|| self.box_under_mouse()).or_else(|| self.active_box().map(|b| b.0));
         // A folder box: paste into its folder (it shows the new files by itself).
-        let folder = picked.and_then(|id| self.layout.fences.iter().find(|f| f.id == id)).and_then(|f| f.folder.clone());
+        let folder = picked.and_then(|id| self.layout.fences.iter().find(|f| f.id == id)).and_then(|f| f.shown_folder().cloned());
         let dest = folder.map(std::path::PathBuf::from).unwrap_or(dest);
         let target = picked.filter(|id| self.layout.fences.iter().any(|f| f.id == *id && !f.auto_sort && f.widget.is_none() && f.folder.is_none()));
         let tab = target.and_then(|id| self.layout.fences.iter().find(|f| f.id == id)).map(|f| f.sel_tab).unwrap_or(0);
@@ -6326,7 +6356,7 @@ impl DeskApp {
             self.box_under_mouse().or_else(|| self.active_box().map(|b| b.0)).or_else(|| self.layout.default_box_id()).unwrap_or(0)
         };
         let fence = self.layout.fences.iter().find(|f| f.id == in_box);
-        let folder_box = fence.and_then(|f| f.folder.clone());
+        let folder_box = fence.and_then(|f| f.shown_folder().cloned());
         let Some(dir) = folder_box.clone().or_else(|| desktop::desktop_dirs().first().map(|d| d.to_string_lossy().to_string())) else { return };
         #[cfg(windows)]
         let path = crate::fileops::free_name(&dir, if folder { t("New folder") } else { t("New text document") }, if folder { "" } else { ".txt" });
@@ -6725,6 +6755,7 @@ impl DeskApp {
             // Remember the box as it is when the window opens (or switches to another box).
             if self.personalize_before.as_ref().map(|f| f.id != id).unwrap_or(true) {
                 self.personalize_before = self.layout.fences.iter().find(|f| f.id == id).cloned();
+                self.personalize_touched.clear();
             }
             let mut close = false;
             let mut cancel = false;
@@ -6735,6 +6766,7 @@ impl DeskApp {
             let mut tab = self.personalize_tab;
             let mut resize = false;
             let default_rules = self.layout.settings.categories.clone();
+            let touched = &mut self.personalize_touched;
             hosts.panel(PERSONALIZE_PANEL, crate::host::PanelKind::Settings, "Personalize", rect_px, false, force, |pctx| {
                 // The window's close button keeps the changes (like Done); Esc cancels them.
                 if pctx.input(|i| i.viewport().close_requested()) {
@@ -6779,7 +6811,13 @@ impl DeskApp {
                         match (tab, widget_kind, fence.widget.as_mut()) {
                             (1, Some(kind), Some(wc)) => {
                                 ui.spacing_mut().item_spacing.y = 8.0;
+                                let was = wc.data.clone();
                                 dirty |= (kind.make)().settings(ui, &mut wc.data);
+                                if wc.data != was {
+                                    if let (Some(a), Some(b)) = (was.as_object(), wc.data.as_object()) {
+                                        touched.extend(a.keys().chain(b.keys()).filter(|k| a.get(*k) != b.get(*k)).cloned());
+                                    }
+                                }
                                 // A widget can ask for a box size that fits a look it offers.
                                 if let Some(size) = wc.data.as_object_mut().and_then(|o| o.remove("resize_to")) {
                                     if let (Some(w), Some(h)) = (size[0].as_f64(), size[1].as_f64()) {
@@ -6845,12 +6883,31 @@ impl DeskApp {
                 // Put the box back as it was, keeping what isn't edited here (its icons, tabs,
                 // place, and whether it is rolled up).
                 if let (Some(before), Some(f)) = (self.personalize_before.clone(), self.layout.fences.iter_mut().find(|f| f.id == id)) {
-                    let (tabs, sel_tab, expanded, rect) = (std::mem::take(&mut f.tabs), f.sel_tab, f.expanded, f.rect);
+                    let (tabs, sel_tab, expanded, rect, page) = (std::mem::take(&mut f.tabs), f.sel_tab, f.expanded, f.rect, f.page);
+                    let data_now = f.widget.as_ref().map(|w| w.data.clone());
                     let size_changed = (before.rect[2] - rect[2]).abs() > 0.5 || (before.rect[3] - rect[3]).abs() > 0.5;
                     *f = before;
                     f.tabs = tabs;
                     f.sel_tab = sel_tab;
                     f.expanded = expanded;
+                    f.page = page;
+                    // A widget keeps what was typed or ticked in it meanwhile; only the settings
+                    // changed in this window go back.
+                    if let (Some(w), Some(mut now)) = (f.widget.as_mut(), data_now) {
+                        if let (Some(o), Some(old)) = (now.as_object_mut(), w.data.as_object()) {
+                            for k in &self.personalize_touched {
+                                match old.get(k) {
+                                    Some(v) => {
+                                        o.insert(k.clone(), v.clone());
+                                    }
+                                    None => {
+                                        o.remove(k);
+                                    }
+                                }
+                            }
+                            w.data = now;
+                        }
+                    }
                     // Keep where the box is, but undo a size a widget look asked for.
                     f.rect[0] = rect[0];
                     f.rect[1] = rect[1];
