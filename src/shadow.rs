@@ -303,7 +303,7 @@ mod imp {
 
     /// Brings the shadow of `b` in line with the box: creates / redraws / moves / removes it.
     /// UI thread only. `corner_pts` is the box's corner radius in points.
-    pub fn sync(b: isize, on: bool, corner_pts: f32, size_pct: u8, strength_pct: u8) {
+    pub fn sync(b: isize, on: bool, corner_pts: f32, size_pct: u16, strength_pct: u16) {
         if !on {
             let Ok(mut all) = SHADOWS.lock() else { return };
             if let Some(i) = all.iter().position(|(k, _)| *k == b) {
@@ -322,8 +322,8 @@ mod imp {
             }
             let scale = (GetDpiForWindow(bh).max(96) as f32) / 96.0;
             let (bw, bht) = (wr.right - wr.left, wr.bottom - wr.top);
-            let size_pct = size_pct.clamp(10, 255) as u32;
-            let strength_pct = strength_pct.clamp(1, 255) as u32;
+            let size_pct = size_pct.clamp(10, 400) as u32;
+            let strength_pct = strength_pct.clamp(1, 300) as u32;
             // Size scales the margin, blur radii and offsets (all derived from `eff`); at 100 it is `scale`.
             let eff = if size_pct == 100 { scale } else { scale * size_pct as f32 / 100.0 };
             let m = margin_for(eff);
@@ -514,7 +514,7 @@ pub use imp::{destroy, follow, restack, set_faded, set_lift, set_visible, sync, 
 
 #[cfg(not(windows))]
 mod stub {
-    pub fn sync(_b: isize, _on: bool, _corner_pts: f32, _size_pct: u8, _strength_pct: u8) {}
+    pub fn sync(_b: isize, _on: bool, _corner_pts: f32, _size_pct: u16, _strength_pct: u16) {}
     pub fn set_lift(_b: isize, _on: bool, _hot: bool) {}
     pub fn follow(_b: isize, _x: i32, _y: i32) {}
     pub fn restack(_b: isize) {}

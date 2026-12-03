@@ -3697,6 +3697,16 @@ fn look_left(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
                 }
                 dirty |= check_row(ui, &mut fence.wallpaper_border, t("Border colour from the wallpaper"));
                 sep(ui);
+                heading(ui, t("Depth"));
+                dirty |= check_row(ui, &mut fence.shadow, t("Drop shadow"));
+                if fence.shadow {
+                    let sz = format!("{}%", fence.shadow_size);
+                    dirty |= slider_row(ui, t("Size"), sz, &mut |ui| ui.add(egui::Slider::new(&mut fence.shadow_size, 50..=400).step_by(10.0).show_value(false)).changed());
+                    let st = format!("{}%", fence.shadow_strength);
+                    dirty |= slider_row(ui, t("Intensity"), st, &mut |ui| ui.add(egui::Slider::new(&mut fence.shadow_strength, 25..=300).step_by(5.0).show_value(false)).changed());
+                }
+                dirty |= check_row(ui, &mut fence.raised, t("Raised look"));
+                sep(ui);
                 dirty |= group(ui, "look-effects", t("Effects"), |ui| effect_options(ui, fence));
     dirty
 }
@@ -3716,17 +3726,6 @@ fn look_right(ui: &mut egui::Ui, fence: &mut Fence, actions: &mut Vec<Act>) -> b
                     ui.add_space(14.0);
                     dirty |= ui.checkbox(&mut fence.text_shadow, t("Shadow behind the text")).changed();
                 });
-                ui.horizontal(|ui| {
-                    ui.add_space(14.0);
-                    dirty |= ui.checkbox(&mut fence.shadow, t("Drop shadow")).changed();
-                    dirty |= ui.checkbox(&mut fence.raised, t("Raised look")).changed();
-                });
-                if fence.shadow {
-                    let sz = format!("{}%", fence.shadow_size);
-                    dirty |= slider_row(ui, t("Size"), sz, &mut |ui| ui.add(egui::Slider::new(&mut fence.shadow_size, 50..=250).step_by(5.0).show_value(false)).changed());
-                    let st = format!("{}%", fence.shadow_strength);
-                    dirty |= slider_row(ui, t("Intensity"), st, &mut |ui| ui.add(egui::Slider::new(&mut fence.shadow_strength, 25..=200).step_by(5.0).show_value(false)).changed());
-                }
                 let ts = format!("{}", fence.title_size.round());
                 dirty |= slider_row(ui, t("Title size"), ts, &mut |ui| ui.add(egui::Slider::new(&mut fence.title_size, 8.0..=32.0).step_by(1.0).show_value(false)).changed());
                 let cs = format!("{}", fence.caption_size.round());
@@ -5588,8 +5587,8 @@ fn sanitize(layout: &mut Layout) {
         f.title_size = fix(f.title_size, 8.0, 32.0, 13.0);
         f.caption_size = fix(f.caption_size, 7.0, 24.0, 12.0);
         f.icon_spacing = fix(f.icon_spacing, 0.0, 300.0, 0.0);
-        f.shadow_size = f.shadow_size.clamp(50, 250);
-        f.shadow_strength = f.shadow_strength.clamp(25, 200);
+        f.shadow_size = f.shadow_size.clamp(50, 400);
+        f.shadow_strength = f.shadow_strength.clamp(25, 300);
         if !f.font.is_empty() && !fv::FONTS.iter().any(|(n, _)| *n == f.font) {
             f.font.clear();
         }

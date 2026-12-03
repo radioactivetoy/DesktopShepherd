@@ -125,9 +125,9 @@ pub struct Fence {
     /// A soft shadow under the box (a click-through window below it, see shadow.rs).
     pub shadow: bool,
     /// Drop shadow size in percent of the standard size (50..250, default 100).
-    pub shadow_size: u8,
+    pub shadow_size: u16,
     /// Drop shadow darkness in percent of the standard (25..200, default 100).
-    pub shadow_strength: u8,
+    pub shadow_strength: u16,
     /// "Raised look": edge lighting and a sheen on the glass.
     #[serde(default)]
     pub raised: bool,
