@@ -2018,6 +2018,11 @@ impl DeskApp {
                     dark = self.ink_dark.get(&id).copied().unwrap_or(false);
                 }
                 crate::ink::set(dark);
+                // Widgets in a box coloured from the wallpaper use the same intense shade as its highlight.
+                crate::ink::set_accent(match (fence.wallpaper_border || fence.wallpaper_tint, fence.wall_rgb) {
+                    (true, Some(rgb)) => Some(fv::vivid(rgb)),
+                    _ => None,
+                });
                 let drew = hosts.frame(id, rect, &look, force_all || ink_force || was_occluded, |ctx| {
                     let r = fence_window(ctx, fence, &desk, icons, ui_state, actions, expand_on_hover);
                     dirty |= r.0;
@@ -2065,6 +2070,7 @@ impl DeskApp {
                 }
             }
             crate::ink::set(false);
+            crate::ink::set_accent(None);
             // Wake up again when the earliest box timer is due (see HostSystem::next_due).
             if let Some(t) = hosts.next_due() {
                 ctx.request_repaint_after(t.saturating_duration_since(Instant::now()).max(crate::host::MIN_PASS_GAP));
@@ -3700,10 +3706,15 @@ fn look_left(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
                 heading(ui, t("Depth"));
                 dirty |= check_row(ui, &mut fence.shadow, t("Drop shadow"));
                 if fence.shadow {
-                    let sz = format!("{}%", fence.shadow_size);
-                    dirty |= slider_row(ui, t("Size"), sz, &mut |ui| ui.add(egui::Slider::new(&mut fence.shadow_size, 50..=400).step_by(10.0).show_value(false)).changed());
-                    let st = format!("{}%", fence.shadow_strength);
-                    dirty |= slider_row(ui, t("Intensity"), st, &mut |ui| ui.add(egui::Slider::new(&mut fence.shadow_strength, 25..=300).step_by(5.0).show_value(false)).changed());
+                    // Shown as 0..100 like the other sliders; stored as a percentage of the standard
+                    // shadow (size 50..400 %, intensity 25..300 %).
+                    for (label, value, lo, hi) in [(t("Size"), &mut fence.shadow_size, 50.0f32, 400.0f32), (t("Intensity"), &mut fence.shadow_strength, 25.0, 300.0)] {
+                        let mut v = ((*value as f32 - lo) / (hi - lo) * 100.0).round().clamp(0.0, 100.0);
+                        if slider_row(ui, label, format!("{v}"), &mut |ui| ui.add(egui::Slider::new(&mut v, 0.0..=100.0).step_by(1.0).show_value(false)).changed()) {
+                            *value = (lo + v / 100.0 * (hi - lo)).round() as u16;
+                            dirty = true;
+                        }
+                    }
                 }
                 dirty |= check_row(ui, &mut fence.raised, t("Raised look"));
                 sep(ui);

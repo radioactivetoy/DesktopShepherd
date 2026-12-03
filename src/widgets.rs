@@ -359,8 +359,10 @@ fn parse_hex(s: &str) -> Option<Color32> {
 }
 
 /// The widget's accent colour (`data["accent"]`, "#RRGGBB"), or `default` when none is chosen.
+/// The widget's accent: the one picked for it, else the box's wallpaper shade (when the box takes
+/// its colours from the wallpaper), else `default`.
 pub fn widget_accent(data: &Value, default: Color32) -> Color32 {
-    data.get("accent").and_then(|v| v.as_str()).and_then(parse_hex).unwrap_or(default)
+    data.get("accent").and_then(|v| v.as_str()).and_then(parse_hex).unwrap_or_else(|| crate::ink::accent_or(default))
 }
 
 /// Whether the person picked an accent colour for this widget.
@@ -2387,7 +2389,7 @@ impl DeskWidget for Laptop {
         let info = laptop_now();
         let sc = text_scale(data);
         let base = has_accent(data).then(|| widget_accent(data, Color32::WHITE));
-        let blue = base.unwrap_or_else(|| Color32::from_rgb(110, 190, 255));
+        let blue = widget_accent(data, Color32::from_rgb(110, 190, 255));
         ui.add_space(2.0);
         if on("show_name") {
             static NAME: std::sync::OnceLock<String> = std::sync::OnceLock::new();

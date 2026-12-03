@@ -16,6 +16,23 @@ pub fn is_dark() -> bool {
     DARK.load(Ordering::Relaxed)
 }
 
+/// The accent of the box that draws next (0 = none, else 0x01RRGGBB): the intense shade of the
+/// wallpaper's colour when the box takes its colours from the wallpaper (like its highlight).
+static ACCENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn set_accent(c: Option<Color32>) {
+    let v = c.map(|c| 0x0100_0000 | (c.r() as u32) << 16 | (c.g() as u32) << 8 | c.b() as u32).unwrap_or(0);
+    ACCENT.store(v, Ordering::Relaxed);
+}
+
+/// The box's wallpaper accent if it has one, otherwise `default`.
+pub fn accent_or(default: Color32) -> Color32 {
+    match ACCENT.load(Ordering::Relaxed) {
+        0 => default,
+        v => Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8),
+    }
+}
+
 fn pick(light: Color32, dark: Color32) -> Color32 {
     if is_dark() {
         dark
@@ -55,8 +72,8 @@ pub fn halo() -> Color32 {
 }
 
 /// A light-on-glass colour mapped to its dark-ink equivalent when the box is on a bright
-/// backdrop. Light greys/whites become dark greys (alpha kept); saturated colours stay, only
-/// very light ones are darkened a little.
+/// backdrop. Light greys/whites become dark greys (alpha kept); colours keep their hue but are
+/// darkened enough to read.
 pub fn adapt(c: Color32) -> Color32 {
     if !is_dark() {
         return c;
@@ -73,8 +90,9 @@ pub fn adapt(c: Color32) -> Color32 {
         let v = ((255 - lum) as f32 * 0.9 - 2.0).clamp(0.0, 255.0) as u8;
         return Color32::from_rgba_unmultiplied(v, v, v, a);
     }
-    if lum > 190 {
-        let k = 0.72;
+    // A colour: same hue, darkened until it reads on a bright backdrop (light blue -> mid blue).
+    if lum > 115 {
+        let k = 115.0 / lum as f32;
         return Color32::from_rgba_unmultiplied((r as f32 * k) as u8, (g as f32 * k) as u8, (b as f32 * k) as u8, a);
     }
     c

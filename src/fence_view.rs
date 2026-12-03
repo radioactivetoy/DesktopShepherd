@@ -819,7 +819,7 @@ mod kind_tab_tests {
 
 /// A more intense shade of a colour (more saturated and bright), for the accent edge of a box
 /// coloured from the wallpaper.
-fn vivid([r, g, b]: [u8; 3]) -> Color32 {
+pub fn vivid([r, g, b]: [u8; 3]) -> Color32 {
     let (r, g, b) = (r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0);
     let mx = r.max(g).max(b);
     let mn = r.min(g).min(b);
