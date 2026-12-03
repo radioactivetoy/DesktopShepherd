@@ -166,11 +166,47 @@ fn clipboard_set(h: HWND, text: &str) {
     }
 }
 
+/// Text a widget asked to copy or cut during this egui frame (None when nothing).
+fn copied_text(out: &egui::FullOutput) -> Option<String> {
+    #[allow(deprecated)]
+    let mut copied = out.platform_output.copied_text.clone();
+    for c in &out.platform_output.commands {
+        if let egui::OutputCommand::CopyText(t) = c {
+            copied = t.clone();
+        }
+    }
+    if copied.is_empty() {
+        None
+    } else {
+        Some(copied)
+    }
+}
+
+/// The viewport commands of this frame and the time egui wants the next redraw (None = no timer).
+fn viewport_result(out: &egui::FullOutput, vid: ViewportId, now: std::time::Instant) -> (Vec<ViewportCommand>, Option<std::time::Instant>) {
+    let cmds: Vec<ViewportCommand> = out.viewport_output.get(&vid).map(|v| v.commands.clone()).unwrap_or_default();
+    let delay = out.viewport_output.get(&vid).map(|v| v.repaint_delay).unwrap_or(Duration::MAX);
+    let next = if delay < Duration::from_secs(86_400) { Some(now + delay) } else { None };
+    (cmds, next)
+}
+
+/// Remembers a lost graphics device and logs the first drawing error only.
+fn note_render_error(lost: &mut bool, logged: &mut bool, what: &str, e: &windows::core::Error) {
+    use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET};
+    if e.code() == DXGI_ERROR_DEVICE_REMOVED || e.code() == DXGI_ERROR_DEVICE_RESET {
+        *lost = true;
+    }
+    if !*logged {
+        *logged = true;
+        crate::storage::log_line(&format!("{what} drawing failed: {e:?}"));
+    }
+}
+
 static WAKE: OnceLock<egui::Context> = OnceLock::new();
 
 /// Shortest time between two passes started by box input. Mouse messages arrive up to ~1000 a
-/// second; grouping them into at most one pass per 10 ms keeps boxes smooth (100 per second)
-/// while each pass of the GL main window costs far more than the box drawing itself.
+/// second; grouping them into at most one pass per 16 ms keeps boxes smooth (about 60 per second)
+/// while each pass (drawing all boxes) costs far more than handling the input itself.
 pub const MIN_PASS_GAP: Duration = Duration::from_millis(16);
 
 fn wake() {
@@ -1039,30 +1075,15 @@ impl HostSystem {
             }
             place_ime(p.hwnd, &p.shared, out.platform_output.ime.as_ref(), ppp);
             // Copy / cut in text fields.
-            #[allow(deprecated)]
-            let mut copied = out.platform_output.copied_text.clone();
-            for c in &out.platform_output.commands {
-                if let egui::OutputCommand::CopyText(t) = c {
-                    copied = t.clone();
-                }
-            }
-            if !copied.is_empty() {
+            if let Some(copied) = copied_text(&out) {
                 clipboard_set(p.hwnd, &copied);
             }
-            let cmds: Vec<ViewportCommand> = out.viewport_output.get(&vid).map(|v| v.commands.clone()).unwrap_or_default();
-            let delay = out.viewport_output.get(&vid).map(|v| v.repaint_delay).unwrap_or(Duration::MAX);
-            p.next = if delay < Duration::from_secs(86_400) { Some(now + delay) } else { None };
+            let (cmds, next) = viewport_result(&out, vid, now);
+            p.next = next;
             self.renderer.update_textures(&out.textures_delta);
             let prims = self.ctx.tessellate(out.shapes, out.pixels_per_point);
             if let Err(e) = self.renderer.render(&p.swapchain, p.size, out.pixels_per_point, &prims) {
-                use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET};
-                if e.code() == DXGI_ERROR_DEVICE_REMOVED || e.code() == DXGI_ERROR_DEVICE_RESET {
-                    self.lost = true;
-                }
-                if !self.logged_error {
-                    self.logged_error = true;
-                    crate::storage::log_line(&format!("{title} drawing failed: {e:?}"));
-                }
+                note_render_error(&mut self.lost, &mut self.logged_error, title, &e);
             }
             for c in &cmds {
                 apply_to(p.hwnd, c);
@@ -1204,35 +1225,20 @@ impl HostSystem {
             }
             place_ime(h.hwnd, &h.shared, out.platform_output.ime.as_ref(), ppp);
             // Copy / cut in a widget's text (the sticky note).
-            #[allow(deprecated)]
-            let mut copied = out.platform_output.copied_text.clone();
-            for c in &out.platform_output.commands {
-                if let egui::OutputCommand::CopyText(t) = c {
-                    copied = t.clone();
-                }
-            }
-            if !copied.is_empty() {
+            if let Some(copied) = copied_text(&out) {
                 clipboard_set(h.hwnd, &copied);
             }
-            let cmds: Vec<ViewportCommand> = out.viewport_output.get(&vid).map(|v| v.commands.clone()).unwrap_or_default();
+            let (cmds, next) = viewport_result(&out, vid, now);
             // egui's own "draw me again in …" for this box (tooltips, animations, a clock).
-            let delay = out.viewport_output.get(&vid).map(|v| v.repaint_delay).unwrap_or(Duration::MAX);
             if let Some(h) = self.hosts.get_mut(&id) {
-                h.next = if delay < Duration::from_secs(86_400) { Some(now + delay) } else { None };
+                h.next = next;
             }
             self.renderer.update_textures(&out.textures_delta);
             let prims = self.ctx.tessellate(out.shapes, out.pixels_per_point);
             let size_px = self.hosts.get(&id).map(|h| h.size).unwrap_or([w, ht]);
             if let Some(h) = self.hosts.get(&id) {
                 if let Err(e) = self.renderer.render(&h.swapchain, size_px, out.pixels_per_point, &prims) {
-                    use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET};
-                    if e.code() == DXGI_ERROR_DEVICE_REMOVED || e.code() == DXGI_ERROR_DEVICE_RESET {
-                        self.lost = true;
-                    }
-                    if !self.logged_error {
-                        self.logged_error = true;
-                        crate::storage::log_line(&format!("box drawing failed: {e:?}"));
-                    }
+                    note_render_error(&mut self.lost, &mut self.logged_error, "box", &e);
                 }
             }
             for c in &cmds {
@@ -1279,11 +1285,3 @@ pub fn move_with_mouse(hwnd: isize, grab: (i32, i32), snap: Option<crate::snap::
     });
 }
 
-#[allow(dead_code)]
-fn screen_to_client(h: HWND, p: POINT) -> POINT {
-    let mut q = p;
-    unsafe {
-        let _ = ScreenToClient(h, &mut q);
-    }
-    q
-}

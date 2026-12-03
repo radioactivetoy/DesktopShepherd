@@ -2943,7 +2943,23 @@ fn fence_window(
                         // Resting on an icon: its name, type, size and date modified, like the desktop.
                         if resp.hovered() {
                             #[cfg(windows)]
-                            let tip = if desktop::is_virtual(&it.path) { it.name.clone() } else { format!("{}\n{}", it.name, crate::fileops::info_tip(&it.path, &it.ext, it.is_dir, it.size, it.modified)) };
+                            let tip = if desktop::is_virtual(&it.path) {
+                                it.name.clone()
+                            } else {
+                                // Built at most once a second per icon (a shortcut's target arrives a moment later).
+                                thread_local!(static TIP: std::cell::RefCell<Option<(String, u64, Instant, String)>> = const { std::cell::RefCell::new(None) });
+                                TIP.with(|c| {
+                                    let mut c = c.borrow_mut();
+                                    match c.as_ref() {
+                                        Some((p, m, at, s)) if *p == it.path && *m == it.modified && at.elapsed() < Duration::from_secs(1) => s.clone(),
+                                        _ => {
+                                            let s = format!("{}\n{}", it.name, crate::fileops::info_tip(&it.path, &it.ext, it.is_dir, it.size, it.modified));
+                                            *c = Some((it.path.clone(), it.modified, Instant::now(), s.clone()));
+                                            s
+                                        }
+                                    }
+                                })
+                            };
                             #[cfg(not(windows))]
                             let tip = it.name.clone();
                             resp.on_hover_text_at_pointer(tip.trim_end());

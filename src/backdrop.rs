@@ -214,14 +214,35 @@ fn ask_windows() -> (i32, Vec<Source>) {
     use windows::core::PCWSTR;
     use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL};
     use windows::Win32::UI::Shell::{DesktopWallpaper, IDesktopWallpaper};
+    // One long-lived object per helper thread (COM is initialised on it, see the thread start).
+    // It is dropped and recreated when a call fails, in case Explorer restarted and it died.
+    thread_local! {
+        static WALLPAPER: std::cell::RefCell<Option<IDesktopWallpaper>> = const { std::cell::RefCell::new(None) };
+    }
     let mut out = Vec::new();
     let mut pos = 4;
-    unsafe {
-        let Ok(dw) = CoCreateInstance::<_, IDesktopWallpaper>(&DesktopWallpaper, None, CLSCTX_ALL) else { return (pos, out) };
-        if let Ok(p) = dw.GetPosition() {
-            pos = p.0;
+    let Some(dw) = WALLPAPER.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.is_none() {
+            *c = unsafe { CoCreateInstance::<_, IDesktopWallpaper>(&DesktopWallpaper, None, CLSCTX_ALL) }.ok();
         }
-        let n = dw.GetMonitorDevicePathCount().unwrap_or(0);
+        c.clone()
+    }) else {
+        return (pos, out);
+    };
+    let mut dead = false;
+    unsafe {
+        match dw.GetPosition() {
+            Ok(p) => pos = p.0,
+            Err(_) => dead = true,
+        }
+        let n = match dw.GetMonitorDevicePathCount() {
+            Ok(n) => n,
+            Err(_) => {
+                dead = true;
+                0
+            }
+        };
         for i in 0..n {
             let Ok(id) = dw.GetMonitorDevicePathAt(i) else { continue };
             let idc = PCWSTR(id.0 as *const u16);
@@ -241,6 +262,10 @@ fn ask_windows() -> (i32, Vec<Source>) {
                 }
             }
         }
+    }
+    if dead || out.is_empty() {
+        drop(dw);
+        WALLPAPER.with(|c| *c.borrow_mut() = None);
     }
     (pos, out)
 }

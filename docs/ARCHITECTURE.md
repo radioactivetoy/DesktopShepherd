@@ -179,7 +179,6 @@ a second) or a wake-up posted by another thread.
 | `install.rs` | installer (any copy named *setup*.exe) and `--uninstall`: per-user install to `%LOCALAPPDATA%ProgramsDesktopShepherd`, Start menu shortcut, Installed apps entry, Run value; stops a running copy through the quit event |
 | `host.rs` | DirectX/composition box and panel windows, input mapping, look (`Look`), device-lost recovery, `move_with_mouse` |
 | `d3d.rs` | D3D11 egui renderer (hardware or WARP device, textures, swap chains, draw, `render_offscreen` for `--screenshot`) |
-| `comp_trial.rs` | stand-alone composition diagnostic (`--composition-trial`) |
 | `desktop.rs` | Win32 helpers: desktop scan, open item, hide/show icons, autostart Run key, single instance, monitors, work areas, z-order, rounding |
 | `fence_view.rs` | sorting/grid layout of items inside a box; the font list (`FONTS`, `family`, `set_loaded_fonts`): only installed fonts are offered, only fonts in use are loaded (`setup_style(ctx, extra_fonts)` in `app.rs`), each falling back to the default fonts |
 | `ghost.rs` | only the flying icon picture while dragging icons between boxes (`begin_icon_drag` returns a `DragImage`; `DragImage::destroy`) and `primary_button_down()` |

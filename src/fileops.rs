@@ -783,6 +783,41 @@ impl Drop for Busy {
 
 /// Whether a drop or paste is still copying or moving files (their new desktop items are about
 /// to be placed in the box they were dropped on).
+/// Deletes our own leftover temp folders older than one day (by modified time): the update
+/// downloads (`DesktopShepherd-update-*`) and the rescued archive-tool drops
+/// (`DesktopShepherd-drop\<stamp>`). All errors are ignored; meant for a background thread.
+pub fn sweep_old_temp() {
+    let limit = std::time::Duration::from_secs(24 * 3600);
+    let now = std::time::SystemTime::now();
+    let old = |p: &std::path::Path| -> bool {
+        std::fs::metadata(p)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| now.duration_since(t).ok())
+            .map(|age| age > limit)
+            .unwrap_or(false)
+    };
+    let temp = std::env::temp_dir();
+    if let Ok(rd) = std::fs::read_dir(&temp) {
+        for e in rd.flatten() {
+            let p = e.path();
+            let is_update = e.file_name().to_string_lossy().starts_with("DesktopShepherd-update-");
+            if is_update && p.is_dir() && old(&p) {
+                let _ = std::fs::remove_dir_all(&p);
+            }
+        }
+    }
+    let drop_root = temp.join("DesktopShepherd-drop");
+    if let Ok(rd) = std::fs::read_dir(&drop_root) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() && old(&p) {
+                let _ = std::fs::remove_dir_all(&p);
+            }
+        }
+    }
+}
+
 pub fn busy() -> bool {
     IN_FLIGHT.load(std::sync::atomic::Ordering::SeqCst) > 0
 }

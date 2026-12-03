@@ -15,7 +15,6 @@ mod appicon;
 #[cfg(windows)]
 mod backdrop;
 mod ink;
-mod comp_trial;
 #[cfg(windows)]
 mod d3d;
 #[cfg(windows)]
@@ -101,8 +100,7 @@ fn run_worker(cmd: &mut std::process::Command, started: std::time::Instant) -> s
     child.wait()
 }
 
-/// The safety net, like the original's launcher (0x140012300 in the original launcher, which checks
-/// every 2000 ms and restarts the organizer): runs the real app as a child process and starts
+/// The safety net: runs the real app as a child process and starts
 /// it again if it ever stops without the person quitting. Only a clean quit (exit code 0) ends
 /// both. Failures in a row wait longer and longer (2 s up to 5 min), so a broken state can never
 /// loop fast, yet the app comes back by itself once the cause (e.g. a graphics driver) is gone.
@@ -185,21 +183,7 @@ fn main() {
         std::process::exit(shellmenu::run_server(&args));
     }
 
-    // Hidden trial of Windows' composition system (see comp_trial.rs).
-    if args.iter().any(|a| a == "--composition-trial") {
-        if let Err(e) = comp_trial::run(6) {
-            storage::log_line(&format!("composition trial failed: {e:?}"));
-        }
-        return;
-    }
-    // Diagnostic: write the original organizer's decrypted layout to a file.
-    if let Some(out) = args.iter().position(|a| a == "--dump-original").and_then(|i| args.get(i + 1)) {
-        if let Some(v) = import_original::read_cache("desk.cache") {
-            let _ = std::fs::write(out, serde_json::to_string_pretty(&v).unwrap_or_default());
-        }
-        return;
-    }
-    // Replace the saved boxes with the original organizer's (run while the app is closed);
+    // Replace the saved boxes with the original program's (run while the app is closed);
     // the current layout is backed up first.
     if args.iter().any(|a| a == "--import-original") {
         let current = storage::load().unwrap_or_default();
@@ -240,10 +224,14 @@ fn main() {
         return;
     }
 
-    // Wait for Explorer's desktop like the original (0x1802b00a0): 120 × 50 ms normally,
-    // 600 × 50 ms when started with Windows.
+    // Wait for Explorer's desktop: 120 × 50 ms normally, 600 × 50 ms when started with Windows.
     if screenshot.is_none() {
         desktop::wait_for_desktop(if boot { 600 } else { 120 });
+        // Clean up old temp folders on a short-lived background thread; never blocks startup.
+        #[cfg(windows)]
+        let _ = std::thread::Builder::new()
+            .name("temp-sweep".into())
+            .spawn(fileops::sweep_old_temp);
     }
 
     // If anything ever goes wrong: log it and give the desktop icons back before leaving.

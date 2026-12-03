@@ -132,9 +132,7 @@ mod imp {
                 }
             }
             // vertical: tmp -> buf
-            for v in buf.iter_mut() {
-                *v = 0.0;
-            }
+            // (every cell of buf is overwritten below, so no clearing is needed)
             let mut col_sum = vec![0.0f32; w];
             for y in 0..radius.min(h - 1) + 1 {
                 for x in 0..w {
@@ -172,13 +170,14 @@ mod imp {
 
     /// One shadow layer: the box shape moved down by `dy`, blurred, scaled to `peak`.
     #[allow(clippy::too_many_arguments)]
-    fn layer(bw: i32, bh: i32, m: i32, r: f32, dy: f32, blur_r: usize, peak: f32) -> Vec<f32> {
-        let (w, h) = ((bw + 2 * m) as usize, (bh + 2 * m) as usize);
+    /// `w` x `h` is the (possibly reduced) picture size; `cx`, `cy`, `hx`, `hy`, `r`, `dy` are
+    /// already in the same (reduced) units.
+    fn layer(w: usize, h: usize, cx: f32, cy: f32, hx: f32, hy: f32, r: f32, dy: f32, blur_r: usize, peak: f32) -> Vec<f32> {
         let mut a = vec![0.0f32; w * h];
-        let (cx, cy) = (m as f32 + bw as f32 / 2.0, m as f32 + bh as f32 / 2.0 + dy);
+        let cy = cy + dy;
         for y in 0..h {
             for x in 0..w {
-                a[y * w + x] = rr_cover(x as f32 + 0.5, y as f32 + 0.5, cx, cy, bw as f32 / 2.0, bh as f32 / 2.0, r);
+                a[y * w + x] = rr_cover(x as f32 + 0.5, y as f32 + 0.5, cx, cy, hx, hy, r);
             }
         }
         blur(&mut a, w, h, blur_r);
@@ -186,6 +185,18 @@ mod imp {
             *v *= peak;
         }
         a
+    }
+
+    /// Bilinear sample of a reduced picture (`lw` x `lh`, factor `f`) at full-size pixel (x, y).
+    fn sample(a: &[f32], lw: usize, lh: usize, f: f32, x: usize, y: usize) -> f32 {
+        let u = ((x as f32 + 0.5) / f - 0.5).clamp(0.0, (lw - 1) as f32);
+        let v = ((y as f32 + 0.5) / f - 0.5).clamp(0.0, (lh - 1) as f32);
+        let (x0, y0) = (u as usize, v as usize);
+        let (x1, y1) = ((x0 + 1).min(lw - 1), (y0 + 1).min(lh - 1));
+        let (fx, fy) = (u - x0 as f32, v - y0 as f32);
+        let top = a[y0 * lw + x0] * (1.0 - fx) + a[y0 * lw + x1] * fx;
+        let bot = a[y1 * lw + x0] * (1.0 - fx) + a[y1 * lw + x1] * fx;
+        top * (1.0 - fy) + bot * fy
     }
 
     /// Draws the shadow picture and gives it to the layered window. The bitmap and DCs are freed
@@ -197,8 +208,23 @@ mod imp {
         }
         let r = corner_px.min(bw.min(bh) as f32 / 2.0).max(0.0);
         // Contact shadow (tight, strong) + ambient shadow (wide, soft).
-        let a1 = layer(bw, bh, m, r, 2.0 * scale, (3.0 * scale).round().max(1.0) as usize, 0.28);
-        let a2 = layer(bw, bh, m, r, 8.0 * scale, (14.0 * scale).round().max(1.0) as usize, 0.22);
+        // Big boxes are blurred at a reduced size (at most ~1.5 million pixels) and scaled up
+        // again; boxes up to ~1200x900 use factor 1, i.e. the exact full-size picture.
+        const MAX_WORK_PIXELS: f64 = 1_500_000.0;
+        let total = w as f64 * h as f64;
+        let fi = if total > MAX_WORK_PIXELS { (total / MAX_WORK_PIXELS).sqrt().ceil() as usize } else { 1 };
+        let f = fi as f32;
+        let (lw, lh) = ((w as usize).div_ceil(fi), (h as usize).div_ceil(fi));
+        let (lcx, lcy) = ((m as f32 + bw as f32 / 2.0) / f, (m as f32 + bh as f32 / 2.0) / f);
+        let (lhx, lhy, lr) = (bw as f32 / 2.0 / f, bh as f32 / 2.0 / f, r / f);
+        let br = |v: f32| -> usize { if fi == 1 { (v * scale).round().max(1.0) as usize } else { (v * scale / f).round().max(1.0) as usize } };
+        let mut ab = layer(lw, lh, lcx, lcy, lhx, lhy, lr, 2.0 * scale / f, br(3.0), 0.28);
+        {
+            let a2 = layer(lw, lh, lcx, lcy, lhx, lhy, lr, 8.0 * scale / f, br(14.0), 0.22);
+            for (p, q) in ab.iter_mut().zip(a2.iter()) {
+                *p = 1.0 - (1.0 - *p) * (1.0 - *q);
+            }
+        }
         unsafe {
             let screen = GetDC(None);
             let mem = CreateCompatibleDC(screen);
@@ -229,7 +255,7 @@ mod imp {
                             px[i] = 0;
                             continue;
                         }
-                        let a = 1.0 - (1.0 - a1[i]) * (1.0 - a2[i]);
+                        let a = if fi == 1 { ab[i] } else { sample(&ab, lw, lh, f, x, y) };
                         let a = (a * (1.0 - inside)).clamp(0.0, 1.0);
                         // Black: premultiplied colour is zero.
                         px[i] = ((a * 255.0 + 0.5) as u32) << 24;

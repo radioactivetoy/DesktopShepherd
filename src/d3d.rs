@@ -7,7 +7,7 @@
 
 use egui::{self, epaint::Primitive, ClippedPrimitive, TextureId, TexturesDelta};
 use std::collections::HashMap;
-use windows::core::{s, Interface, Result, PCSTR};
+use windows::core::{s, Result, PCSTR};
 use windows::Win32::Foundation::{HMODULE, RECT};
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 use windows::Win32::Graphics::Direct3D::{ID3DBlob, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
@@ -474,11 +474,5 @@ impl Renderer {
 
     pub fn resize(&self, swapchain: &IDXGISwapChain1, w: u32, h: u32) -> Result<()> {
         unsafe { swapchain.ResizeBuffers(2, w.max(1), h.max(1), DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SWAP_CHAIN_FLAG(0)) }
-    }
-
-    #[allow(dead_code)]
-    pub fn device_ok(&self) -> bool {
-        let _ = self.device.cast::<IDXGIDevice>().is_ok();
-        true
     }
 }

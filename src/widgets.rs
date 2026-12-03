@@ -217,7 +217,7 @@ impl DeskWidget for Clock {
             .and_then(|z| z.as_array())
             .map(|a| a.iter().filter_map(|z| Some((z.get("id")?.as_str()?.to_string(), z.get("label").and_then(|l| l.as_str()).unwrap_or("").to_string()))).collect())
             .unwrap_or_default();
-        let resp = ui
+        ui
             .vertical_centered(|ui| {
                 ui.add_space(4.0);
                 crate::ink::halo_label(ui, time, 44.0 * sc, crate::ink::strong());
@@ -263,9 +263,7 @@ impl DeskWidget for Clock {
                         p.galley(Pos2::new(rect.min.x + 2.0, rect.center().y - g.size().y / 2.0), g, crate::ink::gray(205));
                     }
                 }
-            })
-            .response;
-        let _ = resp;
+            });
         // Wake up exactly when the minute changes; nothing in between.
         let secs_left = 60 - (now.timestamp() % 60) as u64;
         WidgetOutput { changed, repaint_after: Some(Duration::from_millis(secs_left * 1000 + 50)) }
@@ -373,17 +371,6 @@ pub fn has_accent(data: &Value) -> bool {
 /// The widget's text scale (`data["text_scale"]`: 0.85, 1.0, 1.15 or 1.3; missing = 1.0).
 pub fn text_scale(data: &Value) -> f32 {
     data.get("text_scale").and_then(|v| v.as_f64()).map(|v| (v as f32).clamp(0.5, 2.0)).unwrap_or(1.0)
-}
-
-/// Makes the labels and buttons made with the normal text styles inside `ui` follow the text
-/// scale (only when it isn't 1.0, so the default look costs nothing).
-#[allow(dead_code)] // (kept for widgets with ordinary buttons)
-pub(crate) fn scale_text_styles(ui: &mut Ui, scale: f32) {
-    if (scale - 1.0).abs() > f32::EPSILON {
-        for font in ui.style_mut().text_styles.values_mut() {
-            font.size *= scale;
-        }
-    }
 }
 
 /// Text on an accent-coloured fill: `normal` unless the accent is light, then dark.
@@ -1021,7 +1008,7 @@ impl DeskWidget for Calendar {
         let months = today.year() * 12 + today.month0() as i32 + shift;
         let (y, m) = (months.div_euclid(12), months.rem_euclid(12) as u32 + 1);
         let Some(first) = NaiveDate::from_ymd_opt(y, m, 1) else { return out };
-        let resp = ui
+        ui
             .vertical(|ui| {
                 ui.horizontal(|ui| {
                     if arrow_button(ui, "‹", sc) {
@@ -1063,9 +1050,7 @@ impl DeskWidget for Calendar {
                     let col = if day == today { on_accent(accent, crate::ink::strong()) } else { crate::ink::gray(230) };
                     ui.painter().text(c, egui::Align2::CENTER_CENTER, day.day().to_string(), egui::FontId::proportional(13.0 * sc), col);
                 }
-            })
-            .response;
-        let _ = resp;
+            });
         ui.ctx().data_mut(|d| d.insert_temp(mid, shift));
         // Next redraw: just after midnight (the day changes), nothing in between.
         let now = chrono::Local::now().naive_local();
@@ -1625,7 +1610,6 @@ impl DeskWidget for Picture {
             (egui::Rect::from_center_size(rect.center(), egui::vec2(tw * scale, th * scale)), full)
         };
         ui.painter().with_clip_rect(rect).image(tex.id(), draw, uv, Color32::WHITE);
-        let _ = full;
         out
     }
 
@@ -1687,25 +1671,42 @@ impl DeskWidget for Picture {
 /// What the agenda's details view shows: a heading and the events (calendar index, event).
 type AgendaDetails = (String, Vec<(usize, crate::agenda::Occurrence)>);
 
-/// The events touching a day, all-day ones first, then by start time.
-fn agenda_day_events(cals: &[crate::agenda::CalView], day: chrono::NaiveDate) -> Vec<(usize, crate::agenda::Occurrence)> {
+/// One day's events for a view: (calendar index, event).
+type DayEvents<'a> = Vec<(usize, &'a crate::agenda::Occurrence)>;
+
+/// The events touching each of `count` days from `first`, built in one pass over the events: all-day
+/// ones first, then by start time, then title.
+fn agenda_days(cals: &[crate::agenda::CalView], first: chrono::NaiveDate, count: usize) -> Vec<DayEvents<'_>> {
     use chrono::NaiveTime;
-    let (d0, d1) = (day.and_time(NaiveTime::MIN), (day + chrono::Duration::days(1)).and_time(NaiveTime::MIN));
-    let mut v: Vec<(usize, crate::agenda::Occurrence)> = Vec::new();
+    let mut days: Vec<DayEvents<'_>> = vec![Vec::new(); count];
+    if count == 0 {
+        return days;
+    }
+    let last = first + chrono::Duration::days(count as i64 - 1);
     for (ci, c) in cals.iter().enumerate() {
         for e in c.events.iter() {
-            let touches = if e.all_day {
-                e.start < d1 && e.end > d0
-            } else {
-                (e.start >= d0 && e.start < d1) || (e.start < d0 && e.end > d0)
-            };
-            if touches {
-                v.push((ci, e.clone()));
+            // Only the days the event can touch (and that are shown), each checked exactly.
+            let mut day = e.start.date().max(first);
+            let hi = e.end.date().max(e.start.date()).min(last);
+            while day <= hi {
+                let (d0, d1) = (day.and_time(NaiveTime::MIN), (day + chrono::Duration::days(1)).and_time(NaiveTime::MIN));
+                let touches = if e.all_day { e.start < d1 && e.end > d0 } else { (e.start >= d0 && e.start < d1) || (e.start < d0 && e.end > d0) };
+                if touches {
+                    days[(day - first).num_days() as usize].push((ci, e));
+                }
+                day += chrono::Duration::days(1);
             }
         }
     }
-    v.sort_by(|a, b| b.1.all_day.cmp(&a.1.all_day).then(a.1.start.cmp(&b.1.start)).then(a.1.title.cmp(&b.1.title)));
-    v
+    for v in days.iter_mut() {
+        v.sort_by(|a, b| b.1.all_day.cmp(&a.1.all_day).then(a.1.start.cmp(&b.1.start)).then(a.1.title.cmp(&b.1.title)));
+    }
+    days
+}
+
+/// Owned copies, for the details view.
+fn own_events(evs: &[(usize, &crate::agenda::Occurrence)]) -> Vec<(usize, crate::agenda::Occurrence)> {
+    evs.iter().map(|(ci, e)| (*ci, (*e).clone())).collect()
 }
 
 /// "Sun" in the language in use.
@@ -1771,13 +1772,15 @@ fn agenda_month(ui: &mut Ui, cals: &[crate::agenda::CalView], open: &mut Option<
     }
     let lead = first.weekday().num_days_from_monday() as i64;
     let (grid, _) = ui.allocate_exact_size(egui::vec2(cw * 7.0, ch * 6.0), Sense::hover());
+    let grid_first = first - chrono::Duration::days(lead);
+    let day_lists = agenda_days(cals, grid_first, 42);
     for cell in 0..42i64 {
-        let day = first + chrono::Duration::days(cell - lead);
+        let day = grid_first + chrono::Duration::days(cell);
         if day.month() != m {
             continue;
         }
         let r = egui::Rect::from_min_size(Pos2::new(grid.min.x + cw * (cell % 7) as f32, grid.min.y + ch * (cell / 7) as f32), egui::vec2(cw, ch));
-        let evs = agenda_day_events(cals, day);
+        let evs = &day_lists[cell as usize];
         let resp = ui.interact(r, ui.id().with(("agenda-day", day)), Sense::click());
         if resp.hovered() && !evs.is_empty() {
             ui.painter().rect_filled(r.shrink(1.0), 4.0, crate::ink::white_alpha(22));
@@ -1789,7 +1792,7 @@ fn agenda_month(ui: &mut Ui, cals: &[crate::agenda::CalView], open: &mut Option<
         ui.painter().text(num_c, egui::Align2::CENTER_CENTER, day.day().to_string(), egui::FontId::proportional(12.5 * sc), if day == today { on_accent(acc, crate::ink::gray(255)) } else { crate::ink::gray(230) });
         // One dot per calendar with events that day (at most three).
         let mut seen: Vec<usize> = Vec::new();
-        for (ci, _) in &evs {
+        for (ci, _) in evs.iter() {
             if !seen.contains(ci) && seen.len() < 3 {
                 seen.push(*ci);
             }
@@ -1800,7 +1803,7 @@ fn agenda_month(ui: &mut Ui, cals: &[crate::agenda::CalView], open: &mut Option<
             ui.painter().circle_filled(Pos2::new(x, dy), 2.2, CAL_COLORS[ci % CAL_COLORS.len()]);
         }
         if resp.clicked() && !evs.is_empty() {
-            *open = Some((agenda_day_title(day), evs));
+            *open = Some((agenda_day_title(day), own_events(evs)));
         }
     }
 }
@@ -1830,13 +1833,14 @@ fn agenda_week(ui: &mut Ui, cals: &[crate::agenda::CalView], open: &mut Option<A
     let height = (ui.available_height() - 4.0).max(40.0);
     let (area, _) = ui.allocate_exact_size(egui::vec2(cw * 7.0, height), Sense::hover());
     let chip_h = 17.0 * sc;
+    let day_lists = agenda_days(cals, monday, 7);
     for i in 0..7 {
         let day = monday + chrono::Duration::days(i);
         let col = egui::Rect::from_min_size(Pos2::new(area.min.x + cw * i as f32, top), egui::vec2(cw, height));
         if i > 0 {
             ui.painter().line_segment([col.left_top(), col.left_bottom()], egui::Stroke::new(1.0_f32, crate::ink::white_alpha(18)));
         }
-        let evs = agenda_day_events(cals, day);
+        let evs = &day_lists[i as usize];
         // Day name and number (today highlighted); click = the whole day.
         let head = egui::Rect::from_min_size(col.min, egui::vec2(cw, 30.0));
         let hresp = ui.interact(head, ui.id().with(("agenda-wday", day)), Sense::click());
@@ -1848,7 +1852,7 @@ fn agenda_week(ui: &mut Ui, cals: &[crate::agenda::CalView], open: &mut Option<A
         ui.painter().text(Pos2::new(head.center().x, head.min.y + 8.0), egui::Align2::CENTER_CENTER, wd_abbr(day), egui::FontId::proportional(10.5 * sc), crate::ink::gray(205));
         ui.painter().text(Pos2::new(head.center().x, head.min.y + 21.0), egui::Align2::CENTER_CENTER, day.day().to_string(), egui::FontId::proportional(13.0 * sc), crate::ink::strong());
         if hresp.clicked() && !evs.is_empty() {
-            *open = Some((agenda_day_title(day), evs.clone()));
+            *open = Some((agenda_day_title(day), own_events(evs)));
         }
         // The events, as many as fit; then "+n".
         let fit = (((height - 34.0) / (chip_h + 2.0)).floor() as usize).max(1);
@@ -1862,7 +1866,7 @@ fn agenda_week(ui: &mut Ui, cals: &[crate::agenda::CalView], open: &mut Option<A
             let g = ui.painter().layout_no_wrap(text, egui::FontId::proportional(11.0 * sc), crate::ink::strong());
             ui.painter().with_clip_rect(r.shrink(2.0)).galley(Pos2::new(r.min.x + 3.0, r.center().y - g.size().y / 2.0), g, crate::ink::strong());
             if resp.clicked() {
-                *open = Some((agenda_day_title(day), vec![(*ci, e.clone())]));
+                *open = Some((agenda_day_title(day), vec![(*ci, (**e).clone())]));
             }
             resp.on_hover_text(&e.title);
         }
@@ -1871,7 +1875,7 @@ fn agenda_week(ui: &mut Ui, cals: &[crate::agenda::CalView], open: &mut Option<A
             let resp = ui.interact(r, ui.id().with(("agenda-more", day)), Sense::click());
             ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, format!("+{}", evs.len() - shown), egui::FontId::proportional(11.5 * sc), crate::ink::gray(if resp.hovered() { 255 } else { 200 }));
             if resp.clicked() {
-                *open = Some((agenda_day_title(day), evs.clone()));
+                *open = Some((agenda_day_title(day), own_events(evs)));
             }
         }
     }
@@ -3090,26 +3094,35 @@ static NETINFO_POLL: Poller = Poller::new();
 /// A shown system monitor wants the internet address (its setting is on).
 static PUBLIC_IP_WANTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The adapter that has a gateway (the one used for the internet): its name and IPv4 address.
-/// Read from Windows' adapter list only (no Wi-Fi calls, which would need location permission).
+/// Windows' IPv4 adapter list as a raw buffer (8-byte aligned) to walk as `IP_ADAPTER_ADDRESSES_LH`
+/// records; None when it can't be read. Shared by `read_local_address` and `read_addresses`.
 #[cfg(windows)]
-fn read_local_address() -> Option<(String, String)> {
-    use windows::Win32::NetworkManagement::IpHelper::{GetAdaptersAddresses, GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH};
-    use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
-    use windows::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
-    let flags = GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+fn adapters_buffer(flags: windows::Win32::NetworkManagement::IpHelper::GET_ADAPTERS_ADDRESSES_FLAGS) -> Option<Vec<u64>> {
+    use windows::Win32::NetworkManagement::IpHelper::{GetAdaptersAddresses, IP_ADAPTER_ADDRESSES_LH};
+    use windows::Win32::Networking::WinSock::AF_INET;
     let mut size: u32 = 16 * 1024;
-    let mut buf: Vec<u64> = Vec::new();
     for _ in 0..3 {
-        buf = vec![0u64; (size as usize).div_ceil(8)];
+        let mut buf = vec![0u64; (size as usize).div_ceil(8)];
         let r = unsafe { GetAdaptersAddresses(AF_INET.0 as u32, flags, None, Some(buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH), &mut size) };
         if r == 0 {
-            break;
+            return Some(buf);
         }
         if r != 111 {
             return None; // not ERROR_BUFFER_OVERFLOW: give up
         }
     }
+    None
+}
+
+/// The adapter that has a gateway (the one used for the internet): its name and IPv4 address.
+/// Read from Windows' adapter list only (no Wi-Fi calls, which would need location permission).
+#[cfg(windows)]
+fn read_local_address() -> Option<(String, String)> {
+    use windows::Win32::NetworkManagement::IpHelper::{GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH};
+    use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
+    use windows::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
+    let flags = GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    let buf = adapters_buffer(flags)?;
     unsafe {
         let mut a = buf.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
         while !a.is_null() {
@@ -3156,7 +3169,8 @@ fn read_netinfo() {
         info.public_at = None;
     } else {
         let due = match &prev.public_at {
-            Some((at, for_local)) => *for_local != local || at.elapsed() >= Duration::from_secs(30 * 60),
+            // A failed lookup (no address kept) is tried again after 5 minutes, not 30.
+            Some((at, for_local)) => *for_local != local || at.elapsed() >= Duration::from_secs(if prev.public.is_some() { 30 * 60 } else { 5 * 60 }),
             None => true,
         };
         if due {
@@ -3361,28 +3375,12 @@ fn read_bt_devices() -> Vec<(String, Option<u8>)> {
 /// switches, WSL), and not self-assigned addresses (169.254…: no network answered).
 #[cfg(windows)]
 fn read_addresses() -> Vec<(String, String, bool)> {
-    use windows::Win32::NetworkManagement::IpHelper::{GetAdaptersAddresses, GetIfEntry2, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH, MIB_IF_ROW2};
+    use windows::Win32::NetworkManagement::IpHelper::{GetIfEntry2, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH, MIB_IF_ROW2};
     use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
     use windows::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
     let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
-    let mut size: u32 = 16 * 1024;
-    let mut buf: Vec<u64> = Vec::new();
-    let mut ok = false;
-    for _ in 0..3 {
-        buf = vec![0u64; (size as usize).div_ceil(8)];
-        let r = unsafe { GetAdaptersAddresses(AF_INET.0 as u32, flags, None, Some(buf.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH), &mut size) };
-        if r == 0 {
-            ok = true;
-            break;
-        }
-        if r != 111 {
-            break; // not ERROR_BUFFER_OVERFLOW
-        }
-    }
     let mut out = Vec::new();
-    if !ok {
-        return out;
-    }
+    let Some(buf) = adapters_buffer(flags) else { return out };
     unsafe {
         let mut a = buf.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
         while !a.is_null() {

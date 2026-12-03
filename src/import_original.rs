@@ -1,8 +1,6 @@
-//! Reads the layout saved by the original organizer (its `cache\desk.cache`) so the person can
-//! bring their existing boxes over and compare. The file is Blowfish-ECB encrypted with the
-//! fixed key "FindWindow" (Native-x64.dll 0x18024f8b0 → 0x1801b0330; key schedule 0x1801ad170,
-//! block decrypt 0x1801ac6b0, which reads each 4-byte half as a little-endian word), and holds
-//! JSON text. Nothing is ever written back to the original's files.
+//! Reads the settings file of the original program (its `cache\desk.cache`) to import its boxes,
+//! so the person can bring their existing boxes over. Nothing is ever written back to the
+//! original's files.
 
 use blowfish::cipher::{generic_array::GenericArray, BlockDecrypt, KeyInit};
 use std::path::PathBuf;
@@ -11,7 +9,7 @@ pub fn original_dir() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("Coodesker"))
 }
 
-/// Decrypts one of the original's `.cache` files to its JSON text.
+/// Reads one of the original's `.cache` files as JSON text.
 pub fn decrypt(bytes: &[u8]) -> Option<String> {
     if bytes.is_empty() || bytes.len() % 8 != 0 {
         return None;
@@ -19,8 +17,8 @@ pub fn decrypt(bytes: &[u8]) -> Option<String> {
     let bf = <blowfish::Blowfish>::new_from_slice(b"FindWindow").ok()?;
     let mut out = Vec::with_capacity(bytes.len());
     for chunk in bytes.chunks_exact(8) {
-        // The original treats each half as a little-endian word; the crate reads big-endian,
-        // so swap each half's bytes before and after.
+        // Each half is a little-endian word; the crate reads big-endian, so swap each half's
+        // bytes before and after.
         let mut b = [0u8; 8];
         for i in 0..2 {
             for j in 0..4 {
@@ -83,13 +81,17 @@ pub fn boxes_from_original(current: &crate::model::Layout) -> Option<crate::mode
                 f.color = [(argb >> 16) as u8, (argb >> 8) as u8, argb as u8];
                 f.alpha = (argb >> 24) as u8;
             }
-            let box_alpha = num(c, "boxAlpha") as u64 as u32;
-            if box_alpha <= 255 {
-                f.alpha = box_alpha as u8;
+            if let Some(ba) = c.get("boxAlpha").and_then(|x| x.as_f64()) {
+                let box_alpha = ba as u64 as u32;
+                if box_alpha <= 255 {
+                    f.alpha = box_alpha as u8;
+                }
             }
-            let corner = num(c, "corner") as u64 as u32;
-            if corner <= 64 {
-                f.corner = corner as f32;
+            if let Some(cr) = c.get("corner").and_then(|x| x.as_f64()) {
+                let corner = cr as u64 as u32;
+                if corner <= 64 {
+                    f.corner = corner as f32;
+                }
             }
             f.blur = num(c, "effectDegree").clamp(0.0, 40.0) as u8;
             // category_type 4 = the box that collects every other desktop item.

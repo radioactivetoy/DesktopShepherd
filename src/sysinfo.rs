@@ -31,10 +31,15 @@ pub fn power_mode() -> Option<String> {
     use windows::core::GUID;
     use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
     use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
-    let mode = unsafe {
+    // powrprof.dll is loaded and the function looked up once; the pointer stays valid (the library is never unloaded).
+    type OverlayFn = extern "system" fn(*mut GUID) -> u32;
+    static OVERLAY_FN: std::sync::OnceLock<Option<OverlayFn>> = std::sync::OnceLock::new();
+    let f = (*OVERLAY_FN.get_or_init(|| unsafe {
         let lib = LoadLibraryW(w!("powrprof.dll")).ok()?;
         let f = GetProcAddress(lib, windows::core::s!("PowerGetEffectiveOverlayScheme"))?;
-        let f: extern "system" fn(*mut GUID) -> u32 = std::mem::transmute(f);
+        Some(std::mem::transmute::<unsafe extern "system" fn() -> isize, OverlayFn>(f))
+    }))?;
+    let mode = {
         let mut g = GUID::zeroed();
         if f(&mut g) != 0 {
             return None;

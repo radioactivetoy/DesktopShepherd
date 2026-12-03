@@ -67,6 +67,11 @@ fn read_all() -> Vec<DeskItem> {
 /// The Start menu programs known now (empty until the first read finishes); starts a read on a
 /// helper thread when there is none yet or it is 10 minutes old.
 pub fn list() -> std::sync::Arc<Vec<DeskItem>> {
+    // Turned off: no scan at all (the same empty list each time, so search caches stay valid).
+    if !enabled() {
+        static NONE: std::sync::OnceLock<std::sync::Arc<Vec<DeskItem>>> = std::sync::OnceLock::new();
+        return NONE.get_or_init(|| std::sync::Arc::new(Vec::new())).clone();
+    }
     let current = APPS.lock().ok().and_then(|g| g.clone());
     let stale = current.as_ref().map(|(t, _)| t.elapsed() >= Duration::from_secs(600)).unwrap_or(true);
     if stale && !BUSY.swap(true, std::sync::atomic::Ordering::SeqCst) {

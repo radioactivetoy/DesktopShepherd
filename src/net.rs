@@ -9,18 +9,61 @@ pub fn get_bytes(url: &str, max: usize) -> Result<Vec<u8>, String> {
 
 /// `get_bytes` with a total time budget: a server that trickles bytes can't hold the thread for
 /// ever (each single wait is also limited to 20 s).
-#[cfg(windows)]
 pub fn get_bytes_within(url: &str, max: usize, budget: std::time::Duration) -> Result<Vec<u8>, String> {
+    fetch(url, max, budget, true).map_err(|e| e.to_string())
+}
+
+/// Why a download failed, so a caller can word its own message (the `Display` text is plain English).
+#[derive(Debug)]
+pub enum NetError {
+    NotWeb,
+    NoHost,
+    NoSession,
+    Connect(String),
+    Prepare,
+    Send(String, String),
+    NoAnswer(String, String),
+    /// Server, path asked for, HTTP status.
+    Status(String, String, u32),
+    TooLong,
+    Interrupted,
+    TooBig,
+    #[cfg_attr(windows, allow(dead_code))] // only off Windows
+    Unavailable,
+}
+
+impl std::fmt::Display for NetError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NetError::NotWeb => write!(f, "not a web address"),
+            NetError::NoHost => write!(f, "the address has no server name"),
+            NetError::NoSession => write!(f, "Windows' web access could not start"),
+            NetError::Connect(h) => write!(f, "could not reach {h}"),
+            NetError::Prepare => write!(f, "could not prepare the request"),
+            NetError::Send(h, m) => write!(f, "could not reach {h} ({m})"),
+            NetError::NoAnswer(h, m) => write!(f, "no answer from {h} ({m})"),
+            NetError::Status(h, _, s) => write!(f, "{h} answered with error {s}"),
+            NetError::TooLong => write!(f, "the download took too long"),
+            NetError::Interrupted => write!(f, "the download was interrupted"),
+            NetError::TooBig => write!(f, "the download is too big"),
+            NetError::Unavailable => write!(f, "not available on this system"),
+        }
+    }
+}
+
+/// The download itself. `allow_http`: plain http:// is accepted (agenda links refuse it).
+#[cfg(windows)]
+pub fn fetch(url: &str, max: usize, budget: std::time::Duration, allow_http: bool) -> Result<Vec<u8>, NetError> {
     use windows::core::{HSTRING, PCWSTR};
     use windows::Win32::Networking::WinHttp::*;
     let url = url.trim();
     let Some((scheme, rest)) = url.split_once("://") else {
-        return Err("not a web address".into());
+        return Err(NetError::NotWeb);
     };
     let secure = match scheme.to_ascii_lowercase().as_str() {
         "https" | "webcal" | "webcals" => true,
-        "http" => false,
-        _ => return Err("not a web address".into()),
+        "http" if allow_http => false,
+        _ => return Err(NetError::NotWeb),
     };
     let rest = rest.split('#').next().unwrap_or("");
     let cut = rest.find(['/', '?']).unwrap_or(rest.len());
@@ -32,7 +75,7 @@ pub fn get_bytes_within(url: &str, max: usize, budget: std::time::Duration) -> R
         _ => (hostport, if secure { 443 } else { 80 }),
     };
     if host.is_empty() {
-        return Err("the address has no server name".into());
+        return Err(NetError::NoHost);
     }
     struct Handle(*mut core::ffi::c_void);
     impl Drop for Handle {
@@ -48,48 +91,51 @@ pub fn get_bytes_within(url: &str, max: usize, budget: std::time::Duration) -> R
         let agent = HSTRING::from(format!("DesktopShepherd/{}", env!("CARGO_PKG_VERSION")));
         let session = Handle(WinHttpOpen(&agent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0));
         if session.0.is_null() {
-            return Err("Windows' web access could not start".into());
+            return Err(NetError::NoSession);
         }
         let _ = WinHttpSetTimeouts(session.0, 20_000, 20_000, 20_000, 20_000);
         let connect = Handle(WinHttpConnect(session.0, &HSTRING::from(host), port, 0));
         if connect.0.is_null() {
-            return Err(format!("could not reach {host}"));
+            return Err(NetError::Connect(host.to_string()));
         }
         let flags = if secure { WINHTTP_FLAG_SECURE } else { WINHTTP_OPEN_REQUEST_FLAGS(0) };
         let request = Handle(WinHttpOpenRequest(connect.0, &HSTRING::from("GET"), &HSTRING::from(path.as_str()), PCWSTR::null(), PCWSTR::null(), std::ptr::null(), flags));
         if request.0.is_null() {
-            return Err("could not prepare the request".into());
+            return Err(NetError::Prepare);
         }
-        WinHttpSendRequest(request.0, None, None, 0, 0, 0).map_err(|e| format!("could not reach {host} ({})", e.message()))?;
-        WinHttpReceiveResponse(request.0, std::ptr::null_mut()).map_err(|e| format!("no answer from {host} ({})", e.message()))?;
+        WinHttpSendRequest(request.0, None, None, 0, 0, 0).map_err(|e| NetError::Send(host.to_string(), e.message().to_string()))?;
+        WinHttpReceiveResponse(request.0, std::ptr::null_mut()).map_err(|e| NetError::NoAnswer(host.to_string(), e.message().to_string()))?;
         let mut status: u32 = 0;
         let mut len = std::mem::size_of::<u32>() as u32;
         let _ = WinHttpQueryHeaders(request.0, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, PCWSTR::null(), Some(&mut status as *mut u32 as *mut _), &mut len, std::ptr::null_mut());
         if status != 200 {
-            return Err(format!("{host} answered with error {status}"));
+            return Err(NetError::Status(host.to_string(), path, status));
         }
         let mut body: Vec<u8> = Vec::new();
         let deadline = std::time::Instant::now() + budget;
         loop {
             if std::time::Instant::now() > deadline {
-                return Err("the download took too long".into());
+                return Err(NetError::TooLong);
             }
             let mut avail: u32 = 0;
-            if WinHttpQueryDataAvailable(request.0, &mut avail).is_err() || avail == 0 {
+            if WinHttpQueryDataAvailable(request.0, &mut avail).is_err() {
+                return Err(NetError::Interrupted);
+            }
+            if avail == 0 {
                 break;
             }
             let start = body.len();
             body.resize(start + avail as usize, 0);
             let mut read: u32 = 0;
             if WinHttpReadData(request.0, body[start..].as_mut_ptr() as *mut _, avail, &mut read).is_err() {
-                return Err("the download was interrupted".into());
+                return Err(NetError::Interrupted);
             }
             body.truncate(start + read as usize);
             if read == 0 {
                 break;
             }
             if body.len() > max {
-                return Err("the download is too big".into());
+                return Err(NetError::TooBig);
             }
         }
         Ok(body)
@@ -97,8 +143,8 @@ pub fn get_bytes_within(url: &str, max: usize, budget: std::time::Duration) -> R
 }
 
 #[cfg(not(windows))]
-pub fn get_bytes_within(_url: &str, _max: usize, _budget: std::time::Duration) -> Result<Vec<u8>, String> {
-    Err("not available on this system".into())
+pub fn fetch(_url: &str, _max: usize, _budget: std::time::Duration, _allow_http: bool) -> Result<Vec<u8>, NetError> {
+    Err(NetError::Unavailable)
 }
 
 /// `get_bytes` as text (at most 4 MB).

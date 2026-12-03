@@ -21,8 +21,10 @@ pub fn rank<'a>(items: impl IntoIterator<Item = &'a DeskItem>, query: &str, limi
             score(&name, &it.ext, &q).map(|s| (s, name, it))
         })
         .collect();
-    scored.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
-    scored.dedup_by(|a, b| a.2.path.eq_ignore_ascii_case(&b.2.path));
+    // Same order every time (score, name, then path), and each item once even if listed twice.
+    scored.sort_by(|a, b| (a.0, &a.1, &a.2.path).cmp(&(b.0, &b.1, &b.2.path)));
+    let mut seen = std::collections::HashSet::new();
+    scored.retain(|s| seen.insert(s.2.path.to_lowercase()));
     scored.truncate(limit);
     scored.into_iter().map(|(_, _, it)| it).collect()
 }
