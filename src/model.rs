@@ -124,6 +124,10 @@ pub struct Fence {
     pub hotkey: u8,
     /// A soft shadow under the box (a click-through window below it, see shadow.rs).
     pub shadow: bool,
+    /// Drop shadow size in percent of the standard size (50..250, default 100).
+    pub shadow_size: u8,
+    /// Drop shadow darkness in percent of the standard (25..200, default 100).
+    pub shadow_strength: u8,
     /// "Raised look": edge lighting and a sheen on the glass.
     #[serde(default)]
     pub raised: bool,
@@ -268,6 +272,8 @@ impl Default for Fence {
             overflow: 0,
             hotkey: 0,
             shadow: false,
+            shadow_size: 100,
+            shadow_strength: 100,
             raised: false,
             header_style: 0,
             title_align: 0,
@@ -314,6 +320,8 @@ impl Fence {
         self.tab_pos = o.tab_pos;
         self.overflow = o.overflow;
         self.shadow = o.shadow;
+        self.shadow_size = o.shadow_size;
+        self.shadow_strength = o.shadow_strength;
         self.raised = o.raised;
         self.header_style = o.header_style;
         self.title_align = o.title_align;
@@ -818,6 +826,8 @@ mod move_tests {
         src.blur = 33;
         src.text_color = [40, 50, 60];
         src.text_shadow = !src.text_shadow;
+        src.shadow_size = 180;
+        src.shadow_strength = 60;
         src.font = "Bahnschrift".into();
         src.title_size = 21.0;
         src.caption_size = 9.5;

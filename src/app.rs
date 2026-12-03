@@ -2054,7 +2054,7 @@ impl DeskApp {
                         self.ui.rounded.insert(id, 0);
                     }
                     // Optional drop shadow: its own window below the box (only exists while on).
-                    crate::shadow::sync(hw, fence.shadow, fence.corner);
+                    crate::shadow::sync(hw, fence.shadow, fence.corner, fence.shadow_size, fence.shadow_strength);
                     if fence.shadow {
                         crate::shadow::set_lift(hw, fence.hover_lift, self.ui.hot_boxes.contains(&id));
                     }
@@ -3320,12 +3320,13 @@ fn heading(ui: &mut egui::Ui, text: &str) {
 
 /// One aligned row of the Personalize window: name, slider, value.
 fn slider_row(ui: &mut egui::Ui, label: &str, value: String, slider: &mut dyn FnMut(&mut egui::Ui) -> bool) -> bool {
+    let (label_w, slider_w) = (70.0, 130.0);
     let mut changed = false;
     ui.horizontal(|ui| {
         ui.add_space(14.0);
-        let (lr, _) = ui.allocate_exact_size(Vec2::new(70.0, 30.0), Sense::hover());
+        let (lr, _) = ui.allocate_exact_size(Vec2::new(label_w, 30.0), Sense::hover());
         ui.painter().text(Pos2::new(lr.min.x, lr.center().y), egui::Align2::LEFT_CENTER, label, FontId::proportional(14.0), crate::theme::text());
-        ui.spacing_mut().slider_width = 130.0;
+        ui.spacing_mut().slider_width = slider_w;
         changed = slider(ui);
         ui.add_sized([40.0, 30.0], egui::Label::new(egui::RichText::new(value).size(13.0).color(crate::theme::soft())).halign(Align::Max));
     });
@@ -3720,6 +3721,12 @@ fn look_right(ui: &mut egui::Ui, fence: &mut Fence, actions: &mut Vec<Act>) -> b
                     dirty |= ui.checkbox(&mut fence.shadow, t("Drop shadow")).changed();
                     dirty |= ui.checkbox(&mut fence.raised, t("Raised look")).changed();
                 });
+                if fence.shadow {
+                    let sz = format!("{}%", fence.shadow_size);
+                    dirty |= slider_row(ui, t("Size"), sz, &mut |ui| ui.add(egui::Slider::new(&mut fence.shadow_size, 50..=250).step_by(5.0).show_value(false)).changed());
+                    let st = format!("{}%", fence.shadow_strength);
+                    dirty |= slider_row(ui, t("Intensity"), st, &mut |ui| ui.add(egui::Slider::new(&mut fence.shadow_strength, 25..=200).step_by(5.0).show_value(false)).changed());
+                }
                 let ts = format!("{}", fence.title_size.round());
                 dirty |= slider_row(ui, t("Title size"), ts, &mut |ui| ui.add(egui::Slider::new(&mut fence.title_size, 8.0..=32.0).step_by(1.0).show_value(false)).changed());
                 let cs = format!("{}", fence.caption_size.round());
@@ -5581,6 +5588,8 @@ fn sanitize(layout: &mut Layout) {
         f.title_size = fix(f.title_size, 8.0, 32.0, 13.0);
         f.caption_size = fix(f.caption_size, 7.0, 24.0, 12.0);
         f.icon_spacing = fix(f.icon_spacing, 0.0, 300.0, 0.0);
+        f.shadow_size = f.shadow_size.clamp(50, 250);
+        f.shadow_strength = f.shadow_strength.clamp(25, 200);
         if !f.font.is_empty() && !fv::FONTS.iter().any(|(n, _)| *n == f.font) {
             f.font.clear();
         }

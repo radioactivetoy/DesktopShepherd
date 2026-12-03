@@ -46,8 +46,8 @@ mod imp {
         alpha: u8,
     }
 
-    /// (box width, box height, corner radius bits, scale bits).
-    type Key = (i32, i32, u32, u32);
+    /// (box width, box height, corner radius bits, scale bits, size percent, strength percent).
+    type Key = (i32, i32, u32, u32, u32, u32);
 
     static SHADOWS: Mutex<Vec<(isize, Entry)>> = Mutex::new(Vec::new());
     /// Boxes that are faded out. Kept apart from SHADOWS: the fade can be set before the shadow exists.
@@ -201,7 +201,8 @@ mod imp {
 
     /// Draws the shadow picture and gives it to the layered window. The bitmap and DCs are freed
     /// right away (Windows keeps its own copy).
-    fn render(hwnd: isize, bw: i32, bh: i32, m: i32, corner_px: f32, scale: f32, at: (i32, i32), alpha: u8) -> bool {
+    #[allow(clippy::too_many_arguments)]
+    fn render(hwnd: isize, bw: i32, bh: i32, m: i32, corner_px: f32, scale: f32, strength: f32, at: (i32, i32), alpha: u8) -> bool {
         let (w, h) = (bw + 2 * m, bh + 2 * m);
         if w <= 0 || h <= 0 {
             return false;
@@ -218,9 +219,9 @@ mod imp {
         let (lcx, lcy) = ((m as f32 + bw as f32 / 2.0) / f, (m as f32 + bh as f32 / 2.0) / f);
         let (lhx, lhy, lr) = (bw as f32 / 2.0 / f, bh as f32 / 2.0 / f, r / f);
         let br = |v: f32| -> usize { if fi == 1 { (v * scale).round().max(1.0) as usize } else { (v * scale / f).round().max(1.0) as usize } };
-        let mut ab = layer(lw, lh, lcx, lcy, lhx, lhy, lr, 2.0 * scale / f, br(3.0), 0.28);
+        let mut ab = layer(lw, lh, lcx, lcy, lhx, lhy, lr, 2.0 * scale / f, br(3.0), (0.28 * strength).min(1.0));
         {
-            let a2 = layer(lw, lh, lcx, lcy, lhx, lhy, lr, 8.0 * scale / f, br(14.0), 0.22);
+            let a2 = layer(lw, lh, lcx, lcy, lhx, lhy, lr, 8.0 * scale / f, br(14.0), (0.22 * strength).min(1.0));
             for (p, q) in ab.iter_mut().zip(a2.iter()) {
                 *p = 1.0 - (1.0 - *p) * (1.0 - *q);
             }
@@ -302,7 +303,7 @@ mod imp {
 
     /// Brings the shadow of `b` in line with the box: creates / redraws / moves / removes it.
     /// UI thread only. `corner_pts` is the box's corner radius in points.
-    pub fn sync(b: isize, on: bool, corner_pts: f32) {
+    pub fn sync(b: isize, on: bool, corner_pts: f32, size_pct: u8, strength_pct: u8) {
         if !on {
             let Ok(mut all) = SHADOWS.lock() else { return };
             if let Some(i) = all.iter().position(|(k, _)| *k == b) {
@@ -321,9 +322,13 @@ mod imp {
             }
             let scale = (GetDpiForWindow(bh).max(96) as f32) / 96.0;
             let (bw, bht) = (wr.right - wr.left, wr.bottom - wr.top);
-            let m = margin_for(scale);
+            let size_pct = size_pct.clamp(10, 255) as u32;
+            let strength_pct = strength_pct.clamp(1, 255) as u32;
+            // Size scales the margin, blur radii and offsets (all derived from `eff`); at 100 it is `scale`.
+            let eff = if size_pct == 100 { scale } else { scale * size_pct as f32 / 100.0 };
+            let m = margin_for(eff);
             let corner_px = corner_pts * scale;
-            let key: Key = (bw, bht, corner_px.to_bits(), scale.to_bits());
+            let key: Key = (bw, bht, corner_px.to_bits(), scale.to_bits(), size_pct, strength_pct);
             // Step 1 (locked, quick): look the entry up, move it, or decide that a redraw is due.
             let hwnd = {
                 let Ok(mut all) = SHADOWS.lock() else { return };
@@ -389,7 +394,7 @@ mod imp {
             };
             // Step 2 (not locked): draw the picture and hand it to Windows.
             let (hwnd, alpha) = hwnd;
-            let ok = render(hwnd, bw, bht, m, corner_px, scale, (wr.left, wr.top), alpha);
+            let ok = render(hwnd, bw, bht, m, corner_px, eff, strength_pct as f32 / 100.0, (wr.left, wr.top), alpha);
             // Step 3 (locked): note the result.
             let Ok(mut all) = SHADOWS.lock() else { return };
             let Some(e) = find(&mut all, b) else { return };
@@ -495,7 +500,7 @@ mod imp {
         if let Ok(mut f) = FADED.lock() {
             f.retain(|k| *k != b);
         }
-        sync(b, false, 0.0);
+        sync(b, false, 0.0, 100, 100);
     }
 
     pub fn window_of(b: isize) -> Option<isize> {
@@ -509,7 +514,7 @@ pub use imp::{destroy, follow, restack, set_faded, set_lift, set_visible, sync, 
 
 #[cfg(not(windows))]
 mod stub {
-    pub fn sync(_b: isize, _on: bool, _corner_pts: f32) {}
+    pub fn sync(_b: isize, _on: bool, _corner_pts: f32, _size_pct: u8, _strength_pct: u8) {}
     pub fn set_lift(_b: isize, _on: bool, _hot: bool) {}
     pub fn follow(_b: isize, _x: i32, _y: i32) {}
     pub fn restack(_b: isize) {}
