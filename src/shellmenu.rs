@@ -393,6 +393,8 @@ thread_local! {
     static IN_MENU: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The app's main window (server side), to send results to and to notice it's gone.
     static MAIN: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+    /// The server's own window (server side), named as the sender of its messages.
+    static SELF_WND: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
     /// A menu built ahead (the mouse rests on an icon, or the right button went down): its request
     /// (without the look), when, and the menu. Shown at once if the click asks for the same.
     static PREPARED: RefCell<Option<(Vec<String>, std::time::Instant, Built)>> = const { RefCell::new(None) };
@@ -545,7 +547,11 @@ fn copy_data(to: isize, kind: usize, text: &str, timeout_ms: u32) -> bool {
     let wide: Vec<u16> = text.encode_utf16().collect();
     let cds = COPYDATASTRUCT { dwData: kind, cbData: (wide.len() * 2) as u32, lpData: wide.as_ptr() as *mut _ };
     let mut result = 0usize;
-    unsafe { SendMessageTimeoutW(HWND(to as *mut _), WM_COPYDATA, WPARAM(0), LPARAM(&cds as *const _ as isize), SMTO_ABORTIFHUNG, timeout_ms, Some(&mut result)).0 != 0 }
+    // The sender's window (the receiver checks it belongs to our exe): the server's own window, or
+    // on the app side the main window.
+    let from = SELF_WND.with(|s| s.get());
+    let from = if from != 0 { from } else { crate::runloop::main_hwnd() };
+    unsafe { SendMessageTimeoutW(HWND(to as *mut _), WM_COPYDATA, WPARAM(from as usize), LPARAM(&cds as *const _ as isize), SMTO_ABORTIFHUNG, timeout_ms, Some(&mut result)).0 != 0 }
 }
 
 /// The text of a WM_COPYDATA message (UTF-16).
@@ -561,8 +567,11 @@ unsafe fn copy_data_text(lp: LPARAM) -> Option<(usize, String)> {
 
 /// App side: a result from the server (the DesktopShepherd entry chosen). Called by the main
 /// window for WM_COPYDATA.
-pub fn on_app_copydata(lp: LPARAM) -> LRESULT {
+pub fn on_app_copydata(wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
+        if !crate::runloop::sender_is_us(wp) {
+            return LRESULT(0);
+        }
         if let Some((REQ_RESULT, text)) = copy_data_text(lp) {
             if let Some((code, path)) = text.split_once('\0') {
                 if let Ok(code) = code.parse::<u32>() {
@@ -597,6 +606,9 @@ unsafe extern "system" fn server_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -
     }
     match m {
         WM_COPYDATA => {
+            if !crate::runloop::sender_is_us(wp) {
+                return LRESULT(0);
+            }
             if let Some((kind, text)) = copy_data_text(lp) {
                 if kind == REQ_MENU || kind == REQ_WARM || kind == REQ_PREPARE {
                     let args: Vec<String> = text.split('\0').map(|s| s.to_string()).collect();
@@ -718,6 +730,7 @@ pub fn run_server(args: &[String]) -> i32 {
         let Ok(owner) = CreateWindowExW(WS_EX_TOOLWINDOW, SERVER_CLASS, w!("DesktopShepherd menu"), WS_POPUP, 0, 0, 0, 0, None, None, inst, None) else {
             return 0;
         };
+        SELF_WND.with(|s| s.set(owner.0 as isize));
         // Look every 5 s whether the app is still there.
         SetTimer(owner, 1, 5000, None);
         let mut msg = MSG::default();

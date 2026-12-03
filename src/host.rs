@@ -110,7 +110,7 @@ fn place_ime(hwnd: HWND, shared: &Mutex<Shared>, ime: Option<&egui::output::IMEO
 fn clipboard_get(h: HWND) -> Option<String> {
     use windows::Win32::Foundation::HGLOBAL;
     use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
-    use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+    use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
     const CF_UNICODETEXT: u32 = 13;
     unsafe {
         OpenClipboard(h).ok()?;
@@ -121,8 +121,10 @@ fn clipboard_get(h: HWND) -> Option<String> {
             if p.is_null() {
                 return None;
             }
+            // Never read past the memory block.
+            let max = (GlobalSize(mem) / 2).min(1 << 24);
             let mut n = 0usize;
-            while n < 1 << 24 && *p.add(n) != 0 {
+            while n < max && *p.add(n) != 0 {
                 n += 1;
             }
             let s = String::from_utf16_lossy(std::slice::from_raw_parts(p, n));

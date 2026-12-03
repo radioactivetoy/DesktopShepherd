@@ -954,7 +954,7 @@ impl DeskApp {
                 Act::ExportLayout => {
                     #[cfg(windows)]
                     {
-                        let text = serde_json::to_string_pretty(&self.layout).unwrap_or_default();
+                        let text = serde_json::to_string_pretty(&self.layout.for_sync()).unwrap_or_default();
                         let _ = std::thread::Builder::new().name("export-layout".into()).spawn(move || {
                             if let Some(p) = desktop::pick_file(true, t("Export layout"), "DesktopShepherd layout.json") {
                                 if let Err(e) = std::fs::write(&p, text) {
@@ -1372,8 +1372,8 @@ impl DeskApp {
             for req in requests {
                 let mut parts = req.split_whitespace();
                 let what = parts.next().unwrap_or("").to_string();
-                let x: f32 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(200.0);
-                let y: f32 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(200.0);
+                let x: f32 = parts.next().and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite() && v.abs() < 100_000.0).unwrap_or(200.0);
+                let y: f32 = parts.next().and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite() && v.abs() < 100_000.0).unwrap_or(200.0);
                 let s = desktop::system_scale();
                 let at = Pos2::new(x / s, y / s);
                 if what == "draw" {

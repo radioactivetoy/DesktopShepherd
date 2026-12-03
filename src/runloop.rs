@@ -85,9 +85,48 @@ pub fn take_draw_request() -> bool {
 /// A request from another copy of the program (see `take_new_requests`).
 pub fn push_new_request(s: String) {
     if let Ok(mut v) = NEW_REQUESTS.lock() {
-        v.push(s);
+        // Never let the queue grow without limit.
+        if v.len() < 50 {
+            v.push(s);
+        }
     }
     wake_after(Duration::ZERO);
+}
+
+/// Whether the window `wparam` (the sender of a WM_COPYDATA) belongs to a program running our own
+/// exe file. Other programs' messages are ignored.
+pub fn sender_is_us(wparam: WPARAM) -> bool {
+    use windows::core::PWSTR;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        GetCurrentProcessId, OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    if wparam.0 == 0 {
+        return false;
+    }
+    unsafe {
+        let mut pid = 0u32;
+        let tid = GetWindowThreadProcessId(HWND(wparam.0 as *mut _), Some(&mut pid));
+        if tid == 0 || pid == 0 {
+            return false;
+        }
+        if pid == GetCurrentProcessId() {
+            return true;
+        }
+        let Ok(me) = std::env::current_exe() else { return false };
+        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, PROCESS_NAME_FORMAT(0), PWSTR(buf.as_mut_ptr()), &mut len).is_ok();
+        let _ = CloseHandle(h);
+        if !ok {
+            return false;
+        }
+        let theirs = String::from_utf16_lossy(&buf[..(len as usize).min(buf.len())]);
+        let mine = me.to_string_lossy();
+        let norm = |s: &str| s.trim_start_matches("\\\\?\\").replace('/', "\\").to_lowercase();
+        norm(&theirs) == norm(&mine)
+    }
 }
 
 /// Box shortcuts pressed (1..9 = Ctrl+Alt+F2..F10; F1 is often taken by other tools) and the ones registered now.
@@ -441,13 +480,17 @@ unsafe extern "system" fn main_wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) 
         // The desktop's right-click menu started another copy, which hands its request over.
         WM_COPYDATA => {
             let cds = lp.0 as *const windows::Win32::System::DataExchange::COPYDATASTRUCT;
-            if !cds.is_null() && (*cds).dwData == 0xD5 && !(*cds).lpData.is_null() && (*cds).cbData <= 1024 {
-                let bytes = std::slice::from_raw_parts((*cds).lpData as *const u8, (*cds).cbData as usize);
-                push_new_request(String::from_utf8_lossy(bytes).to_string());
-                return LRESULT(1);
+            if !cds.is_null() && (*cds).dwData == 0xD5 {
+                // (No sender check: the desktop menu's helper sends this without a window. The
+                // request only makes an empty box, and its numbers are checked where it is read.)
+                if !(*cds).lpData.is_null() && (*cds).cbData <= 1024 {
+                    let bytes = std::slice::from_raw_parts((*cds).lpData as *const u8, (*cds).cbData as usize);
+                    push_new_request(String::from_utf8_lossy(bytes).to_string());
+                    return LRESULT(1);
+                }
             }
             // Otherwise: the menu server's answer (the DesktopShepherd entry chosen in Windows' menu).
-            crate::shellmenu::on_app_copydata(lp)
+            crate::shellmenu::on_app_copydata(wp, lp)
         }
         // Windows' accent colour or theme changed.
         0x0320 | WM_SETTINGCHANGE => {

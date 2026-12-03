@@ -161,7 +161,8 @@ fn download(url: &str) -> Result<String, String> {
     };
     let secure = match scheme.to_ascii_lowercase().as_str() {
         "https" | "webcal" | "webcals" => true,
-        "http" => false,
+        // Plain http would send the secret calendar address unencrypted.
+        "http" => return Err(crate::i18n::t("Calendar links must start with https://").into()),
         _ => return Err(crate::i18n::t("the link must start with https://, http:// or webcal://").into()),
     };
     let rest = rest.split('#').next().unwrap_or("");
@@ -477,10 +478,12 @@ fn parse_rule(v: &str) -> Option<Rule> {
 /// The start times of a repeating event, from its first start up to `to` (both the window and
 /// a safety limit end the walk).
 fn expand(start: NaiveDateTime, rule: &Rule, to: NaiveDateTime) -> Vec<NaiveDateTime> {
-    expand_with(start, rule, to, &mut Budget { occurrences: 20_000, steps: 20_000, hit: false })
+    expand_with(start, rule, start, to, &mut Budget { occurrences: 20_000, steps: 20_000, hit: false })
 }
 
-fn expand_with(start: NaiveDateTime, rule: &Rule, to: NaiveDateTime, budget: &mut Budget) -> Vec<NaiveDateTime> {
+/// Like `expand`, but only keeps (and charges the budget for) starts at or after `keep_from`;
+/// earlier ones still count towards COUNT.
+fn expand_with(start: NaiveDateTime, rule: &Rule, keep_from: NaiveDateTime, to: NaiveDateTime, budget: &mut Budget) -> Vec<NaiveDateTime> {
     let mut out = Vec::new();
     if rule.impossible {
         out.push(start);
@@ -500,6 +503,10 @@ fn expand_with(start: NaiveDateTime, rule: &Rule, to: NaiveDateTime, budget: &mu
             if emitted >= c {
                 return false;
             }
+        }
+        if t < keep_from {
+            emitted += 1;
+            return true;
         }
         if budget.occurrences == 0 {
             budget.hit = true;
@@ -790,9 +797,16 @@ pub fn parse_capped(text: &str, from: NaiveDate, to: NaiveDate) -> (Option<Strin
                 }
             },
         };
-        let title = get("SUMMARY").map(|p| unescape(&p.value)).filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "(no title)".into());
-        let location: std::sync::Arc<str> = get("LOCATION").map(|p| unescape(&p.value)).unwrap_or_default().trim().into();
-        let description: std::sync::Arc<str> = get("DESCRIPTION").map(|p| unescape_text(&p.value, true)).unwrap_or_default().trim().into();
+        // Cap the text sizes: a huge value would be cloned into every occurrence.
+        let cap = |s: String, max: usize| -> String {
+            match s.char_indices().nth(max) {
+                Some((i, _)) => s[..i].to_string(),
+                None => s,
+            }
+        };
+        let title = cap(get("SUMMARY").map(|p| unescape(&p.value)).filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "(no title)".into()), 300);
+        let location: std::sync::Arc<str> = cap(get("LOCATION").map(|p| unescape(&p.value)).unwrap_or_default(), 2000).trim().into();
+        let description: std::sync::Arc<str> = cap(get("DESCRIPTION").map(|p| unescape_text(&p.value, true)).unwrap_or_default(), 2000).trim().into();
         let uid = get("UID").map(|p| p.value.clone()).unwrap_or_default();
         let starts = match (get("RRULE").and_then(|p| parse_rule(&p.value)), get("RECURRENCE-ID")) {
             (Some(rule), None) => {
@@ -805,7 +819,9 @@ pub fn parse_capped(text: &str, from: NaiveDate, to: NaiveDate) -> (Option<Strin
                         }
                     }
                 }
-                expand_with(start, &rule, to_t + CDuration::days(1), &mut budget).into_iter().filter(|t| !ex.contains(t) && !moved.contains(&(uid.clone(), *t))).collect()
+                // Starts well before the window can't touch it (margin: length and zone shift).
+                let keep_from = from_t.checked_sub_signed(length + CDuration::days(2)).unwrap_or(start);
+                expand_with(start, &rule, keep_from, to_t + CDuration::days(1), &mut budget).into_iter().filter(|t| !ex.contains(t) && !moved.contains(&(uid.clone(), *t))).collect()
             }
             _ => {
                 if budget.occurrences == 0 {

@@ -26,6 +26,17 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
+      # The program reports the version in Cargo.toml; a release tagged otherwise would offer
+      # itself as an update forever.
+      - name: Tag matches the version in Cargo.toml
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          $want = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          $tag = $env:GITHUB_REF_NAME.TrimStart('v')
+          if ($tag -ne $want) { Write-Error "Tag $env:GITHUB_REF_NAME does not match Cargo.toml version $want"; exit 1 }
+          "OK: $tag"
+
       - name: Rust toolchain (1.100.0, MSVC; bump on purpose)
         run: |
           rustup toolchain install 1.100.0 --profile minimal

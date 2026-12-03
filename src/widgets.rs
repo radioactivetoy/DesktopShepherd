@@ -1510,7 +1510,17 @@ fn start_picture_load(path: String) {
     let p = path.clone();
     let spawned = std::thread::Builder::new().name("picture".into()).spawn(move || {
         let result = std::panic::catch_unwind(|| -> Result<egui::ColorImage, String> {
-            let img = image::open(&p).map_err(|e| tf("can't open the picture ({})", &[&e]))?;
+            // Size limits stop a tiny file that claims a gigantic picture from eating the memory.
+            let img = (|| -> Result<image::DynamicImage, String> {
+                let mut reader = image::ImageReader::open(&p).map_err(|e| e.to_string())?.with_guessed_format().map_err(|e| e.to_string())?;
+                let mut limits = image::Limits::default();
+                limits.max_image_width = Some(16384);
+                limits.max_image_height = Some(16384);
+                limits.max_alloc = Some(512 * 1024 * 1024);
+                reader.limits(limits);
+                reader.decode().map_err(|e| e.to_string())
+            })()
+            .map_err(|e| tf("can't open the picture ({})", &[&e]))?;
             // Only the small copy is kept: the full photo is dropped before the texture data is built.
             let small = if img.width().max(img.height()) > 1280 { img.thumbnail(1280, 1280) } else { img };
             let rgba = small.to_rgba8();
@@ -2581,15 +2591,22 @@ fn read_session(s: &windows::Media::Control::GlobalSystemMediaTransportControlsS
         None =>(|| -> Option<(u64, std::sync::Arc<egui::ColorImage>)> {
             use windows::Storage::Streams::DataReader;
             let stream = props.Thumbnail().ok()?.OpenReadAsync().ok()?.get().ok()?;
-            let size = stream.Size().ok()? as u32;
-            if size == 0 || size > 8 * 1024 * 1024 {
+            let size64 = stream.Size().ok()?;
+            if size64 == 0 || size64 > 8 * 1024 * 1024 {
                 return None;
             }
+            let size = size64 as u32;
             let reader = DataReader::CreateDataReader(&stream).ok()?;
             reader.LoadAsync(size).ok()?.get().ok()?;
             let mut buf = vec![0u8; size as usize];
             reader.ReadBytes(&mut buf).ok()?;
-            let img = image::load_from_memory(&buf).ok()?.thumbnail(256, 256).to_rgba8();
+            let mut reader = image::ImageReader::new(std::io::Cursor::new(&buf[..])).with_guessed_format().ok()?;
+            let mut limits = image::Limits::default();
+            limits.max_image_width = Some(16384);
+            limits.max_image_height = Some(16384);
+            limits.max_alloc = Some(512 * 1024 * 1024);
+            reader.limits(limits);
+            let img = reader.decode().ok()?.thumbnail(256, 256).to_rgba8();
             let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
             Some((key, std::sync::Arc::new(ci)))
         })(),

@@ -17,6 +17,8 @@ pub struct Release {
     pub setup_url: Option<String>,
     /// The release's list of SHA-256 checksums (SHA256SUMS.txt), if it has one.
     pub sums_url: Option<String>,
+    /// The signature of that list (SHA256SUMS.txt.sig), made with the project's private key.
+    pub sig_url: Option<String>,
     pub page: String,
 }
 
@@ -82,6 +84,59 @@ const DOWNLOADS: &str = "https://github.com/radioactivetoy/DesktopShepherd/relea
 const RELEASES: &str = "https://github.com/radioactivetoy/DesktopShepherd/releases/";
 const LATEST_PAGE: &str = "https://github.com/radioactivetoy/DesktopShepherd/releases/latest";
 const SUMS_NAME: &str = "SHA256SUMS.txt";
+const SIG_NAME: &str = "SHA256SUMS.txt.sig";
+
+/// The project's public key (ECDSA P-256, X then Y). Releases are signed on the owner's PC with
+/// the matching private key (`scripts/sign-release.ps1`), which never goes to GitHub, so a
+/// release changed by someone else (e.g. a stolen GitHub account) is never installed.
+const RELEASE_KEY: &str = "a4484fc507e8f0c7ba7497261917030621c6c8330c55447995810679012d37be\
+df69d45c3a3f45cdf18372613592745aa7231530a9d20b66295eb6a3e105e1e7";
+
+fn from_hex(s: &str) -> Option<Vec<u8>> {
+    let s = s.trim();
+    if s.len() % 2 != 0 || !s.is_ascii() {
+        return None;
+    }
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).ok()).collect()
+}
+
+/// Whether `sig` (64 bytes r‖s, as hex text) is the project key's signature of `data`.
+#[cfg(windows)]
+fn signed_by_project(data: &[u8], sig_hex: &str) -> bool {
+    use windows::core::w;
+    use windows::Win32::Security::Cryptography::{
+        BCryptCloseAlgorithmProvider, BCryptDestroyKey, BCryptImportKeyPair, BCryptOpenAlgorithmProvider, BCryptVerifySignature, BCRYPT_ALG_HANDLE,
+        BCRYPT_ECDSA_P256_ALGORITHM, BCRYPT_FLAGS, BCRYPT_KEY_HANDLE, BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS,
+    };
+    let (Some(key), Some(sig), Some(hash)) = (from_hex(RELEASE_KEY), from_hex(sig_hex), sha256(data)) else { return false };
+    if key.len() != 64 || sig.len() != 64 {
+        return false;
+    }
+    // BCRYPT_ECCKEY_BLOB: magic "ECS1" (P-256 public), key length 32, then X and Y.
+    let mut blob = Vec::with_capacity(72);
+    blob.extend_from_slice(&0x3153_4345u32.to_le_bytes());
+    blob.extend_from_slice(&32u32.to_le_bytes());
+    blob.extend_from_slice(&key);
+    unsafe {
+        let mut alg = BCRYPT_ALG_HANDLE::default();
+        if BCryptOpenAlgorithmProvider(&mut alg, BCRYPT_ECDSA_P256_ALGORITHM, None, BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS(0)).is_err() {
+            return false;
+        }
+        let mut k = BCRYPT_KEY_HANDLE::default();
+        let mut ok = false;
+        if BCryptImportKeyPair(alg, None, w!("ECCPUBLICBLOB"), &mut k, &blob, 0).is_ok() {
+            ok = BCryptVerifySignature(k, None, &hash, &sig, BCRYPT_FLAGS(0)).is_ok();
+            let _ = BCryptDestroyKey(k);
+        }
+        let _ = BCryptCloseAlgorithmProvider(alg, 0);
+        ok
+    }
+}
+
+#[cfg(not(windows))]
+fn signed_by_project(_data: &[u8], _sig_hex: &str) -> bool {
+    false
+}
 
 /// A version that is safe to put in a file name: only letters, digits, "." and "-", at most 40.
 fn clean_version(v: &str) -> Option<String> {
@@ -123,9 +178,9 @@ fn find_sum(sums: &str, name: &str) -> Option<String> {
     })
 }
 
-/// SHA-256 of some bytes as lowercase hex (Windows' own crypto library).
+/// SHA-256 of some bytes (Windows' own crypto library).
 #[cfg(windows)]
-fn sha256_hex(data: &[u8]) -> Option<String> {
+fn sha256(data: &[u8]) -> Option<[u8; 32]> {
     use windows::Win32::Security::Cryptography::{BCryptCloseAlgorithmProvider, BCryptHash, BCryptOpenAlgorithmProvider, BCRYPT_ALG_HANDLE, BCRYPT_OPEN_ALGORITHM_PROVIDER_FLAGS, BCRYPT_SHA256_ALGORITHM};
     unsafe {
         let mut alg = BCRYPT_ALG_HANDLE::default();
@@ -135,13 +190,18 @@ fn sha256_hex(data: &[u8]) -> Option<String> {
         let mut out = [0u8; 32];
         let r = BCryptHash(alg, None, data, &mut out);
         let _ = BCryptCloseAlgorithmProvider(alg, 0);
-        r.is_ok().then(|| out.iter().map(|b| format!("{b:02x}")).collect())
+        r.is_ok().then_some(out)
     }
 }
 
 #[cfg(not(windows))]
-fn sha256_hex(_data: &[u8]) -> Option<String> {
+fn sha256(_data: &[u8]) -> Option<[u8; 32]> {
     None
+}
+
+/// SHA-256 of some bytes as lowercase hex.
+fn sha256_hex(data: &[u8]) -> Option<String> {
+    sha256(data).map(|h| h.iter().map(|b| format!("{b:02x}")).collect())
 }
 
 fn fetch_latest() -> Result<Release, String> {
@@ -166,8 +226,9 @@ fn fetch_latest() -> Result<Release, String> {
     };
     let setup_url = asset(&setup_name(&version));
     let sums_url = asset(SUMS_NAME);
+    let sig_url = asset(SIG_NAME);
     let page = v["html_url"].as_str().filter(|p| good_page(p)).unwrap_or(LATEST_PAGE).to_string();
-    Ok(Release { version, setup_url, sums_url, page })
+    Ok(Release { version, setup_url, sums_url, sig_url, page })
 }
 
 /// Checks in the background if the last check is older than `every` (or `force`).
@@ -283,15 +344,24 @@ fn install_now(rel: Release) {
     };
     if !(bytes.len() > 100_000 && bytes.starts_with(b"MZ")) {
         set_note(Some(crate::i18n::t("The downloaded file is not a program; opening the release page instead.").to_string()));
+        open_page(&rel.page);
         return;
     }
-    // The release's list of checksums must be there and must agree; otherwise nothing is run.
-    let expected = rel
-        .sums_url
-        .as_deref()
-        .filter(|u| is_release_asset(u, SUMS_NAME))
-        .and_then(|u| crate::net::get_bytes_within(u, 64 * 1024, Duration::from_secs(60)).ok())
-        .and_then(|b| find_sum(&String::from_utf8_lossy(&b), &setup_name(&version)));
+    // The release's list of checksums must be there, signed with the project's own key, and
+    // must agree; otherwise nothing is run.
+    let fetch = |u: &Option<String>, name: &str| {
+        u.as_deref().filter(|u| is_release_asset(u, name)).and_then(|u| crate::net::get_bytes_within(u, 64 * 1024, Duration::from_secs(60)).ok())
+    };
+    let sums = fetch(&rel.sums_url, SUMS_NAME);
+    let sig = fetch(&rel.sig_url, SIG_NAME);
+    let signed = match (&sums, &sig) {
+        (Some(s), Some(g)) => signed_by_project(s, &String::from_utf8_lossy(g)),
+        _ => false,
+    };
+    if !signed {
+        crate::storage::log_line("update: the release's checksum list is missing or not signed by the project");
+    }
+    let expected = sums.filter(|_| signed).and_then(|b| find_sum(&String::from_utf8_lossy(&b), &setup_name(&version)));
     let verified = match (expected, sha256_hex(&bytes)) {
         (Some(want), Some(got)) => want == got,
         _ => false,
@@ -376,6 +446,18 @@ mod tests {
     #[test]
     fn sha256_matches_known_value() {
         assert_eq!(sha256_hex(b"abc").as_deref(), Some("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn only_the_project_key_signature_is_accepted() {
+        // Signed on the owner's PC with the release key (scripts/sign-release.ps1 does the same).
+        let data = b"abc  DesktopShepherd-Setup-9.9.9.exe\n";
+        let sig = "494106a8975b506d14c7208490d498f1a79264bd1a1ec7eb73accf75f1314999e6b02fcae11aa113c08e3dbc0ef798dc563794e8ad6f3922f0de777eba6288f0";
+        assert!(signed_by_project(data, sig));
+        assert!(!signed_by_project(b"abd  DesktopShepherd-Setup-9.9.9.exe\n", sig));
+        assert!(!signed_by_project(data, &sig.replace("4941", "4942")));
+        assert!(!signed_by_project(data, "nonsense"));
     }
 }
 

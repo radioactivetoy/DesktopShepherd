@@ -484,6 +484,30 @@ fn in_start_menu(p: &std::path::Path) -> bool {
     })
 }
 
+/// Whether the item ID list at `off` inside a `size`-byte block ends (0 terminator) within the
+/// block. The data comes from another process, so nothing in it is trusted.
+fn pidl_fits(base: *const u8, size: usize, off: usize) -> bool {
+    if base.is_null() || off >= size {
+        return false;
+    }
+    let mut pos = off;
+    for _ in 0..512 {
+        if pos.checked_add(2).map_or(true, |e| e > size) {
+            return false;
+        }
+        let cb = unsafe { std::ptr::read_unaligned(base.add(pos) as *const u16) } as usize;
+        if cb == 0 {
+            return true;
+        }
+        // An item has at least its 2-byte size field.
+        if cb < 2 || pos + cb > size {
+            return false;
+        }
+        pos += cb;
+    }
+    false
+}
+
 /// Makes a shortcut in `dir` for each item a drop names only by Windows' item IDs (apps dragged
 /// from Start, Store apps), named like the item. Returns the shortcuts made.
 fn links_from_ids(data: &IDataObject, dir: &str) -> Vec<PathBuf> {
@@ -502,10 +526,10 @@ fn links_from_ids(data: &IDataObject, dir: &str) -> Vec<PathBuf> {
             // CIDA: count, then (count + 1) offsets: the parent folder's ID, then each item's.
             let count = *(base as *const u32) as usize;
             let offsets = std::slice::from_raw_parts((base as *const u32).add(1), (count + 1).min((size / 4).saturating_sub(1)));
-            if offsets.len() == count + 1 && count > 0 && count < 1000 {
+            if offsets.len() == count + 1 && count > 0 && count < 1000 && pidl_fits(base, size, offsets[0] as usize) {
                 let parent = base.add(offsets[0] as usize) as *const ITEMIDLIST;
                 for off in &offsets[1..] {
-                    if *off as usize >= size {
+                    if !pidl_fits(base, size, *off as usize) {
                         continue;
                     }
                     let full = ILCombine(Some(parent), Some(base.add(*off as usize) as *const ITEMIDLIST));
