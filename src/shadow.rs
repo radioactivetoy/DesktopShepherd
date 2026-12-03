@@ -71,8 +71,10 @@ mod imp {
         DefWindowProcW(h, m, wp, lp)
     }
 
+    /// Room around the box for the whole soft edge: the wide layer is moved down 8 and blurred
+    /// 3 times with radius 14, so it reaches about 8 + 3 × 14 = 50 (in points × size), and isn't cut off.
     fn margin_for(scale: f32) -> i32 {
-        (24.0 * scale).round().max(1.0) as i32
+        (50.0 * scale).round().max(1.0) as i32
     }
 
     fn create_window() -> Option<isize> {
@@ -247,11 +249,15 @@ mod imp {
             if let (Ok(bmp), false) = (bmp, bits.is_null()) {
                 let px = std::slice::from_raw_parts_mut(bits as *mut u32, (w * h) as usize);
                 let (cx, cy) = (m as f32 + bw as f32 / 2.0, m as f32 + bh as f32 / 2.0);
+                // The cut-out under the box stops 1.5 px inside its edge: the shadow runs on under the
+                // box's soft border, so no light line shows between the two.
+                let inset = 1.5f32;
+                let (ihx, ihy, ir) = ((bw as f32 / 2.0 - inset).max(0.0), (bh as f32 / 2.0 - inset).max(0.0), (r - inset).max(0.0));
                 for y in 0..h as usize {
                     for x in 0..w as usize {
                         let i = y * w as usize + x;
                         // Fully transparent under the box itself.
-                        let inside = rr_cover(x as f32 + 0.5, y as f32 + 0.5, cx, cy, bw as f32 / 2.0, bh as f32 / 2.0, r);
+                        let inside = rr_cover(x as f32 + 0.5, y as f32 + 0.5, cx, cy, ihx, ihy, ir);
                         if inside >= 1.0 {
                             px[i] = 0;
                             continue;
