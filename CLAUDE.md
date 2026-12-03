@@ -154,10 +154,11 @@ is no smaller, so the debug build, which is opt-level 3, is fine for daily use.)
 - Releases: `.github/workflows/release.yml` (tag vX.Y.Z = GitHub Release with installer and
   portable zip; built with MSVC on GitHub, so this PC's GNU workarounds don't apply there).
   Release process: bump `version` in Cargo.toml (the workflow refuses a tag that doesn't match),
-  write `docs/release-notes/<tag>.md`, push the tag, and when the workflow has finished run
-  `.\scripts\sign-release.ps1 <tag>` (signs SHA256SUMS.txt with the owner's private key in
-  `%USERPROFILE%\DesktopShepherd-signing\`, never in the repo; without the signature the in-app
-  updater won't install the release), then run `gh release edit <tag> --title "DesktopShepherd 1.0 RC N" --notes-file
+  write `docs/release-notes/<tag>.md`, push the tag, and when the workflow has finished check the
+  release has SHA256SUMS.txt.sig (the publish job signs it with the repository secret
+  RELEASE_SIGNING_KEY; without it the in-app updater won't install the release; the key's backup is
+  in `%USERPROFILE%\DesktopShepherd-signing\` and `.\scripts\sign-release.ps1 <tag>` signs by hand
+  if needed), then run `gh release edit <tag> --title "DesktopShepherd X.Y.Z" --notes-file
   docs/release-notes/<tag>.md --prerelease=false --latest` (beta/rc tags start as pre-releases).
 - winget → `packaging/winget/` (manifests, `make-manifest.ps1`, README).
 - Microsoft Store (MSIX) → `packaging/msix/` (`AppxManifest.xml` with the Partner Center identity, `make-msix.ps1`;

@@ -118,6 +118,27 @@ jobs:
           name: DesktopShepherd
           path: out
 
+      # The in-app updater only installs a release whose checksum list carries the project's
+      # signature (ECDSA P-256; public key in src/update.rs). The private key is the repository
+      # secret RELEASE_SIGNING_KEY (PEM), used only here, in the publish job, which runs no build.
+      - name: Sign the checksum list
+        shell: pwsh
+        env:
+          SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          if (-not $env:SIGNING_KEY) { Write-Error "Secret RELEASE_SIGNING_KEY is missing"; exit 1 }
+          $ecdsa = [System.Security.Cryptography.ECDsa]::Create()
+          $ecdsa.ImportFromPem($env:SIGNING_KEY)
+          $sums = [IO.File]::ReadAllBytes("out/SHA256SUMS.txt")
+          $sig = $ecdsa.SignData($sums, [System.Security.Cryptography.HashAlgorithmName]::SHA256)
+          if (-not $ecdsa.VerifyData($sums, $sig, [System.Security.Cryptography.HashAlgorithmName]::SHA256)) { Write-Error "Signature check failed"; exit 1 }
+          # It must be the key the app knows.
+          $p = $ecdsa.ExportParameters($false)
+          $pub = (($p.Q.X + $p.Q.Y) | ForEach-Object { $_.ToString('x2') }) -join ''
+          if ($pub -ne 'a4484fc507e8f0c7ba7497261917030621c6c8330c55447995810679012d37bedf69d45c3a3f45cdf18372613592745aa7231530a9d20b66295eb6a3e105e1e7') { Write-Error "RELEASE_SIGNING_KEY is not the key built into the app"; exit 1 }
+          Set-Content -Path out/SHA256SUMS.txt.sig -Value (($sig | ForEach-Object { $_.ToString('x2') }) -join '') -NoNewline -Encoding ascii
+          "Signed SHA256SUMS.txt"
+
       - name: Publish release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
