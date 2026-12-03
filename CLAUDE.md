@@ -153,8 +153,11 @@ is no smaller, so the debug build, which is opt-level 3, is fine for daily use.)
 - Snapping (incl. optional grid) → `src/snap.rs` (+ `snap_targets` in `app.rs`).
 - Releases: `.github/workflows/release.yml` (tag vX.Y.Z = GitHub Release with installer and
   portable zip; built with MSVC on GitHub, so this PC's GNU workarounds don't apply there).
-  Release process: write `docs/release-notes/<tag>.md`, push the tag, and when the workflow has
-  finished run `gh release edit <tag> --title "DesktopShepherd 1.0 RC N" --notes-file
+  Release process: bump `version` in Cargo.toml (the workflow refuses a tag that doesn't match),
+  write `docs/release-notes/<tag>.md`, push the tag, and when the workflow has finished run
+  `.\scripts\sign-release.ps1 <tag>` (signs SHA256SUMS.txt with the owner's private key in
+  `%USERPROFILE%\DesktopShepherd-signing\`, never in the repo; without the signature the in-app
+  updater won't install the release), then run `gh release edit <tag> --title "DesktopShepherd 1.0 RC N" --notes-file
   docs/release-notes/<tag>.md --prerelease=false --latest` (beta/rc tags start as pre-releases).
 - winget → `packaging/winget/` (manifests, `make-manifest.ps1`, README).
 - Microsoft Store (MSIX) → `packaging/msix/` (`AppxManifest.xml` with the Partner Center identity, `make-msix.ps1`;
