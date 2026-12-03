@@ -1,6 +1,6 @@
-# Status (1.0.11, 2026-12-02)
+# Status (1.0.12, 2026-12-03)
 
-Current version: **1.0.11** (1.0.0 was the first stable release; tags v0.2.0-beta.1..5, v1.0.0-rc.1..3 before it).
+Current version: **1.0.12** (1.0.0 was the first stable release; tags v0.2.0-beta.1..5, v1.0.0-rc.1..3 before it).
 v1.0.0-rc.1, rc.2 and rc.3. The workflow (read-only build job + separate publish job, actions
 pinned to SHAs, Rust 1.100.0) publishes the Setup exe, the Portable zip and `SHA256SUMS.txt`, and
 marks beta and rc tags as pre-releases. Release notes live in `docs/release-notes/<tag>.md`; after
@@ -78,6 +78,17 @@ Location permission, shows a hint when denied) and the public address (api.ipify
 every 30 min or when the local address changes). Idle CPU with a system monitor shown: ~0.07 %.
 1.0.11: timer buttons drawn and centred (`timer::pill`), readable on any wallpaper; wallpaper tint uses a
 half-dark shade under white text. README overview / widgets screenshots retaken from a demo.
+1.0.12 (2026-12-03): full code review fixes. Safety: paste into a vanished folder does nothing; undo
+restores exact names and only recycles what the operation made; folder-box drops go to the shown
+subfolder; restored/synced layouts keep pages and this PC's own settings; Personalize Cancel keeps
+widget content; timers ring when not drawn (`timer::ring_due`). Signed updates: SHA256SUMS.txt.sig,
+ECDSA P-256 checked with CNG (`update::signed_by_project`), signed by `scripts/sign-release.ps1` with
+the owner's key; the workflow checks tag = Cargo.toml version. CIDA / clipboard bounds checks,
+WM_COPYDATA sender check for menu-server messages, https-only calendars, image size limits.
+Perf: calendar day buckets, reduced-resolution big shadows, one IDesktopWallpaper, shared
+`net::fetch`. Shadow size/intensity per box (Depth section of Personalize); widget accents follow the
+wallpaper shade (`ink::accent_or`) and colours darken on bright backdrops (`ink::adapt`). Removed
+--composition-trial and --dump-original.
 The Laptop status widget is now "Computer" (still saved as "laptop"): lines chosen in its settings
 (`COMPUTER_LINES`), computer name, uptime and Windows version added; no battery line on PCs without one. Bluetooth devices (classic and Low Energy) and their batteries
 come from Windows' device list (`read_bt_devices`, once a minute; the old battery query never worked: its
