@@ -121,7 +121,7 @@ smaller, so the debug build, which is opt-level 3, is fine for daily use.)
 
 - Adaptive text (dark ink on bright wallpapers) → `src/backdrop.rs` (wallpaper brightness grid per
   monitor, helper thread) + `src/ink.rs` (palette for text drawn on boxes; `ink::set` per box in
-  the box loop of `src/app/mod.rs`). New text/line colours on boxes must use `ink::` (or `ink::adapt`,
+  the box loop of `show_fences` in `src/app/boxes.rs`; the dark/light decision is the pure `decide_ink` there: on above 0.60, off below 0.50, at night seen through the tint; the maps are `InkCache` = `self.ink` in mod.rs). New text/line colours on boxes must use `ink::` (or `ink::adapt`,
   which darkens colours on bright backdrops). Widget accents use `ink::accent_or(default)`; the box
   loop sets it per box with `ink::set_accent` (the wallpaper's intense shade when the box takes its
   colours from the wallpaper).
@@ -154,13 +154,13 @@ smaller, so the debug build, which is opt-level 3, is fine for daily use.)
   `presets_row` in `src/app/personalize.rs` (clickable mini boxes; applying one keeps the box's own picture, `apply_look_entry`).
 - Picture behind the icons (`Fence.bg_image`, `bg_dim`, `bg_blur`) → `src/boxpic.rs`: helper thread decodes with the same limits as the
   Picture widget, shrinks to the box (size bucket of 256 px, cap 2048; 512 px when softened) and blurs once; `sync` (called per box in
-  the pass loop in `src/app/mod.rs`) makes the one texture per box in `UiState.box_pics` and frees it when the box is hidden / on another page /
+  the pass loop in `src/app/boxes.rs`) makes the one texture per box in `UiState.box_pics` and frees it when the box is hidden / on another page /
   paused; drawn by `fence_layout::paint_box_picture` (rounded mesh, cover, dimmed by vertex colour); its average brightness (dim
-  applied, `picture_brightness`) replaces the wallpaper reading for the box's adaptive text (`ink_pic` in `src/app/mod.rs`). Chooser:
+  applied, `picture_brightness`) replaces the wallpaper reading for the box's adaptive text (`self.ink.pic`, see `src/app/boxes.rs`). Chooser:
   `picture_options` in `look_left` (file picker on its own thread, `boxpic::start_choose`).
 - Quick search → `src/search.rs` (ranking, unit tests) + `show_search` in `src/app/search_ui.rs`; the shortcut
   is in `runloop.rs` (`SEARCH_HOTKEYS`, `take_search_request`).
-- Drop shadow -> `src/shadow.rs`: separate click-through layered window under each box, only exists when `Fence.shadow` is on (synced from the box pass in `src/app/mod.rs`, restacked in `desktop::send_to_bottom`). Per-box size and intensity: `Fence.shadow_size` /
+- Drop shadow -> `src/shadow.rs`: separate click-through layered window under each box, only exists when `Fence.shadow` is on (synced from the box pass in `src/app/boxes.rs`, restacked in `desktop::send_to_bottom`). Per-box size and intensity: `Fence.shadow_size` /
   `shadow_strength` (percent, default 100); Personalize "Depth" section shows them as 0..100 sliders
   mapped to 50..400 % and 25..300 %.
 - Corner rounding: anything that rounds or clips to the box shape (egui painting, glass clip in `host.rs`, drop shadow, picture,
@@ -203,6 +203,6 @@ smaller, so the debug build, which is opt-level 3, is fine for daily use.)
   `resize_to` in the widget data) and `assets/meteocons/` (PNG icons, embedded with `include_bytes!`).
 - App icon → `assets/icon` (ico built from the icon-1024 cut-out + `icon-small.svg` for ≤24 px), embedded by
   `build.rs` on MSVC (rc.exe); runtime HICONs from the PNGs (`src/appicon.rs`), tray icon from icon-32.png.
-- Pausing for full-screen apps / maximized windows / screen off or lock -> `desktop::poll_fullscreen`, `runloop::set_hotkeys_paused`, `runloop::display_asleep`, per-box check in `src/app/mod.rs` (`occ_rect`, `occluded`).
-- Files of `src/app/` beyond mod.rs: `toasts.rs` (undo / update / updates-ask / note toasts), `style.rs` (`setup_style`, accent colour, `make_tray`, `TrayCmd`, the `icon` glyph consts), `rename.rs` (F2 rename: `start_rename`, `finish_rename`, `show_rename`, `rename_in_place`), `file_actions.rs` (paste, delete, create new, undo, `selected_paths`, `item_menu_parts`, `item_homes`), `search_ui.rs` (quick search window, search / Recent widgets, type to jump), `settings_pages.rs` (Settings window pages, `rules_editor`), `fence_logic.rs` (small pure decision rules of the box window with unit tests: click selection, drop key mapping, icon size steps, paging, reorder, resize, page count).
+- Pausing for full-screen apps / maximized windows / screen off or lock -> `desktop::poll_fullscreen`, `runloop::set_hotkeys_paused`, `runloop::display_asleep`, per-box check in `src/app/boxes.rs` (`box_is_hidden_from_view`, `occ_rect`, `occluded`).
+- Files of `src/app/` beyond mod.rs: `toasts.rs` (undo / update / updates-ask / note toasts), `style.rs` (`setup_style`, accent colour, `make_tray`, `TrayCmd`, the `icon` glyph consts), `rename.rs` (F2 rename: `start_rename`, `finish_rename`, `show_rename`, `rename_in_place`), `file_actions.rs` (paste, delete, create new, undo, `selected_paths`, `item_menu_parts`, `item_homes`), `search_ui.rs` (quick search window, search / Recent widgets, type to jump), `settings_pages.rs` (Settings window pages: `page_settings` builds a `SettingsView`, calls one free `settings_*` section function each (general, desktop, monitors, auto_tabs, computer, sync, updates, backups) which report what the app must do in `SettingsOut`, applied in `apply_settings_outcome`; also `rules_editor`), `boxes.rs` (`show_fences`: the per-pass box loop and its tested helpers `desk_revision`, `night_state`, `box_is_hidden_from_view`, `box_look`, `decide_ink`, `fade_target`; inside the loop no helper takes `self`), `fence_logic.rs` (small pure decision rules of the box window with unit tests: click selection, drop key mapping, icon size steps, paging, reorder, resize, page count).
 - Next suggested work: see "Improvement ideas" in `docs/STATUS.md`.
