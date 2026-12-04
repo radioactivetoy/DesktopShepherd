@@ -1,0 +1,863 @@
+use super::*;
+
+/// "HH:MM" (or "HH") typed in a time box, as minutes after midnight.
+pub(super) fn parse_clock(s: &str) -> Option<f64> {
+    let s = s.trim();
+    let (h, m) = match s.split_once([':', '.']) {
+        Some((h, m)) => (h.trim().parse::<u32>().ok()?, m.trim().parse::<u32>().ok()?),
+        None => (s.parse::<u32>().ok()?, 0),
+    };
+    (h < 24 && m < 60).then_some((h * 60 + m) as f64)
+}
+
+/// A time of day (minutes after midnight) as an editable "HH:MM" drag box.
+pub(super) fn clock_box(ui: &mut egui::Ui, minutes: &mut u16) -> bool {
+    ui.add(
+        egui::DragValue::new(minutes)
+            .range(0..=24 * 60 - 1)
+            .speed(1.0)
+            .custom_formatter(|v, _| format!("{:02}:{:02}", v as u32 / 60, v as u32 % 60))
+            .custom_parser(parse_clock),
+    )
+    .changed()
+}
+
+impl DeskApp {
+    pub(super) fn show_manager(&mut self, ctx: &egui::Context) {
+        if self.screenshot {
+            // Check picture: the run loop draws the root context off-screen (see runloop.rs).
+            self.manager_contents(ctx);
+            return;
+        }
+        let mut close = false;
+        // The settings window is a DirectX window drawn like the boxes.
+        #[cfg(windows)]
+        if let Some(mut hosts) = self.hosts.take() {
+            let s = desktop::system_scale();
+            let [sw, sh] = desktop::primary_screen_points();
+            let (w, h) = (1100.0_f32.min(sw - 40.0), 680.0_f32.min(sh - 80.0));
+            let (x, y) = (((sw - w) / 2.0).max(0.0), ((sh - h) / 2.0).max(0.0));
+            let rect_px = [(x * s) as i32, (y * s) as i32, (w * s) as i32, (h * s) as i32];
+            let force = self.panel_force;
+            hosts.panel(SETTINGS_PANEL, crate::host::PanelKind::Settings, "DesktopShepherd", rect_px, false, force, |pctx| {
+                if pctx.input(|i| i.viewport().close_requested()) {
+                    close = true;
+                }
+                self.manager_contents(pctx);
+            });
+            if std::mem::take(&mut self.focus_settings) {
+                hosts.apply(SETTINGS_PANEL, &ViewportCommand::Focus);
+            }
+            if close {
+                hosts.close_panel(SETTINGS_PANEL);
+                self.manager_open = false;
+            }
+            self.hosts = Some(hosts);
+        }
+    }
+
+    pub(super) fn manager_contents(&mut self, ctx: &egui::Context) {
+        {
+            egui::TopBottomPanel::top("mgr-top").frame(egui::Frame::new().fill(crate::theme::bar()).inner_margin(10.0)).show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("DesktopShepherd").size(20.0).strong().color(crate::theme::strong()));
+                    // The version, small next to the name (also in Settings > Updates).
+                    ui.label(egui::RichText::new(env!("CARGO_PKG_VERSION")).size(12.0).color(crate::theme::faint()));
+                    ui.add_space(20.0);
+                    ui.selectable_value(&mut self.page, Page::Boxes, t("Boxes"));
+                    ui.selectable_value(&mut self.page, Page::Layout, t("Layout"));
+                    ui.selectable_value(&mut self.page, Page::Settings, t("Settings"));
+                });
+            });
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::deep()).inner_margin(12.0)).show(ctx, |ui| {
+                match self.page {
+                    Page::Boxes => self.page_boxes(ui),
+                    Page::Layout => self.page_layout(ui),
+                    Page::Settings => {
+                        // Longer than the window: scroll.
+                        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.page_settings(ui));
+                    }
+                }
+            });
+        }
+    }
+
+    pub(super) fn page_boxes(&mut self, ui: &mut egui::Ui) {
+        // A short row: the three kinds of box, and every widget behind one "Add widget" list (it
+        // grows with new widgets without running off the window).
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(t("➕ New box")).clicked() {
+                self.actions.push(Act::NewFence { auto: false });
+            }
+            if ui.button(t("➕ New auto-sort box")).on_hover_text(t("Collects every desktop item no other box holds, sorted into tabs by kind")).clicked() {
+                self.actions.push(Act::NewFence { auto: true });
+            }
+            if ui.button(t("➕ New folder box…")).on_hover_text(t("A box that shows what is in a folder, live")).clicked() {
+                self.actions.push(Act::NewFolderBox);
+            }
+            ui.separator();
+            ui.menu_button(tf("➕ Add widget  {}", &[&icon::DOWN]), |ui| {
+                ui.set_min_width(230.0);
+                for k in widgets::REGISTRY {
+                    let text = egui::RichText::new(format!("{}    {}", k.icon, t(k.label))).size(14.0);
+                    if ui.add(egui::Button::new(text).frame(false).min_size(Vec2::new(220.0, 28.0))).clicked() {
+                        self.actions.push(Act::NewWidget(k.id));
+                        ui.close_menu();
+                    }
+                }
+            });
+        });
+        if !self.deleted.is_empty() {
+            ui.add_space(4.0);
+            let mut restore = None;
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new(t("Recently deleted:")).color(crate::theme::soft()));
+                for (i, (f, _)) in self.deleted.iter().enumerate().rev() {
+                    if ui.button(format!("↶ {}", f.name)).on_hover_text(t("Bring this box back")).clicked() {
+                        restore = Some(i);
+                    }
+                }
+            });
+            if let Some(i) = restore {
+                self.actions.push(Act::RestoreDeleted(i));
+            }
+        }
+        ui.add_space(8.0);
+        let claimed: HashSet<String> = self
+            .layout
+            .fences
+            .iter()
+            .filter(|f| !f.auto_sort)
+            .flat_map(|f| f.tabs.iter().flat_map(|t| t.items.iter().map(|p| p.to_lowercase())))
+            .collect();
+        let unsorted = self.items.iter().filter(|(k, v)| v.on_desktop && !claimed.contains(*k)).count();
+        ui.label(
+            egui::RichText::new(tf(
+                "{} items on the desktop, {} not in a box yet. Tip: right-click a box for its options; double-click its title to roll it up.",
+                &[&self.items.values().filter(|v| v.on_desktop).count(), &unsorted],
+            ))
+            .color(crate::theme::soft()),
+        );
+        ui.add_space(8.0);
+        let mut dirty = false;
+        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            egui::Grid::new("boxes").num_columns(5).spacing([16.0, 8.0]).striped(true).show(ui, |ui| {
+                ui.strong(t("Name"));
+                ui.strong(t("Kind"));
+                ui.strong(t("Contents"));
+                ui.strong(t("State"));
+                ui.strong("");
+                ui.end_row();
+                for f in self.layout.fences.iter_mut() {
+                    // A fixed size: in a grid, a text field otherwise keeps the column's first
+                    // (tiny) width forever.
+                    dirty |= ui.add_sized([200.0, 26.0], egui::TextEdit::singleline(&mut f.name)).changed();
+                    let kind = match &f.widget {
+                        Some(w) => t(widgets::find(&w.kind).map(|k| k.label).unwrap_or("Widget")).to_string(),
+                        None if f.auto_sort => t("Auto-sort box").into(),
+                        None => t("Box").into(),
+                    };
+                    ui.label(kind);
+                    if f.widget.is_some() {
+                        ui.label("—");
+                    } else if f.auto_sort {
+                        ui.label(tf("{} items", &[&unsorted]));
+                    } else {
+                        let n: usize = f.tabs.iter().map(|t| t.items.len()).sum();
+                        ui.label(tf("{} items in {} tab(s)", &[&n, &f.tabs.len()]));
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.selectable_label(!f.expanded, t("Rolled up")).clicked() {
+                            f.expanded = !f.expanded;
+                            let h = if f.expanded { f.rect[3] } else { ROLLED_HEIGHT };
+                            self.ui.box_cmds.push((f.id, ViewportCommand::InnerSize(Vec2::new(f.rect[2], h))));
+                            dirty = true;
+                        }
+                        dirty |= ui.checkbox(&mut f.locked, t("Locked")).changed();
+                    });
+                    if self.ui.confirm_delete == Some(f.id) {
+                        if ui.button(egui::RichText::new(t("Confirm delete")).color(crate::theme::warn())).clicked() {
+                            self.actions.push(Act::DeleteFence(f.id));
+                            self.ui.confirm_delete = None;
+                        }
+                    } else if ui.button(t("Delete")).clicked() {
+                        self.ui.confirm_delete = Some(f.id);
+                    }
+                    ui.end_row();
+                }
+            });
+        });
+        if dirty {
+            self.mark_dirty();
+        }
+    }
+
+    /// Settings > Broken shortcuts: finds desktop shortcuts whose program or file is gone (after
+    /// uninstalling…) and sends the ticked ones to the Recycle Bin (Ctrl+Z brings them back).
+    pub(super) fn broken_shortcuts_section(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(14.0);
+        ui.label(egui::RichText::new(t("Broken shortcuts")).size(15.0).color(crate::theme::soft()));
+        ui.label(egui::RichText::new(t("Shortcuts on the desktop whose program or file no longer exists. Shortcuts to network folders or to drives that aren't plugged in are never listed.")).size(12.0).color(crate::theme::faint()));
+        let busy = self.broken_busy.load(std::sync::atomic::Ordering::SeqCst);
+        let found = self.broken.lock().ok().and_then(|b| b.clone());
+        ui.horizontal(|ui| {
+            if ui.add_enabled(!busy, egui::Button::new(if busy { t("Looking…") } else { t("Look for broken shortcuts") })).clicked() {
+                let links: Vec<String> = self.items.values().filter(|it| it.on_desktop && it.ext == "lnk").map(|it| it.path.clone()).collect();
+                let out = self.broken.clone();
+                let busy = self.broken_busy.clone();
+                busy.store(true, std::sync::atomic::Ordering::SeqCst);
+                self.broken_ticked.clear();
+                let _ = std::thread::Builder::new().name("broken-shortcuts".into()).spawn(move || {
+                    #[cfg(windows)]
+                    let list = crate::fileops::find_broken_shortcuts(&links);
+                    #[cfg(not(windows))]
+                    let list: Vec<(String, String)> = { let _ = links; Vec::new() };
+                    if let Ok(mut o) = out.lock() {
+                        *o = Some(list);
+                    }
+                    busy.store(false, std::sync::atomic::Ordering::SeqCst);
+                    crate::runloop::wake_after(Duration::ZERO);
+                });
+            }
+        });
+        let Some(list) = found else { return };
+        // Only those still on the desktop (some may have been removed meanwhile).
+        let list: Vec<(String, String)> = list.into_iter().filter(|(p, _)| std::path::Path::new(p).exists()).collect();
+        if list.is_empty() {
+            ui.label(egui::RichText::new(t("No broken shortcuts found.")).size(12.5).color(crate::theme::soft()));
+            return;
+        }
+        for (path, target) in &list {
+            let name = std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            let mut on = self.broken_ticked.contains(path);
+            if ui.checkbox(&mut on, &name).on_hover_text(tf("It points to {}, which no longer exists.", &[target])).changed() {
+                if on {
+                    self.broken_ticked.insert(path.clone());
+                } else {
+                    self.broken_ticked.remove(path);
+                }
+            }
+        }
+        ui.horizontal(|ui| {
+            if ui.button(t("Tick all")).clicked() {
+                self.broken_ticked = list.iter().map(|(p, _)| p.clone()).collect();
+            }
+            let n = self.broken_ticked.len();
+            if ui.add_enabled(n > 0, egui::Button::new(tf("Send {} to the Recycle Bin", &[&n]))).clicked() {
+                let paths: Vec<String> = self.broken_ticked.drain().collect();
+                #[cfg(windows)]
+                {
+                    let wake = self.scan_wake.clone();
+                    crate::fileops::recycle(paths, move || {
+                        let _ = wake.send(());
+                    });
+                }
+                #[cfg(not(windows))]
+                let _ = paths;
+            }
+        });
+    }
+
+    pub(super) fn page_layout(&mut self, ui: &mut egui::Ui) {
+        // Dots switch between "all monitors" (0) and each monitor on its own (1, 2, ...).
+        let monitors = if self.monitors.is_empty() { desktop::monitors() } else { self.monitors.clone() };
+        let fixed = self.layout.settings.monitor_mode == crate::model::MonitorMode::Fixed;
+        let role_name = |i: usize| match i {
+            0 => t("Main monitor").to_string(),
+            1 => t("Second monitor").to_string(),
+            2 => t("Third monitor").to_string(),
+            n => tf("Monitor {}", &[&(n + 1)]),
+        };
+        let label_of = |i: usize, m: &desktop::Monitor| -> String {
+            let dev = m.name.trim_start_matches("\\\\.\\").to_string();
+            let size = format!("{}×{}", m.rect.width().round(), m.rect.height().round());
+            if fixed {
+                // Fixed mode: boxes stay on this physical display, whatever its role.
+                tf("{} (fixed){}  ·  {}", &[&dev, &(if m.primary { t(", main now") } else { "" }), &size])
+            } else {
+                format!("{}  ·  {dev}  ·  {size}", role_name(i))
+            }
+        };
+        let vid = ui.make_persistent_id("layout-view");
+        let mut view: usize = ui.ctx().data(|d| d.get_temp(vid)).unwrap_or(0);
+        if view > monitors.len() || monitors.len() < 2 {
+            view = 0;
+        }
+        ui.horizontal(|ui| {
+            let title = if view == 0 {
+                if monitors.len() > 1 { tf("All {} monitors", &[&monitors.len()]) } else { t("Your desktop, as the boxes sit on it").to_string() }
+            } else {
+                label_of(view - 1, &monitors[view - 1])
+            };
+            ui.label(egui::RichText::new(title).color(crate::theme::soft()).size(15.0));
+            ui.add_space(12.0);
+            let [sw, sh] = desktop::primary_screen_points();
+            if self.persist && ui.button(t("Export layout…")).on_hover_text(t("Save all boxes and settings to a file (it includes your agenda links)")).clicked() {
+                self.actions.push(Act::ExportLayout);
+            }
+            if self.persist && ui.button(t("Import layout…")).on_hover_text(t("Replace the boxes and settings with a saved file (the current ones are backed up first)")).clicked() {
+                self.actions.push(Act::ImportLayout);
+            }
+            if self.persist && ui.button(t("Bring every box back on screen")).clicked() {
+                let main = Rect::from_min_size(Pos2::ZERO, Vec2::new(sw, sh));
+                for f in &mut self.layout.fences {
+                    f.rect[2] = f.rect[2].min(main.width());
+                    f.rect[3] = f.rect[3].min(main.height());
+                    f.rect[0] = f.rect[0].clamp(main.min.x, (main.max.x - f.rect[2]).max(main.min.x));
+                    f.rect[1] = f.rect[1].clamp(main.min.y, (main.max.y - f.rect[3]).max(main.min.y));
+                }
+                self.place_all_boxes();
+                self.mark_dirty();
+            }
+        });
+        if monitors.len() > 1 {
+            ui.label(
+                egui::RichText::new(if fixed {
+                    t("Boxes stay on their display (Settings > Monitors: fixed).")
+                } else {
+                    t("Boxes follow the monitor's role: main, second… (Settings > Monitors: by role).")
+                })
+                .size(12.0)
+                .color(crate::theme::faint()),
+            );
+        }
+        // Boxes whose monitor isn't connected: hidden, but they can be shown here for now.
+        let mut missing: Vec<(u64, String, bool)> = self
+            .layout
+            .fences
+            .iter()
+            .filter(|f| self.away.contains(&f.id) || self.visiting.contains(&f.id))
+            .map(|f| (f.id, f.name.clone(), self.visiting.contains(&f.id)))
+            .collect();
+        missing.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+        if self.persist && !missing.is_empty() {
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new(t("Boxes whose monitor isn't connected:")).color(crate::theme::soft()));
+            let mut show = None;
+            let mut hide = None;
+            for (id, name, visiting) in &missing {
+                ui.horizontal(|ui| {
+                    let shown = if name.trim().is_empty() { t("(no name)").to_string() } else { name.clone() };
+                    ui.label(shown);
+                    if *visiting {
+                        ui.label(egui::RichText::new(t("shown here for now")).size(12.0).color(crate::theme::faint()));
+                        if ui.button(t("Hide again")).clicked() {
+                            hide = Some(*id);
+                        }
+                    } else if ui
+                        .button(t("Show here for now"))
+                        .on_hover_text(t("Shows the box on the main screen until monitors change; it still belongs to its own monitor"))
+                        .clicked()
+                    {
+                        show = Some(*id);
+                    }
+                });
+            }
+            if let Some(id) = show {
+                self.show_here_for_now(id);
+            }
+            if let Some(id) = hide {
+                self.hide_again(id);
+            }
+        }
+        ui.add_space(6.0);
+        // The area shown: one monitor, or all of them together.
+        let screen = if view == 0 {
+            monitors.iter().map(|m| m.rect).reduce(|a, b| a.union(b)).unwrap_or(Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0)))
+        } else {
+            monitors[view - 1].rect
+        };
+        let dots_h = if monitors.len() > 1 { 22.0 } else { 0.0 };
+        let avail = ui.available_rect_before_wrap();
+        let room = Vec2::new(avail.width(), (avail.height() - dots_h).max(50.0));
+        let scale = (room.x / screen.width()).min(room.y / screen.height()).min(1.0);
+        let area = Rect::from_min_size(avail.min, screen.size() * scale);
+        ui.allocate_rect(area, Sense::hover());
+        let painter = ui.painter_at(area);
+        painter.rect_filled(area, 0.0, Color32::from_rgb(12, 14, 18));
+        let to_area = |r: Rect| Rect::from_min_size(area.min + (r.min - screen.min) * scale, r.size() * scale);
+        // Each monitor: its own background and name in the corner.
+        for (i, m) in monitors.iter().enumerate() {
+            let r = to_area(m.rect);
+            painter.rect_filled(r.shrink(1.0), 4.0, Color32::from_rgb(20, 24, 32));
+            painter.rect_stroke(r.shrink(1.0), 4.0, egui::Stroke::new(1.0_f32, Color32::from_white_alpha(if view == i + 1 { 0 } else { 40 })), egui::StrokeKind::Inside);
+        }
+        let claimed: HashSet<String> = self
+            .layout
+            .fences
+            .iter()
+            .filter(|f| !f.auto_sort && f.widget.is_none())
+            .flat_map(|f| f.tabs.iter().flat_map(|t| t.items.iter().map(|p| p.to_lowercase())))
+            .collect();
+        let desk = DeskState { items: &self.items, claimed: &claimed, spacing: self.spacing, rules: &self.layout.settings.categories, open_counts: &self.layout.open_counts, rev: 0 };
+        for f in &self.layout.fences {
+            let h = if f.expanded { f.rect[3] } else { ROLLED_HEIGHT };
+            let br = Rect::from_min_size(Pos2::new(f.rect[0], f.rect[1]), Vec2::new(f.rect[2], h));
+            if !screen.intersects(br) {
+                continue; // on another monitor
+            }
+            // The settings window is drawn by the same egui context as the boxes, so the boxes'
+            // icon cache serves the preview.
+            fv::paint_static(&painter, &mut self.icons, f, &desk, to_area(br), scale);
+        }
+        // A monitor with no box: say so rather than show an empty area.
+        let on_screen = self.layout.fences.iter().any(|f| screen.intersects(Rect::from_min_size(Pos2::new(f.rect[0], f.rect[1]), Vec2::new(f.rect[2], f.rect[3]))));
+        if view > 0 && !on_screen {
+            painter.text(area.center(), egui::Align2::CENTER_CENTER, t("No boxes on this monitor yet"), FontId::proportional(15.0), Color32::from_gray(150));
+        }
+        // Monitor names on top of the boxes, in each monitor's bottom-left corner.
+        if view == 0 && monitors.len() > 1 {
+            for (i, m) in monitors.iter().enumerate() {
+                let r = to_area(m.rect);
+                let text = if fixed { m.name.trim_start_matches("\\\\.\\").to_string() } else { role_name(i) };
+                let g = painter.layout_no_wrap(text, FontId::proportional(13.0), Color32::WHITE);
+                let size = g.size() + Vec2::new(12.0, 6.0);
+                let tag = Rect::from_min_size(Pos2::new(r.min.x + 8.0, r.max.y - 8.0 - size.y), size);
+                painter.rect_filled(tag, 4.0, Color32::from_rgba_unmultiplied(70, 140, 230, 230));
+                painter.galley(tag.min + Vec2::new(6.0, 3.0), g, Color32::WHITE);
+            }
+        }
+        // The dots: all monitors, then each one.
+        if monitors.len() > 1 {
+            let n = monitors.len() + 1;
+            let gap = 16.0;
+            let y = area.max.y + dots_h / 2.0 + 2.0;
+            let cx = avail.center().x.min(area.center().x.max(avail.min.x + gap * n as f32));
+            for i in 0..n {
+                let c = Pos2::new(cx + (i as f32 - (n as f32 - 1.0) / 2.0) * gap, y);
+                let r = Rect::from_center_size(c, Vec2::new(gap, 18.0));
+                let tip = if i == 0 { t("All monitors").to_string() } else { label_of(i - 1, &monitors[i - 1]) };
+                let resp = ui.interact(r, ui.id().with(("layout-dot", i)), Sense::click()).on_hover_text(tip);
+                if resp.clicked() {
+                    view = i;
+                }
+                let alpha = if i == view { 235 } else if resp.hovered() { 160 } else { 90 };
+                ui.painter().circle_filled(c, if i == view { 4.0 } else { 3.5 }, crate::theme::text().linear_multiply(alpha as f32 / 255.0));
+            }
+        }
+        ui.ctx().data_mut(|d| d.insert_temp(vid, view));
+    }
+
+    pub(super) fn page_settings(&mut self, ui: &mut egui::Ui) {
+        let s_setups: Vec<String> = { let mut k: Vec<String> = self.layout.setup_positions.keys().cloned().collect(); k.sort(); k };
+        // Plain icon boxes (the choices for new desktop items), and the one used now.
+        let plain_boxes: Vec<(u64, String)> = self
+            .layout
+            .fences
+            .iter()
+            .filter(|f| !f.auto_sort && f.widget.is_none() && f.folder.is_none())
+            .map(|f| (f.id, if f.name.trim().is_empty() { t("(no name)").to_string() } else { f.name.clone() }))
+            .collect();
+        let has_auto = self.layout.has_auto_box();
+        let used_box = self.layout.default_box_id();
+        let mut forget_setup: Option<String> = None;
+        let s = &mut self.layout.settings;
+        let mut dirty = false;
+        let mut icons_changed = false;
+        let mut shortcut_ext_changed = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(crate::i18n::t("Language"));
+            // A drop-down list (each language in its own name; "Automatic" translated).
+            let shown = |v: u8, name: &'static str| if v == 0 { crate::i18n::t(name) } else { name };
+            let current = crate::i18n::CHOICES.iter().find(|(v, _)| *v == s.language).map(|(v, n)| shown(*v, n)).unwrap_or("");
+            let mut picked = s.language;
+            egui::ComboBox::from_id_salt("language")
+                .selected_text(current)
+                .width(220.0)
+                .show_ui(ui, |ui| {
+                    for (v, name) in crate::i18n::CHOICES {
+                        ui.selectable_value(&mut picked, *v, shown(*v, name));
+                    }
+                });
+            if picked != s.language {
+                s.language = picked;
+                crate::i18n::set_lang(picked);
+                dirty = true;
+            }
+        });
+        ui.add_space(6.0);
+        ui.heading(t("Desktop"));
+        if !crate::store::is_packaged() {
+            dirty |= ui.checkbox(&mut s.desktop_menu, t("Add \"DesktopShepherd\" to the desktop's right-click menu (new box or widget where you click)")).changed();
+        }
+        ui.label(egui::RichText::new(t("On Windows 11 it is under \"Show more options\". Or press Ctrl+Alt+B anywhere and drag a rectangle.")).color(crate::theme::faint()).size(12.0));
+        if ui.checkbox(&mut s.hide_desktop_icons, t("Hide Windows' own desktop icons (the boxes show them)")).changed() {
+            dirty = true;
+            icons_changed = true;
+        }
+        ui.label(egui::RichText::new(t("They always come back when DesktopShepherd closes, even after a crash.")).color(crate::theme::faint()).size(12.0));
+        if ui.checkbox(&mut s.hide_shortcut_ext, t("Hide \".lnk\" on shortcuts, even when other file extensions show")).changed() {
+            dirty = true;
+            shortcut_ext_changed = true;
+        }
+        ui.label(egui::RichText::new(t("File extensions follow File Explorer (View > Show > File name extensions).")).color(crate::theme::faint()).size(12.0));
+        if s.hide_desktop_icons && !plain_boxes.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(t("New desktop items go to"));
+                let name_of = |id: Option<u64>| plain_boxes.iter().find(|(i, _)| Some(*i) == id).map(|(_, n)| n.clone()).unwrap_or_default();
+                let current = if has_auto {
+                    t("the auto-sort box").to_string()
+                } else if s.default_box.is_none() {
+                    tf("the first box made ({})", &[&name_of(used_box)])
+                } else {
+                    name_of(used_box)
+                };
+                ui.add_enabled_ui(!has_auto, |ui| {
+                    egui::ComboBox::from_id_salt("default-box").selected_text(current).width(220.0).show_ui(ui, |ui| {
+                        dirty |= ui.selectable_value(&mut s.default_box, None, t("The first box made")).changed();
+                        for (id, name) in &plain_boxes {
+                            dirty |= ui.selectable_value(&mut s.default_box, Some(*id), name.as_str()).changed();
+                        }
+                    });
+                });
+            });
+            ui.label(
+                egui::RichText::new(if has_auto {
+                    t("Your auto-sort box collects every desktop item that is in no other box.")
+                } else {
+                    t("Files that land on the desktop outside any box (downloads, new shortcuts) are put here, so none are hidden.")
+                })
+                .color(crate::theme::faint())
+                .size(12.0),
+            );
+        }
+        dirty |= ui.checkbox(&mut s.pause_fullscreen, t("Pause while a full-screen app or game is running (no redraws, shortcuts free for the game)")).changed();
+        dirty |= ui.checkbox(&mut s.expand_on_hover, t("Open rolled-up boxes while the mouse is over them")).changed();
+        ui.horizontal(|ui| {
+            dirty |= ui.checkbox(&mut s.fade_idle, t("Fade boxes while the mouse is away")).changed();
+            if s.fade_idle {
+                ui.label(t("to"));
+                dirty |= ui.add(egui::Slider::new(&mut s.fade_opacity, 5..=90).suffix(" %")).changed();
+                ui.label(t("after"));
+                dirty |= ui.add(egui::DragValue::new(&mut s.fade_delay).range(1..=60).suffix(" s")).changed();
+            }
+        });
+        ui.horizontal(|ui| {
+            dirty |= ui.checkbox(&mut s.snap, t("Snap boxes to each other and to the screen edges")).changed();
+            ui.label(t("gap"));
+            dirty |= ui.add(egui::DragValue::new(&mut s.snap_gap).range(0.0..=40.0).speed(0.5).suffix(" pt")).changed();
+        });
+        ui.horizontal(|ui| {
+            dirty |= ui.checkbox(&mut s.snap_grid, t("Also snap to a grid")).changed();
+            ui.label(t("size"));
+            dirty |= ui.add(egui::DragValue::new(&mut s.grid_size).range(4.0..=200.0).speed(1.0).suffix(" pt")).changed();
+        });
+        ui.label(egui::RichText::new(t("Hold Alt while moving or resizing a box to place it freely.")).color(crate::theme::faint()).size(12.0));
+        dirty |= ui.checkbox(&mut s.follow_accent, t("Use Windows' accent colour for highlights")).changed();
+        dirty |= ui.checkbox(&mut s.auto_ink, t("Darker text on bright wallpapers")).changed();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(t("Evening hours (for boxes that get darker):"));
+            ui.label(t("from"));
+            dirty |= clock_box(ui, &mut s.night_from);
+            ui.label(t("to"));
+            dirty |= clock_box(ui, &mut s.night_to);
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.label(t("Menus and settings:"));
+            for (i, label) in [t("Like Windows"), t("Dark"), t("Light")].into_iter().enumerate() {
+                if ui.selectable_label(s.theme as usize == i, label).clicked() && s.theme as usize != i {
+                    s.theme = i as u8;
+                    dirty = true;
+                }
+            }
+        });
+        dirty |= ui.checkbox(&mut s.search_apps, t("Quick search also finds programs (from the Start menu)")).changed();
+        #[cfg(windows)]
+        ui.horizontal_wrapped(|ui| {
+            ui.label(t("Quick search shortcut:"));
+            for (i, (label, _, _)) in crate::runloop::SEARCH_HOTKEYS.iter().enumerate() {
+                if ui.selectable_label(s.search_hotkey == i, t(*label)).clicked() && s.search_hotkey != i {
+                    s.search_hotkey = i;
+                    dirty = true;
+                }
+            }
+        });
+        #[cfg(windows)]
+        if !self.hotkey_ok {
+            ui.label(egui::RichText::new(t("That shortcut is already used by another program: pick another one.")).color(crate::theme::warn()).size(12.0));
+        }
+        #[cfg(windows)]
+        ui.horizontal_wrapped(|ui| {
+            ui.label(t("Hide / show all boxes:"));
+            for (i, (label, _, _)) in crate::runloop::SEARCH_HOTKEYS.iter().enumerate() {
+                if ui.selectable_label(s.hide_hotkey == i, t(*label)).clicked() && s.hide_hotkey != i {
+                    s.hide_hotkey = i;
+                    dirty = true;
+                }
+            }
+        });
+        #[cfg(windows)]
+        if !self.hide_hotkey_ok {
+            ui.label(egui::RichText::new(t("That shortcut is already used by another program: pick another one.")).color(crate::theme::warn()).size(12.0));
+        }
+        #[cfg(windows)]
+        ui.horizontal_wrapped(|ui| {
+            ui.label(t("Typing on the desktop:"));
+            for (i, label) in [t("Does nothing"), t("Jumps to the icon that starts with it"), t("Starts a quick search")].iter().enumerate() {
+                if ui.selectable_label(s.desktop_typing as usize == i, *label).clicked() && s.desktop_typing as usize != i {
+                    s.desktop_typing = i as u8;
+                    dirty = true;
+                }
+            }
+        });
+        ui.label(egui::RichText::new(t("Click an empty part of the desktop, then type: the same letter again goes to the next match, Enter opens it.")).color(crate::theme::faint()).size(12.0));
+        ui.label(egui::RichText::new(t("Frosted glass: set each box's blur in its menu (Personalize > Blur).")).color(crate::theme::faint()).size(12.0));
+        ui.add_space(10.0);
+        ui.heading(t("Monitors"));
+        dirty |= ui.checkbox(&mut s.link_vdesks, t("Each Windows virtual desktop shows its own page of boxes (desktop 1 = page 1, desktop 2 = page 2…)")).changed();
+        if ui.checkbox(&mut s.per_setup, t("Remember box positions for each monitor setup (e.g. laptop alone / docked)")).changed() {
+            dirty = true;
+        }
+        if s.per_setup {
+            let mut forget = None;
+            for key in s_setups.iter() {
+                ui.horizontal(|ui| {
+                    let here = *key == self.current_setup;
+                    ui.label(egui::RichText::new(format!("{}{key}", if here { "● " } else { "   " })).size(12.0).color(crate::theme::soft()));
+                    if !here && ui.small_button(t("Forget")).clicked() {
+                        forget = Some(key.clone());
+                    }
+                });
+            }
+            if let Some(k) = forget {
+                forget_setup = Some(k);
+            }
+        }
+        let before = s.monitor_mode;
+        ui.add_space(4.0);
+        ui.label(egui::RichText::new(t("Bind each box to:")).strong());
+        ui.radio_value(
+            &mut s.monitor_mode,
+            crate::model::MonitorMode::Role,
+            t("The monitor's role (main, second…): when the roles change, the boxes move with them"),
+        );
+        ui.radio_value(
+            &mut s.monitor_mode,
+            crate::model::MonitorMode::Fixed,
+            t("The monitor itself: boxes always stay on the monitor where they were created or moved"),
+        );
+        ui.label(egui::RichText::new(t("Moving a box to another monitor binds it there. Settings > Layout shows each monitor.")).color(crate::theme::faint()).size(12.0));
+        let monitors_changed = s.monitor_mode != before;
+        dirty |= monitors_changed;
+        for (i, m) in self.monitors.iter().enumerate() {
+            let role = match i {
+                0 => t("Main monitor").to_string(),
+                1 => t("Second monitor").to_string(),
+                n => tf("Monitor {}", &[&(n + 1)]),
+            };
+            let count = self
+                .layout
+                .fences
+                .iter()
+                .filter(|f| match s.monitor_mode {
+                    crate::model::MonitorMode::Role => f.monitor_role == i,
+                    crate::model::MonitorMode::Fixed => f.monitor_name == m.name,
+                })
+                .count();
+            ui.label(
+                egui::RichText::new(tf(
+                    "{}: {} × {} ({}) — {} box(es)",
+                    &[&role, &m.rect.width().round(), &m.rect.height().round(), &m.name.trim_start_matches("\\\\.\\"), &count],
+                ))
+                .color(crate::theme::faint())
+                .size(12.0),
+            );
+        }
+        ui.add_space(10.0);
+        ui.heading(t("Auto-sort tabs"));
+        ui.label(
+            egui::RichText::new(t("These are the default tabs of auto-sort boxes (a box can have its own tabs in Personalize). Each tab collects items by file type, name pattern (* and ?) and/or how recently they changed; the first matching rule wins. Drag the handle to change the order of the tabs. Folders and everything else get their own tabs."))
+                .color(crate::theme::faint())
+                .size(12.0),
+        );
+        dirty |= rules_editor(ui, "cats", &mut s.categories);
+        ui.horizontal(|ui| {
+            if ui.button(t("Add tab rule")).clicked() {
+                s.categories.push(crate::model::CategoryRule { name: t("New tab").into(), ..Default::default() });
+                dirty = true;
+            }
+            if ui.button(t("Reset to defaults")).clicked() {
+                s.categories = crate::model::default_categories();
+                dirty = true;
+            }
+        });
+        ui.add_space(10.0);
+        ui.heading(t("Computer"));
+        if ui.checkbox(&mut s.start_with_windows, t("Start DesktopShepherd when Windows starts")).changed() {
+            if self.persist {
+                desktop::set_start_with_windows(s.start_with_windows);
+            }
+            dirty = true;
+        }
+        if ui.checkbox(&mut s.low_priority, t("Run at low priority (never slows other programs)")).changed() {
+            if self.persist {
+                desktop::set_low_priority(s.low_priority);
+            }
+            dirty = true;
+        }
+        ui.label(egui::RichText::new(t("New, renamed and removed desktop files show up as soon as Windows reports them.")).color(crate::theme::faint()).size(12.0));
+        ui.add_space(10.0);
+        ui.heading(t("Sync"));
+        match storage::sync_path() {
+            Some(p) => {
+                if ui.checkbox(&mut s.sync_onedrive, t("Keep my boxes and settings in OneDrive (shared between my PCs)")).changed() {
+                    dirty = true;
+                    if !s.sync_onedrive {
+                        self.sync_seen = None;
+                    }
+                }
+                ui.label(egui::RichText::new(tf("File: {}. Changes from another PC are loaded within half a minute; your layout is backed up first.", &[&p.display()])).size(12.0).color(crate::theme::faint()));
+            }
+            None => {
+                ui.label(egui::RichText::new(t("OneDrive isn't set up on this PC.")).size(12.0).color(crate::theme::faint()));
+            }
+        }
+        ui.add_space(10.0);
+        ui.heading(t("Updates"));
+        if crate::store::is_packaged() {
+            // The Store edition: the Microsoft Store keeps it up to date.
+            ui.label(tf("This is version {}.", &[&env!("CARGO_PKG_VERSION")]));
+            ui.label(egui::RichText::new(t("Updates come through the Microsoft Store.")).size(12.0).color(crate::theme::faint()));
+        } else {
+            let (newer, err, busy, note) = crate::update::status();
+            ui.horizontal(|ui| {
+                ui.label(tf("This is version {}.", &[&env!("CARGO_PKG_VERSION")]));
+                if busy {
+                    ui.label(egui::RichText::new(t("Checking…")).color(crate::theme::faint()));
+                } else if ui.button(t("Check now")).clicked() {
+                    crate::update::check(Duration::ZERO, true);
+                }
+            });
+            dirty |= ui.checkbox(&mut s.check_updates, t("Look for new versions automatically (once a day)")).changed();
+            if let Some(rel) = newer {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(tf("Version {} is available.", &[&rel.version])).strong().color(if crate::theme::is_light() { Color32::from_rgb(20, 120, 40) } else { Color32::from_rgb(120, 210, 130) }));
+                    if ui.button(t("Update now")).clicked() {
+                        crate::update::install(rel.clone());
+                    }
+                });
+            } else if let Some(e) = err {
+                ui.label(egui::RichText::new(e).size(12.0).color(crate::theme::warn()));
+            } else if !busy && crate::update::checked() {
+                ui.label(egui::RichText::new(t("You have the newest version.")).size(12.0).color(crate::theme::faint()));
+            }
+            if let Some(n) = note {
+                ui.label(egui::RichText::new(n).size(12.0).color(crate::theme::soft()));
+            }
+        }
+        ui.add_space(10.0);
+        ui.heading(t("Saved layouts"));
+        ui.label(egui::RichText::new(t("A copy of your layout is kept each time DesktopShepherd starts (the last 10).")).color(crate::theme::faint()).size(12.0));
+        let mut restore = None;
+        for b in self.backups.iter().rev().take(10) {
+            ui.horizontal(|ui| {
+                ui.label(b.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default());
+                if self.persist && ui.small_button(t("Restore")).clicked() {
+                    restore = Some(b.clone());
+                }
+            });
+        }
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            if ui.button(t("Open data folder")).clicked() {
+                desktop::open_folder(&storage::data_dir());
+            }
+            if self.persist && ui.button(t("Quit DesktopShepherd")).clicked() {
+                self.actions.push(Act::Quit);
+            }
+        });
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new(tf("{} desktop items", &[&self.items.len()])).color(crate::theme::disabled()).size(11.0));
+        if let Some(p) = restore {
+            self.actions.push(Act::RestoreBackup(p));
+        }
+        if dirty {
+            self.mark_dirty();
+        }
+        if icons_changed {
+            self.apply_icon_hiding();
+        }
+        if shortcut_ext_changed {
+            // Names change: read the desktop again with the new choice.
+            desktop::set_hide_shortcut_ext(self.layout.settings.hide_shortcut_ext);
+            let _ = self.scan_wake.send(());
+        }
+        if monitors_changed && self.persist {
+            self.relayout_monitors();
+        }
+        if let Some(k) = forget_setup {
+            self.layout.setup_positions.remove(&k);
+            self.mark_dirty();
+        }
+        self.broken_shortcuts_section(ui);
+    }
+}
+
+/// Drag payload of one tab-rule row (which rule, and which editor it belongs to).
+struct RuleDrag(usize, egui::Id);
+
+/// The list of auto-sort tab rules: one row per rule with a drag handle (change the order), name,
+/// file types, name pattern, age and Remove. Returns true when anything changed.
+pub(super) fn rules_editor(ui: &mut egui::Ui, salt: &str, rules: &mut Vec<crate::model::CategoryRule>) -> bool {
+    let mut dirty = false;
+    let mut remove = None;
+    let editor_id = egui::Id::new(("rules-editor", salt));
+    let mut rects: Vec<egui::Rect> = Vec::with_capacity(rules.len());
+    for (i, r) in rules.iter_mut().enumerate() {
+        let row = ui.horizontal(|ui| {
+            let id = editor_id.with(i);
+            ui.dnd_drag_source(id, RuleDrag(i, editor_id), |ui| {
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(18.0, 26.0), egui::Sense::hover());
+                let c = crate::theme::soft();
+                for k in 0..3 {
+                    let y = rect.center().y + (k as f32 - 1.0) * 4.0;
+                    ui.painter().line_segment([egui::pos2(rect.left() + 3.0, y), egui::pos2(rect.right() - 3.0, y)], egui::Stroke::new(1.5_f32, c));
+                }
+            })
+            .response
+            .on_hover_text(t("Drag to change the order"));
+            dirty |= ui.add_sized([120.0, 26.0], egui::TextEdit::singleline(&mut r.name)).changed();
+            let mut exts = r.exts.join(", ");
+            if ui.add_sized([240.0, 26.0], egui::TextEdit::singleline(&mut exts).hint_text(t("types: zip, rar, 7z"))).changed() {
+                r.exts = exts
+                    .split([',', ' ', ';'])
+                    .map(|e| e.trim().trim_start_matches('.').to_lowercase())
+                    .filter(|e| !e.is_empty())
+                    .collect();
+                dirty = true;
+            }
+            dirty |= ui.add_sized([140.0, 26.0], egui::TextEdit::singleline(&mut r.pattern).hint_text(t("name: *invoice*"))).changed();
+            ui.label(t("changed in last"));
+            dirty |= ui.add(egui::DragValue::new(&mut r.days).range(0..=3650).suffix(t(" days"))).on_hover_text(t("0 = any age")).changed();
+            if ui.small_button(t("Remove")).clicked() {
+                remove = Some(i);
+            }
+        });
+        rects.push(row.response.rect);
+    }
+    // Drag and drop: where would the rule go, show a line there, move it on release.
+    let ctx = ui.ctx().clone();
+    if let (Some(p), Some(pos)) = (egui::DragAndDrop::payload::<RuleDrag>(&ctx), ctx.pointer_interact_pos()) {
+        if p.1 == editor_id && !rects.is_empty() {
+            let area = rects.iter().skip(1).fold(rects[0], |a, r| a.union(*r)).expand2(egui::vec2(60.0, 24.0));
+            if area.contains(pos) {
+                let at = rects.iter().filter(|r| r.center().y < pos.y).count();
+                let (x0, x1) = (rects[0].left(), rects[0].right().max(rects[rects.len() - 1].right()));
+                let y = if at < rects.len() { rects[at].top() - 3.0 } else { rects[rects.len() - 1].bottom() + 3.0 };
+                ui.painter().line_segment([egui::pos2(x0, y), egui::pos2(x1, y)], egui::Stroke::new(2.0_f32, ui.visuals().selection.stroke.color));
+                if ctx.input(|i| i.pointer.any_released()) {
+                    let to = if at > p.0 { at - 1 } else { at };
+                    if crate::model::move_item(rules, p.0, to) {
+                        dirty = true;
+                    }
+                    egui::DragAndDrop::clear_payload(&ctx);
+                }
+            }
+        }
+    }
+    if let Some(i) = remove {
+        rules.remove(i);
+        dirty = true;
+    }
+    dirty
+}
