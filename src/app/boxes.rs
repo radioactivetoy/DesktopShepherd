@@ -8,44 +8,17 @@ impl DeskApp {
     pub(super) fn show_fences(&mut self, ctx: &egui::Context) {
         // What the boxes hold: a cheap fingerprint tells whether the lists below are still right.
         let (layout_fp, has_age_rule) = layout_fingerprint(&self.layout);
-        let (claimed, targets) = match &self.claimed_cache {
-            Some((fp, c, t)) if *fp == layout_fp => (c.clone(), t.clone()),
-            _ => {
-                let claimed: HashSet<String> = self
-                    .layout
-                    .fences
-                    .iter()
-                    .filter(|f| !f.auto_sort && f.widget.is_none())
-                    .flat_map(|f| f.tabs.iter().flat_map(|t| t.items.iter().map(|p| p.to_lowercase())))
-                    .collect();
-                let targets: Vec<(u64, String, Vec<String>)> = self
-                    .layout
-                    .fences
-                    .iter()
-                    .filter(|f| !f.auto_sort && f.widget.is_none())
-                    .map(|f| (f.id, f.name.clone(), f.tabs.iter().map(|t| t.name.clone()).collect()))
-                    .collect();
-                let (c, t) = (Arc::new(claimed), Arc::new(targets));
-                self.claimed_cache = Some((layout_fp, c.clone(), t.clone()));
-                (c, t)
-            }
-        };
+        let (claimed, targets) = self.claimed_and_targets(layout_fp);
         let expand_on_hover = self.layout.settings.expand_on_hover;
         let mut dirty = false;
         let mut wake_scan = false;
-        let desk_rev = {
-            use std::hash::{Hash, Hasher};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            (self.items_rev, layout_fp).hash(&mut h);
-            for r in &self.layout.settings.categories {
-                (&r.name, &r.exts, &r.pattern, r.days).hash(&mut h);
-            }
-            if has_age_rule {
-                // Rules about how recently a file changed: look again once a minute.
-                (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() / 60).unwrap_or(0)).hash(&mut h);
-            }
-            h.finish()
-        };
+        let desk_rev = desk_revision(
+            self.items_rev,
+            layout_fp,
+            &self.layout.settings.categories,
+            // Rules about how recently a file changed: look again once a minute.
+            has_age_rule.then(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() / 60).unwrap_or(0)),
+        );
         let desk = DeskState { items: &self.items, claimed: &claimed, spacing: self.spacing, rules: &self.layout.settings.categories, open_counts: &self.layout.open_counts, rev: desk_rev };
         // DirectX boxes: Windows draws the glass, egui draws the contents with the GPU.
         #[cfg(windows)]
@@ -85,11 +58,11 @@ impl DeskApp {
                 use chrono::Timelike;
                 let s = &self.layout.settings;
                 let secs = chrono::Local::now().num_seconds_from_midnight();
-                if self.layout.fences.iter().any(|f| f.night_dim > 0) {
-                    let wait = crate::model::night_next_switch(s.night_from, s.night_to, secs) as u64;
+                let (on, wait) = night_state(s.night_from, s.night_to, secs, self.layout.fences.iter().any(|f| f.night_dim > 0));
+                if let Some(wait) = wait {
                     crate::runloop::wake_after(Duration::from_secs(wait) + Duration::from_millis(300));
                 }
-                crate::model::night_active(s.night_from, s.night_to, secs)
+                on
             };
             for fence in self.layout.fences.iter_mut() {
                 if self.boxes_hidden || fence.page != self.layout.current_page || self.away.contains(&fence.id) {
@@ -97,14 +70,7 @@ impl DeskApp {
                     continue; // on another page, its monitor not connected, or all hidden: nothing to draw
                 }
                 // Under a full-screen / maximized window, or screen off / locked: not drawn, no timers.
-                let box_h = if fence.expanded { fence.rect[3] } else { ROLLED_HEIGHT };
-                let hidden_from_view = self.asleep
-                    || self.occ_rect.is_some_and(|m| {
-                        let sc = desktop::system_scale();
-                        let (cx, cy) = ((fence.rect[0] + fence.rect[2] / 2.0) * sc, (fence.rect[1] + box_h / 2.0) * sc);
-                        cx >= m[0] as f32 && cx < m[2] as f32 && cy >= m[1] as f32 && cy < m[3] as f32
-                    });
-                if hidden_from_view {
+                if box_is_hidden_from_view(fence, self.asleep, self.occ_rect) {
                     crate::boxpic::release(&mut self.ui.box_pics, fence.id);
                     if self.occluded.insert(fence.id) {
                         hosts.set_occluded(fence.id);
@@ -115,25 +81,7 @@ impl DeskApp {
                 // The night look: this box's darkening now (0 by day or when the box doesn't use it).
                 let night_dim = if night_on { fence.night_dim.min(100) } else { 0 };
                 crate::ink::set_night(night_dim);
-                let look = crate::host::Look {
-                    tint: {
-                        // Tinted from the wallpaper's main colour, when chosen (and known).
-                        let c = match (fence.wallpaper_tint, fence.wall_rgb) {
-                            // White text on the box: a deeper shade of the wallpaper's colour keeps it
-                            // readable (a light colour under white text washes it out).
-                            (true, Some([r, g, b])) if !(self.layout.settings.auto_ink && self.ink.dark.get(&fence.id).copied().unwrap_or(false)) => {
-                                [(r as f32 * 0.5) as u8, (g as f32 * 0.5) as u8, (b as f32 * 0.5) as u8]
-                            }
-                            (true, Some(rgb)) => rgb,
-                            _ => fence.color,
-                        };
-                        let c = crate::ink::night_rgb(c);
-                        [c[0], c[1], c[2], crate::ink::night_alpha(fence.alpha)]
-                    },
-                    radii: fence.corner_radii(),
-                    blur: fence.blur as f32 / 40.0,
-                    no_activate: fence.widget.is_none(),
-                };
+                let look = box_look(fence, &self.layout.settings, &self.ink.dark);
                 let h = if fence.expanded { fence.rect[3] } else { ROLLED_HEIGHT };
                 let rect = [fence.rect[0], fence.rect[1], fence.rect[2], h];
                 let id = fence.id;
@@ -162,26 +110,7 @@ impl DeskApp {
                         let prev = was.unwrap_or(false);
                         self.ink.pic.insert(id, pic_sig);
                         self.ink.night.insert(id, night_dim);
-                        // At night the darker, stronger tint sits between the wallpaper and the text:
-                        // the brightness the text sits on is the wallpaper's seen through that tint.
-                        let under_tint = |b: f32| {
-                            if night_dim == 0 {
-                                return b;
-                            }
-                            let a = look.tint[3] as f32 / 255.0;
-                            let lum = (0.2126 * look.tint[0] as f32 + 0.7152 * look.tint[1] as f32 + 0.0722 * look.tint[2] as f32) / 255.0;
-                            b * (1.0 - a) + lum * a
-                        };
-                        let now = match pic_bright.or_else(|| crate::backdrop::brightness(px)).map(under_tint) {
-                            Some(b) => {
-                                if prev {
-                                    b > 0.50
-                                } else {
-                                    b > 0.60
-                                }
-                            }
-                            None => false,
-                        };
+                        let now = decide_ink(prev, pic_bright.or_else(|| crate::backdrop::brightness(px)), night_dim, look.tint);
                         if debug_flag(1) {
                             storage::log_line(&format!("ink: box {id} {px:?} brightness {:?} dark {now}", crate::backdrop::brightness(px)));
                         }
@@ -209,19 +138,11 @@ impl DeskApp {
                 {
                     let s = &self.layout.settings;
                     let menu_here = matches!(self.ui.menu.as_ref().map(|m| &m.target), Some(MenuTarget::Fence(i)) if *i == id);
-                    let target = if !s.fade_idle || menu_here {
-                        1.0
-                    } else {
-                        let delay = Duration::from_secs(s.fade_delay.clamp(1, 60) as u64);
-                        match self.ui.hover_at.get(&id) {
-                            Some(t) if t.elapsed() < delay => {
-                                // Come back when it is time to fade.
-                                crate::runloop::wake_after(delay - t.elapsed() + Duration::from_millis(30));
-                                1.0
-                            }
-                            _ => s.fade_opacity.clamp(5, 100) as f32 / 100.0,
-                        }
-                    };
+                    let (target, wake) = fade_target(s.fade_idle, menu_here, s.fade_delay, s.fade_opacity, self.ui.hover_at.get(&id).map(|t| t.elapsed()));
+                    if let Some(wake) = wake {
+                        // Come back when it is time to fade.
+                        crate::runloop::wake_after(wake);
+                    }
                     hosts.set_box_opacity(id, target);
                 }
                 if let Some(hw) = hosts.hwnd(id) {
@@ -287,47 +208,24 @@ impl DeskApp {
             } else if let Some(h) = self.hosts.as_mut() {
                 h.close_panel(RENAME_PANEL);
             }
-            if self.fs_paused || self.asleep {
-                // Toasts wait for the end of the full-screen app (a note or the undo window just expires).
-                if let Some(h) = self.hosts.as_mut() {
-                    for p in [UPDATES_ASK_PANEL, NOTE_PANEL, UPDATE_PANEL, UNDO_PANEL] {
-                        h.close_panel(p);
-                    }
-                }
-            } else {
-            // "Version x is available · Update · Later", once per version.
-            let offer = crate::update::status().0.filter(|r| r.version != self.layout.settings.skipped_version && self.layout.settings.check_updates && self.layout.settings.updates_asked);
-            // The one-time question (nothing is checked until the person answered).
-            if self.persist && !crate::store::is_packaged() && !self.layout.settings.updates_asked && self.started_at.elapsed() >= Duration::from_secs(10) {
-                self.show_updates_ask_toast();
-            } else if self.persist && !crate::store::is_packaged() && !self.layout.settings.updates_asked {
-                crate::runloop::wake_after(Duration::from_secs(11) - self.started_at.elapsed().min(Duration::from_secs(10)));
-            } else if let Some(h) = self.hosts.as_mut() {
-                h.close_panel(UPDATES_ASK_PANEL);
-            }
-            // A short message (a refused rename…) for 6 seconds.
-            if self.note.as_ref().map(|(_, t)| t.elapsed() < Duration::from_secs(6)).unwrap_or(false) {
-                self.show_note_toast(ctx);
-            } else {
-                self.note = None;
-                if let Some(h) = self.hosts.as_mut() {
-                    h.close_panel(NOTE_PANEL);
-                }
-            }
-            if let Some(rel) = offer {
-                self.show_update_toast(rel);
-            } else if let Some(h) = self.hosts.as_mut() {
-                h.close_panel(UPDATE_PANEL);
-            }
-            // "Box deleted · Undo" for 8 seconds after a delete.
-            if self.deleted.last().map(|(_, t)| t.elapsed() < Duration::from_secs(8)).unwrap_or(false) {
-                self.show_undo_toast(ctx);
-            } else if let Some(h) = self.hosts.as_mut() {
-                h.close_panel(UNDO_PANEL);
-            }
-            }
+            self.show_toasts(ctx);
         }
-        // Commands for box windows from the menus (focus for renaming, roll up/down).
+        self.apply_box_cmds();
+        if dirty {
+            self.mark_dirty();
+        }
+        if std::mem::take(&mut self.ui.save_soon) && self.dirty_at.is_none() {
+            self.dirty_at = Some(Instant::now());
+        }
+        if wake_scan {
+            self.refresh_watched_paths();
+        }
+    }
+}
+
+impl DeskApp {
+    /// Commands for box windows from the menus (focus for renaming, roll up/down).
+    fn apply_box_cmds(&mut self) {
         for (id, cmd) in std::mem::take(&mut self.ui.box_cmds) {
             #[cfg(windows)]
             if let Some(h) = self.hosts.as_ref() {
@@ -337,14 +235,263 @@ impl DeskApp {
             #[cfg(not(windows))]
             let _ = (id, cmd);
         }
-        if dirty {
-            self.mark_dirty();
+    }
+}
+
+/// A fingerprint of everything the boxes' lists are built from; the boxes redraw when it changes.
+/// `age_minute` is given only when a rule is about how recently a file changed (minutes since
+/// 1970): then the fingerprint changes once a minute.
+fn desk_revision(items_rev: u64, layout_fp: u64, rules: &[crate::model::CategoryRule], age_minute: Option<u64>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (items_rev, layout_fp).hash(&mut h);
+    for r in rules {
+        (&r.name, &r.exts, &r.pattern, r.days).hash(&mut h);
+    }
+    if let Some(m) = age_minute {
+        m.hash(&mut h);
+    }
+    h.finish()
+}
+
+/// The night look at `secs` after midnight: whether it is on, and (only when some box uses it)
+/// in how many seconds it switches next.
+fn night_state(from: u16, to: u16, secs: u32, any_box_uses_it: bool) -> (bool, Option<u64>) {
+    let wait = any_box_uses_it.then(|| crate::model::night_next_switch(from, to, secs) as u64);
+    (crate::model::night_active(from, to, secs), wait)
+}
+
+/// Whether the point (cx, cy) in pixels lies in the monitor rectangle `m` (left, top, right, bottom;
+/// the right and bottom edges are outside).
+fn centre_in_rect(cx: f32, cy: f32, m: [i32; 4]) -> bool {
+    cx >= m[0] as f32 && cx < m[2] as f32 && cy >= m[1] as f32 && cy < m[3] as f32
+}
+
+/// A box nobody can see: the screen is off or locked, or the box's centre is under a full-screen /
+/// maximized window (`occ_rect`, in pixels).
+fn box_is_hidden_from_view(fence: &Fence, asleep: bool, occ_rect: Option<[i32; 4]>) -> bool {
+    let box_h = if fence.expanded { fence.rect[3] } else { ROLLED_HEIGHT };
+    asleep
+        || occ_rect.is_some_and(|m| {
+            let sc = desktop::system_scale();
+            let (cx, cy) = ((fence.rect[0] + fence.rect[2] / 2.0) * sc, (fence.rect[1] + box_h / 2.0) * sc);
+            centre_in_rect(cx, cy, m)
+        })
+}
+
+/// How a box looks this frame (glass layers). Reads the night darkening set with `ink::set_night`.
+#[cfg(windows)]
+fn box_look(fence: &Fence, settings: &crate::model::Settings, ink_dark: &HashMap<u64, bool>) -> crate::host::Look {
+    crate::host::Look {
+        tint: {
+            // Tinted from the wallpaper's main colour, when chosen (and known).
+            let c = match (fence.wallpaper_tint, fence.wall_rgb) {
+                // White text on the box: a deeper shade of the wallpaper's colour keeps it
+                // readable (a light colour under white text washes it out).
+                (true, Some([r, g, b])) if !(settings.auto_ink && ink_dark.get(&fence.id).copied().unwrap_or(false)) => {
+                    [(r as f32 * 0.5) as u8, (g as f32 * 0.5) as u8, (b as f32 * 0.5) as u8]
+                }
+                (true, Some(rgb)) => rgb,
+                _ => fence.color,
+            };
+            let c = crate::ink::night_rgb(c);
+            [c[0], c[1], c[2], crate::ink::night_alpha(fence.alpha)]
+        },
+        radii: fence.corner_radii(),
+        blur: fence.blur as f32 / 40.0,
+        no_activate: fence.widget.is_none(),
+    }
+}
+
+/// Adaptive text: does the box draw dark ink? `prev` is the last decision (hysteresis: on above
+/// 0.60 brightness, off again only below 0.50); `brightness` is what is behind the box (its picture
+/// or the wallpaper), None = unknown = light ink. At night (`night_dim` > 0) the darker, stronger
+/// tint sits between the wallpaper and the text, so the brightness is the wallpaper's seen through it.
+fn decide_ink(prev: bool, brightness: Option<f32>, night_dim: u8, tint: [u8; 4]) -> bool {
+    let under_tint = |b: f32| {
+        if night_dim == 0 {
+            return b;
         }
-        if std::mem::take(&mut self.ui.save_soon) && self.dirty_at.is_none() {
-            self.dirty_at = Some(Instant::now());
+        let a = tint[3] as f32 / 255.0;
+        let lum = (0.2126 * tint[0] as f32 + 0.7152 * tint[1] as f32 + 0.0722 * tint[2] as f32) / 255.0;
+        b * (1.0 - a) + lum * a
+    };
+    match brightness.map(under_tint) {
+        Some(b) => {
+            if prev {
+                b > 0.50
+            } else {
+                b > 0.60
+            }
         }
-        if wake_scan {
-            self.refresh_watched_paths();
+        None => false,
+    }
+}
+
+/// The opacity a box fades to (1.0 = fully shown) and, when it is still waiting to fade, how long
+/// until it is time to look again. `since_hover` = time since the mouse was last over the box
+/// (None = never seen).
+fn fade_target(fade_idle: bool, menu_here: bool, fade_delay: u32, fade_opacity: u8, since_hover: Option<Duration>) -> (f32, Option<Duration>) {
+    if !fade_idle || menu_here {
+        return (1.0, None);
+    }
+    let delay = Duration::from_secs(fade_delay.clamp(1, 60) as u64);
+    match since_hover {
+        Some(el) if el < delay => (1.0, Some(delay - el + Duration::from_millis(30))),
+        _ => (fade_opacity.clamp(5, 100) as f32 / 100.0, None),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::CategoryRule;
+
+    fn rule(name: &str, days: u32) -> CategoryRule {
+        CategoryRule { name: name.into(), days, ..Default::default() }
+    }
+
+    #[test]
+    fn desk_revision_follows_its_inputs() {
+        let rules = vec![rule("Docs", 0)];
+        let base = desk_revision(1, 2, &rules, None);
+        assert_eq!(base, desk_revision(1, 2, &rules, None));
+        assert_ne!(base, desk_revision(2, 2, &rules, None));
+        assert_ne!(base, desk_revision(1, 3, &rules, None));
+        assert_ne!(base, desk_revision(1, 2, &[rule("Docs", 7)], None));
+        assert_ne!(base, desk_revision(1, 2, &[rule("Other", 0)], None));
+        // The minute only counts when an age rule asks for it.
+        let aged = desk_revision(1, 2, &rules, Some(100));
+        assert_ne!(base, aged);
+        assert_ne!(aged, desk_revision(1, 2, &rules, Some(101)));
+        assert_eq!(aged, desk_revision(1, 2, &rules, Some(100)));
+    }
+
+    #[test]
+    fn night_state_wakes_only_when_a_box_uses_it() {
+        // 22:00 to 06:00.
+        let (from, to) = (22 * 60, 6 * 60);
+        let noon = 12 * 3600;
+        assert_eq!(night_state(from, to, noon, false), (false, None));
+        let (on, wait) = night_state(from, to, noon, true);
+        assert!(!on);
+        assert_eq!(wait, Some(crate::model::night_next_switch(from, to, noon) as u64));
+        let (on, wait) = night_state(from, to, 23 * 3600, true);
+        assert!(on && wait.is_some());
+        // Equal times = never on.
+        assert!(!night_state(600, 600, noon, false).0);
+    }
+
+    #[test]
+    fn centre_in_rect_includes_left_top_excludes_right_bottom() {
+        let m = [0, 0, 100, 50];
+        assert!(centre_in_rect(0.0, 0.0, m));
+        assert!(centre_in_rect(99.9, 49.9, m));
+        assert!(!centre_in_rect(100.0, 10.0, m));
+        assert!(!centre_in_rect(10.0, 50.0, m));
+        assert!(!centre_in_rect(-0.1, 10.0, m));
+    }
+
+    #[test]
+    fn asleep_hides_every_box() {
+        let f = Fence::default();
+        assert!(box_is_hidden_from_view(&f, true, None));
+        assert!(!box_is_hidden_from_view(&f, false, None));
+    }
+
+    #[test]
+    fn ink_turns_on_above_060_and_off_below_050() {
+        let tint = [0, 0, 0, 0];
+        // Not dark yet: needs more than 0.60.
+        assert!(!decide_ink(false, Some(0.60), 0, tint));
+        assert!(decide_ink(false, Some(0.61), 0, tint));
+        // Already dark: stays on down to 0.50 (exclusive).
+        assert!(decide_ink(true, Some(0.55), 0, tint));
+        assert!(decide_ink(true, Some(0.51), 0, tint));
+        assert!(!decide_ink(true, Some(0.50), 0, tint));
+        // Unknown brightness = light ink, whatever it was.
+        assert!(!decide_ink(true, None, 0, tint));
+        assert!(!decide_ink(false, None, 0, tint));
+    }
+
+    #[test]
+    fn ink_at_night_looks_through_the_tint() {
+        // A black tint at 50 % opacity halves the brightness: 0.9 becomes about 0.45.
+        let tint = [0, 0, 0, 128];
+        assert!(decide_ink(false, Some(0.9), 0, tint)); // by day the tint is ignored
+        assert!(!decide_ink(false, Some(0.9), 40, tint)); // 0.9 * (1 - 0.502) = 0.448
+        // A white tint raises it: 0.4 behind a half-opaque white tint is about 0.70.
+        let white = [255, 255, 255, 128];
+        assert!(decide_ink(false, Some(0.4), 40, white));
+        assert!(!decide_ink(false, Some(0.4), 0, white));
+    }
+
+    #[test]
+    fn fade_target_rules() {
+        let s = |n| Duration::from_secs(n);
+        // Fading off, or the box's menu is open: fully shown.
+        assert_eq!(fade_target(false, false, 5, 30, None), (1.0, None));
+        assert_eq!(fade_target(true, true, 5, 30, None), (1.0, None));
+        // Mouse was here recently: shown, and asked back when the delay is over.
+        assert_eq!(fade_target(true, false, 5, 30, Some(s(2))), (1.0, Some(s(3) + Duration::from_millis(30))));
+        // Mouse away for longer than the delay, or never seen: faded.
+        assert_eq!(fade_target(true, false, 5, 30, Some(s(5))), (0.30, None));
+        assert_eq!(fade_target(true, false, 5, 30, None), (0.30, None));
+        // Delay and opacity are clamped (1..60 s, 5..100 %).
+        assert_eq!(fade_target(true, false, 0, 1, Some(Duration::from_millis(500))), (1.0, Some(Duration::from_millis(530))));
+        assert_eq!(fade_target(true, false, 5, 1, None), (0.05, None));
+        assert_eq!(fade_target(true, false, 1000, 200, Some(s(59))), (1.0, Some(s(1) + Duration::from_millis(30))));
+        assert_eq!(fade_target(true, false, 5, 200, None), (1.0, None));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn box_look_tint_follows_wallpaper_and_ink() {
+        let mut f = Fence { color: [10, 20, 30], alpha: 100, ..Default::default() };
+        let mut settings = crate::model::Settings { auto_ink: false, ..Default::default() };
+        crate::ink::set_night(0);
+        let mut dark = HashMap::new();
+        // Plain colour.
+        assert_eq!(box_look(&f, &settings, &dark).tint, [10, 20, 30, 100]);
+        // From the wallpaper: half as deep under white text, as it is under dark text.
+        f.wallpaper_tint = true;
+        f.wall_rgb = Some([200, 100, 50]);
+        assert_eq!(box_look(&f, &settings, &dark).tint, [100, 50, 25, 100]);
+        dark.insert(f.id, true);
+        assert_eq!(box_look(&f, &settings, &dark).tint, [100, 50, 25, 100]); // auto_ink off: still deeper
+        settings.auto_ink = true;
+        assert_eq!(box_look(&f, &settings, &dark).tint, [200, 100, 50, 100]);
+        // Glass and activation follow the box.
+        assert!(box_look(&f, &settings, &dark).no_activate);
+        f.blur = 20;
+        assert_eq!(box_look(&f, &settings, &dark).blur, 0.5);
+    }
+}
+
+impl DeskApp {
+    /// The items claimed by plain boxes and the move-to targets, rebuilt only when the layout changed.
+    fn claimed_and_targets(&mut self, layout_fp: u64) -> (Arc<HashSet<String>>, Arc<Vec<(u64, String, Vec<String>)>>) {
+        match &self.claimed_cache {
+            Some((fp, c, t)) if *fp == layout_fp => (c.clone(), t.clone()),
+            _ => {
+                let claimed: HashSet<String> = self
+                    .layout
+                    .fences
+                    .iter()
+                    .filter(|f| !f.auto_sort && f.widget.is_none())
+                    .flat_map(|f| f.tabs.iter().flat_map(|t| t.items.iter().map(|p| p.to_lowercase())))
+                    .collect();
+                let targets: Vec<(u64, String, Vec<String>)> = self
+                    .layout
+                    .fences
+                    .iter()
+                    .filter(|f| !f.auto_sort && f.widget.is_none())
+                    .map(|f| (f.id, f.name.clone(), f.tabs.iter().map(|t| t.name.clone()).collect()))
+                    .collect();
+                let (c, t) = (Arc::new(claimed), Arc::new(targets));
+                self.claimed_cache = Some((layout_fp, c.clone(), t.clone()));
+                (c, t)
+            }
         }
     }
 }

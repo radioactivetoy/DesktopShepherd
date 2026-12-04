@@ -139,3 +139,50 @@ impl DeskApp {
         crate::runloop::wake_after(left + Duration::from_millis(50));
     }
 }
+
+impl DeskApp {
+    /// The toasts (update question, note, update offer, "Box deleted · Undo"), held back while a
+    /// full-screen app runs or the screen is off.
+    #[cfg(windows)]
+    pub(super) fn show_toasts(&mut self, ctx: &egui::Context) {
+        if self.fs_paused || self.asleep {
+            // Toasts wait for the end of the full-screen app (a note or the undo window just expires).
+            if let Some(h) = self.hosts.as_mut() {
+                for p in [UPDATES_ASK_PANEL, NOTE_PANEL, UPDATE_PANEL, UNDO_PANEL] {
+                    h.close_panel(p);
+                }
+            }
+        } else {
+        // "Version x is available · Update · Later", once per version.
+        let offer = crate::update::status().0.filter(|r| r.version != self.layout.settings.skipped_version && self.layout.settings.check_updates && self.layout.settings.updates_asked);
+        // The one-time question (nothing is checked until the person answered).
+        if self.persist && !crate::store::is_packaged() && !self.layout.settings.updates_asked && self.started_at.elapsed() >= Duration::from_secs(10) {
+            self.show_updates_ask_toast();
+        } else if self.persist && !crate::store::is_packaged() && !self.layout.settings.updates_asked {
+            crate::runloop::wake_after(Duration::from_secs(11) - self.started_at.elapsed().min(Duration::from_secs(10)));
+        } else if let Some(h) = self.hosts.as_mut() {
+            h.close_panel(UPDATES_ASK_PANEL);
+        }
+        // A short message (a refused rename…) for 6 seconds.
+        if self.note.as_ref().map(|(_, t)| t.elapsed() < Duration::from_secs(6)).unwrap_or(false) {
+            self.show_note_toast(ctx);
+        } else {
+            self.note = None;
+            if let Some(h) = self.hosts.as_mut() {
+                h.close_panel(NOTE_PANEL);
+            }
+        }
+        if let Some(rel) = offer {
+            self.show_update_toast(rel);
+        } else if let Some(h) = self.hosts.as_mut() {
+            h.close_panel(UPDATE_PANEL);
+        }
+        // "Box deleted · Undo" for 8 seconds after a delete.
+        if self.deleted.last().map(|(_, t)| t.elapsed() < Duration::from_secs(8)).unwrap_or(false) {
+            self.show_undo_toast(ctx);
+        } else if let Some(h) = self.hosts.as_mut() {
+            h.close_panel(UNDO_PANEL);
+        }
+        }
+    }
+}
