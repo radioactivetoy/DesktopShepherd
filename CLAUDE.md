@@ -194,7 +194,8 @@ smaller, so the debug build, which is opt-level 3, is fine for daily use.)
 - Installer / uninstaller → `src/install.rs` (`--silent`, `--uninstall --silent`); build the setup file with `scripts\make-setup.ps1`.
 - Now playing volume, mute, sound output → `src/audio.rs` (Core Audio objects live on the media
   helper thread in `widgets/media.rs`; the UI only reads `audio::current()` and sends commands).
-- Pages of boxes → `Fence.page`, `Layout.current_page`, page block in `update_inner` (`src/app/mod.rs`).
+- Command queue (`Act`) → `process_actions` in `src/app/mod.rs` dispatches, the work is in `src/app/actions.rs` (`act_*`); pure parts: `Layout::move_item` (model.rs), `fence_logic::drop_items_decision`.
+- Pages of boxes → `Fence.page`, `Layout.current_page`, `update_pages` in `src/app/tick.rs` (the pages block of `update_inner`).
 - Light or dark menus and settings → `src/theme.rs` (`Settings.theme`: 0 like Windows, 1 dark,
   2 light; use its palette functions in panel UI, not fixed colours; the panel pass in `host.rs`
   swaps in `theme::panel_visuals`).

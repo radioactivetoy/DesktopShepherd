@@ -3,7 +3,7 @@
 *Written 2026-12-04. Line numbers are from that day (mod.rs = 5,580 lines) and will
 drift: use the comment text in the code as the anchor, not the number.*
 
-**Progress: steps 1-4 of section 8 are done (mod.rs is now about 3,540 lines). Step 4 added `src/app/fence_logic.rs`; skipped from section 7: items 5 (`tab_drop_target`), 10 (ink/fade/look), 11 (`drop_items_decision`, `Layout::move_item`), 12 (`typed_command`) and the `parse_new_request`, `sync_step`, `desk_revision` parts of 13: each needs a bigger extraction.**
+**Progress: steps 1-6 of section 8 are done (mod.rs is now about 2,610 lines). Step 4 added `src/app/fence_logic.rs`; step 5 added `src/app/actions.rs` (`process_actions` is a dispatcher; `Layout::move_item` and `drop_items_decision` extracted with tests; `refresh_watched_paths` replaces the 4 identical copies); step 6 added `src/app/tick.rs` (`update_inner` is a list of steps; `typed_command` extracted with a test). Still skipped from section 7: items 5 (`tab_drop_target`), 10 (ink/fade/look) and the `parse_new_request`, `sync_step`, `desk_revision` parts of 13: each needs a bigger extraction. Next: step 7.**
 
 ## Summary (for the owner)
 

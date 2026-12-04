@@ -685,6 +685,23 @@ pub fn builtin_look_presets() -> Vec<LookPreset> {
 }
 
 impl Layout {
+    /// Put an item into tab `tab` of box `to` (the tab is clamped; a box without tabs gets a
+    /// "Main" tab). It first leaves every box that is not an auto-sort box.
+    pub fn move_item(&mut self, path: &str, to: u64, tab: usize) {
+        for f in &mut self.fences {
+            if !f.auto_sort {
+                f.remove_item(path);
+            }
+        }
+        if let Some(f) = self.fences.iter_mut().find(|f| f.id == to) {
+            let t = tab.min(f.tabs.len().saturating_sub(1));
+            if f.tabs.is_empty() {
+                f.tabs.push(Tab { name: "Main".into(), items: vec![] });
+            }
+            f.tabs[t].items.push(path.to_string());
+        }
+    }
+
     pub fn new_id(&mut self) -> u64 {
         self.next_id = self.next_id.max(1) + 1;
         self.next_id
@@ -1118,5 +1135,50 @@ mod look_option_tests {
         assert!(!f.hover_glow && f.border_style == 0 && f.square_corners == 0 && f.night_dim == 0);
         let s: Settings = serde_json::from_str("{}").unwrap();
         assert_eq!((s.night_from, s.night_to), (1200, 420));
+    }
+}
+
+#[cfg(test)]
+mod move_item_tests {
+    use super::*;
+
+    fn boxed(id: u64, auto: bool, items: &[&str]) -> Fence {
+        let mut f = Fence::default();
+        f.id = id;
+        f.auto_sort = auto;
+        f.tabs = vec![Tab { name: "Main".into(), items: items.iter().map(|s| s.to_string()).collect() }];
+        f
+    }
+
+    #[test]
+    fn leaves_plain_boxes_and_joins_target() {
+        let mut l = Layout::default();
+        l.fences = vec![boxed(1, false, &["C:\\a.txt"]), boxed(2, false, &[]), boxed(3, true, &["C:\\a.txt"])];
+        l.move_item("c:\\A.TXT", 2, 0);
+        assert!(l.fences[0].tabs[0].items.is_empty());
+        assert_eq!(l.fences[1].tabs[0].items, vec!["c:\\A.TXT".to_string()]);
+        // Auto-sort boxes keep their copy.
+        assert_eq!(l.fences[2].tabs[0].items.len(), 1);
+    }
+
+    #[test]
+    fn tab_is_clamped_and_main_tab_created() {
+        let mut l = Layout::default();
+        l.fences = vec![boxed(1, false, &[])];
+        l.move_item("x", 1, 7);
+        assert_eq!(l.fences[0].tabs[0].items, vec!["x".to_string()]);
+        l.fences[0].tabs.clear();
+        l.move_item("y", 1, 3);
+        assert_eq!(l.fences[0].tabs.len(), 1);
+        assert_eq!(l.fences[0].tabs[0].name, "Main");
+        assert_eq!(l.fences[0].tabs[0].items, vec!["y".to_string()]);
+    }
+
+    #[test]
+    fn unknown_target_only_removes() {
+        let mut l = Layout::default();
+        l.fences = vec![boxed(1, false, &["x"])];
+        l.move_item("x", 99, 0);
+        assert!(l.fences[0].tabs[0].items.is_empty());
     }
 }

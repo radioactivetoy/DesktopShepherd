@@ -1,7 +1,108 @@
 //! Small decision rules of the box window, as plain functions without any egui types, so they can
 //! be tested without a window. `fence_window` and `update_inner` call them; nothing here draws.
 
+use crate::fence_view::ROLLED_HEIGHT;
+use crate::model::Fence;
 use std::collections::HashSet;
+
+/// What dropping icons from box `from` at a screen point does (see `drop_items_decision`).
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum DropDecision {
+    /// Into the folder a folder box shows (moved or copied like in File Explorer).
+    IntoFolder(String),
+    /// Nothing changes.
+    Ignore,
+    /// Into this box and tab.
+    MoveTo { id: u64, tab: usize },
+    /// Out of their box (onto the auto-sort box or the bare desktop).
+    RemoveFromSource,
+}
+
+fn box_contains(f: &Fence, at: (f32, f32)) -> bool {
+    let h = if f.expanded { f.rect[3] } else { ROLLED_HEIGHT };
+    at.0 >= f.rect[0] && at.0 <= f.rect[0] + f.rect[2] && at.1 >= f.rect[1] && at.1 <= f.rect[1] + h
+}
+
+/// Where icons dropped at `at` (points) from box `from` go. A folder box under the point (not
+/// the source) wins when it shows a folder and `folders` is on (Windows only); otherwise the box
+/// under the point decides: the source, widgets and folder boxes ignore the drop, a plain box
+/// takes the items, the auto-sort box or the bare desktop take them out of their box (but the
+/// bare desktop does nothing while Windows' icons are hidden and no auto-sort box exists).
+pub(super) fn drop_items_decision(fences: &[Fence], from: u64, at: (f32, f32), hide_desktop_icons: bool, has_auto_box: bool, folders: bool) -> DropDecision {
+    let folder_box = fences.iter().find(|f| f.id != from && f.folder.is_some() && box_contains(f, at));
+    if folders {
+        if let Some(dir) = folder_box.and_then(|f| f.shown_folder().cloned()) {
+            return DropDecision::IntoFolder(dir);
+        }
+    }
+    let target = fences.iter().find(|f| box_contains(f, at)).map(|f| (f.id, f.auto_sort, f.widget.is_some() || f.folder.is_some(), f.sel_tab));
+    match target {
+        Some((id, _, _, _)) if id == from => DropDecision::Ignore,
+        Some((_, _, true, _)) => DropDecision::Ignore,
+        Some((id, false, false, tab)) => DropDecision::MoveTo { id, tab },
+        None if hide_desktop_icons && !has_auto_box => DropDecision::Ignore,
+        _ => DropDecision::RemoveFromSource,
+    }
+}
+
+/// What a key typed on the desktop (borrowed with RegisterHotKey) does.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum TypedCmd {
+    ShowProperties,
+    DeletePermanently,
+    /// Shift+F10 / the menu key: the right-click menu of the selected icon.
+    ItemMenu,
+    NewFolder,
+    /// Enter: open what is selected.
+    OpenSelected,
+    ClearSelection,
+    /// An arrow key (the virtual-key code is the key pressed).
+    Arrow,
+    Delete,
+    Rename,
+    SelectAll,
+    Copy,
+    Cut,
+    Paste,
+    Undo,
+    /// A letter or digit typed with no modifier, in "open search" mode.
+    Search(char),
+    /// A letter or digit typed with no modifier, in "type to jump" mode.
+    TypeAhead(char),
+    Nothing,
+}
+
+/// The desktop-typing key table. `mods`: 1 Alt, 2 Ctrl, 4 Shift (other bits ignored); `vk` the
+/// virtual-key code; `mode` is `Settings.desktop_typing` (0 off, 1 jump to the icon, 2 search).
+pub(super) fn typed_command(mods: u32, vk: u32, mode: u8) -> TypedCmd {
+    match (mods & 0x7, vk) {
+        (1, 0x0D) => TypedCmd::ShowProperties,
+        (4, 0x2E) => TypedCmd::DeletePermanently,
+        (4, 0x79) | (0, 0x5D) => TypedCmd::ItemMenu,
+        (6, 0x4E) => TypedCmd::NewFolder,
+        (0, 0x0D) => TypedCmd::OpenSelected,
+        (0, 0x1B) => TypedCmd::ClearSelection,
+        (0, 0x25..=0x28) => TypedCmd::Arrow,
+        (0, 0x2E) => TypedCmd::Delete,
+        (0, 0x71) => TypedCmd::Rename,
+        (2, 0x41) => TypedCmd::SelectAll,
+        (2, 0x43) => TypedCmd::Copy,
+        (2, 0x58) => TypedCmd::Cut,
+        (2, 0x56) => TypedCmd::Paste,
+        (2, 0x5A) => TypedCmd::Undo,
+        (0, _) => {
+            if let Some(c) = char::from_u32(vk).map(|c| c.to_ascii_lowercase()).filter(|c| c.is_ascii_alphanumeric()) {
+                if mode == 2 {
+                    return TypedCmd::Search(c);
+                } else if mode == 1 {
+                    return TypedCmd::TypeAhead(c);
+                }
+            }
+            TypedCmd::Nothing
+        }
+        _ => TypedCmd::Nothing,
+    }
+}
 
 /// What dropping icons on a folder icon does, from the held keys: Alt (or Ctrl+Shift) makes
 /// shortcuts (3), Ctrl copies (2), Shift moves (1), nothing is "like the desktop" (0).
@@ -287,5 +388,81 @@ mod tests {
         assert_eq!(next_page(2, 1, 3), 0);
         assert_eq!(next_page(0, -1, 3), 2);
         assert_eq!(next_page(1, 5, 3), 0);
+    }
+
+    #[test]
+    fn typed_key_table() {
+        use TypedCmd::*;
+        let t = |m, v| typed_command(m, v, 1);
+        assert_eq!(t(1, 0x0D), ShowProperties);
+        assert_eq!(t(4, 0x2E), DeletePermanently);
+        assert_eq!(t(4, 0x79), ItemMenu);
+        assert_eq!(t(0, 0x5D), ItemMenu);
+        assert_eq!(t(6, 0x4E), NewFolder);
+        assert_eq!(t(0, 0x0D), OpenSelected);
+        assert_eq!(t(0, 0x1B), ClearSelection);
+        for vk in 0x25..=0x28 {
+            assert_eq!(t(0, vk), Arrow);
+        }
+        assert_eq!(t(0, 0x2E), Delete);
+        assert_eq!(t(0, 0x71), Rename);
+        assert_eq!(t(2, 0x41), SelectAll);
+        assert_eq!(t(2, 0x43), Copy);
+        assert_eq!(t(2, 0x58), Cut);
+        assert_eq!(t(2, 0x56), Paste);
+        assert_eq!(t(2, 0x5A), Undo);
+        // Bits above Alt/Ctrl/Shift are ignored.
+        assert_eq!(t(0x8 | 2, 0x56), Paste);
+        // Other modified keys do nothing.
+        assert_eq!(t(2, 0x42), Nothing);
+        assert_eq!(t(1, 0x41), Nothing);
+        assert_eq!(t(4, 0x41), Nothing);
+        assert_eq!(t(2, 0x5D), Nothing);
+        // Plain letters and digits depend on the mode, lower-cased.
+        assert_eq!(typed_command(0, 'A' as u32, 1), TypeAhead('a'));
+        assert_eq!(typed_command(0, '7' as u32, 2), Search('7'));
+        assert_eq!(typed_command(0, 'A' as u32, 0), Nothing);
+        assert_eq!(typed_command(0, 'A' as u32, 3), Nothing);
+        // Non-alphanumeric plain keys do nothing.
+        assert_eq!(t(0, 0x20), Nothing);
+        // (The code is taken as a character: 0x70 is 'p', as it always was.)
+        assert_eq!(t(0, 0x70), TypeAhead('p'));
+    }
+
+    fn fbox(id: u64, x: f32, auto: bool) -> Fence {
+        let mut f = Fence::default();
+        f.id = id;
+        f.rect = [x, 0.0, 100.0, 100.0];
+        f.auto_sort = auto;
+        f
+    }
+
+    #[test]
+    fn drop_items_branches() {
+        use DropDecision::*;
+        let mut folder = fbox(3, 300.0, false);
+        folder.folder = Some("C:\\Docs".into());
+        let mut widget = fbox(4, 400.0, false);
+        widget.widget = Some(crate::model::WidgetConfig { kind: "clock".into(), data: serde_json::json!({}) });
+        let mut plain = fbox(2, 100.0, false);
+        plain.sel_tab = 1;
+        let fences = vec![fbox(1, 0.0, false), plain, fbox(5, 200.0, true), folder, widget];
+        let d = |from, x, hide, auto, folders| drop_items_decision(&fences, from, (x, 50.0), hide, auto, folders);
+        // Onto the source itself, a widget, or a folder box without folder support: nothing.
+        assert_eq!(d(1, 50.0, false, true, true), Ignore);
+        assert_eq!(d(1, 450.0, false, true, true), Ignore);
+        assert_eq!(d(1, 350.0, false, true, false), Ignore);
+        // Onto a folder box: into its folder.
+        assert_eq!(d(1, 350.0, false, true, true), IntoFolder("C:\\Docs".into()));
+        // The folder box it came from is not a folder target (and ignores the drop).
+        assert_eq!(d(3, 350.0, false, true, true), Ignore);
+        // Onto a plain box: into it, in its selected tab; the edge counts as inside.
+        assert_eq!(d(1, 150.0, false, true, true), MoveTo { id: 2, tab: 1 });
+        // Onto the auto-sort box or the bare desktop: out of their box.
+        assert_eq!(d(1, 250.0, false, true, true), RemoveFromSource);
+        assert_eq!(d(1, 900.0, false, true, true), RemoveFromSource);
+        // Bare desktop with Windows' icons hidden and no auto-sort box: they stay.
+        assert_eq!(d(1, 900.0, true, false, true), Ignore);
+        assert_eq!(d(1, 900.0, true, true, true), RemoveFromSource);
     }
 }
