@@ -1,0 +1,716 @@
+use super::*;
+
+const COLORS: &[(&str, [u8; 3], u8)] = &[
+    ("Dark", [0, 0, 0], 170),
+    ("Graphite", [40, 42, 48], 200),
+    ("Night blue", [16, 32, 64], 190),
+    ("Forest", [18, 52, 36], 190),
+    ("Plum", [52, 24, 60], 190),
+    ("Ember", [70, 26, 20], 190),
+    ("Light", [235, 235, 240], 90),
+    ("Glass (clear)", [0, 0, 0], 30),
+];
+
+/// Gives `fence` the look of entry `i` (the built-in looks first, then the person's saved ones).
+/// A built-in look has no picture of its own, so the box keeps the picture it has.
+fn apply_look_entry(fence: &mut Fence, builtin: &[crate::model::LookPreset], saved: &[crate::model::LookPreset], i: usize) {
+    if i < builtin.len() {
+        let keep = (fence.bg_image.clone(), fence.bg_dim, fence.bg_blur);
+        fence.copy_look_from(&builtin[i].look);
+        (fence.bg_image, fence.bg_dim, fence.bg_blur) = keep;
+    } else if let Some(p) = saved.get(i - builtin.len()) {
+        fence.copy_look_from(&p.look);
+    }
+}
+
+/// A small picture of a box with this look (colour, border, title line, icons, shadow) and its
+/// name under it; click to use it. Painted with the look's own colours on a neutral backdrop.
+fn look_swatch(ui: &mut egui::Ui, look: &Fence, name: &str, selected: bool) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(82.0, 70.0), Sense::click());
+    let p = ui.painter_at(r);
+    // A neutral "wallpaper" under the box, so glass and transparency read.
+    let pic = Rect::from_min_size(r.min, Vec2::new(r.width(), 50.0));
+    p.rect_filled(pic, egui::CornerRadius::same(5), Color32::from_rgb(72, 86, 112));
+    p.rect_filled(Rect::from_min_max(Pos2::new(pic.min.x, pic.center().y), pic.max), egui::CornerRadius { sw: 5, se: 5, nw: 0, ne: 0 }, Color32::from_rgb(52, 60, 80));
+    let bx = pic.shrink2(Vec2::new(9.0, 7.0));
+    let [nw, ne, se, sw] = look.corner_radii().map(|r| (r * 0.45).round().clamp(0.0, 8.0) as u8);
+    let corner = egui::CornerRadius { nw, ne, se, sw };
+    // The wallpaper-coloured looks show a sample colour.
+    let rgb = if look.wallpaper_tint { [84, 150, 190] } else { look.color };
+    if look.shadow {
+        let k = (look.shadow_strength as f32 / 100.0).clamp(0.3, 2.0);
+        let grow = (look.shadow_size as f32 / 100.0).clamp(0.5, 2.0) * 2.5;
+        p.rect_filled(bx.translate(Vec2::new(0.0, 2.5)).expand(grow), corner, Color32::from_black_alpha((60.0 * k).min(160.0) as u8));
+    }
+    // Frosted glass reads as a pale veil; solid colours as they are.
+    if look.blur > 0 {
+        p.rect_filled(bx, corner, Color32::from_white_alpha(28));
+    }
+    p.rect_filled(bx, corner, Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], look.alpha.max(30)));
+    let text = Color32::from_rgb(look.text_color[0], look.text_color[1], look.text_color[2]);
+    if look.raised {
+        p.line_segment([bx.left_top() + Vec2::new(3.0, 1.5), bx.right_top() + Vec2::new(-3.0, 1.5)], egui::Stroke::new(1.0_f32, Color32::from_white_alpha(150)));
+    }
+    // A thin accent edge (Windows' colour) when the look asks for it.
+    let border = if look.accent_border == 1 {
+        Some(accent())
+    } else if look.border_width > 0.0 {
+        let [br, bg, bb, ba] = look.border_color;
+        Some(Color32::from_rgba_unmultiplied(br, bg, bb, ba.max(60)))
+    } else {
+        None
+    };
+    if let Some(c) = border {
+        p.rect_stroke(bx, corner, egui::Stroke::new(look.border_width.clamp(0.8, 2.0), c), egui::StrokeKind::Inside);
+    }
+    // Title bar line and three icons.
+    let ty = bx.min.y + 7.0;
+    p.line_segment([Pos2::new(bx.min.x + 6.0, ty), Pos2::new(bx.min.x + 6.0 + bx.width() * 0.4, ty)], egui::Stroke::new(if look.title_weight == 1 { 2.5_f32 } else { 1.8_f32 }, text.gamma_multiply(0.9)));
+    if look.header_style == 2 {
+        p.line_segment([Pos2::new(bx.min.x + 4.0, ty + 4.0), Pos2::new(bx.max.x - 4.0, ty + 4.0)], egui::Stroke::new(0.8_f32, text.gamma_multiply(0.35)));
+    }
+    for k in 0..3 {
+        let c = Pos2::new(bx.min.x + 12.0 + k as f32 * 15.0, bx.max.y - 11.0);
+        p.rect_filled(Rect::from_center_size(c, Vec2::splat(8.0)), egui::CornerRadius::same(2), text.gamma_multiply(0.55));
+    }
+    if selected {
+        p.rect_stroke(pic, egui::CornerRadius::same(5), egui::Stroke::new(2.0_f32, accent()), egui::StrokeKind::Inside);
+    } else if resp.hovered() {
+        p.rect_stroke(pic, egui::CornerRadius::same(5), egui::Stroke::new(1.0_f32, crate::theme::text().linear_multiply(0.5)), egui::StrokeKind::Inside);
+    }
+    let g = ui.painter().layout(name.to_string(), FontId::proportional(11.5), if selected { crate::theme::strong() } else { crate::theme::soft() }, r.width());
+    ui.painter().galley(Pos2::new(r.center().x - g.size().x / 2.0, pic.max.y + 3.0), g, crate::theme::soft());
+    resp.on_hover_text(name)
+}
+
+/// Top of the Look tab: pick a built-in or saved look for this box, save the current one under a
+/// name, delete one of the person's own. Returns true if the box's look changed or presets changed.
+fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::model::LookPreset>) -> bool {
+    use crate::model::{builtin_look_presets, LookPreset, MAX_LOOK_PRESETS};
+    let mut dirty = false;
+    let builtin = builtin_look_presets();
+    let sel_id = egui::Id::new("preset-sel");
+    let save_id = egui::Id::new("preset-saving");
+    let name_id = egui::Id::new("preset-name");
+    let del_id = egui::Id::new("preset-confirm-del");
+    // Selected entry: 0.. built-in, then the person's own.
+    let mut sel: Option<usize> = ui.data(|d| d.get_temp(sel_id));
+    let mut saving: bool = ui.data(|d| d.get_temp(save_id)).unwrap_or(false);
+    let mut name: String = ui.data(|d| d.get_temp(name_id)).unwrap_or_default();
+    let mut confirm_del: bool = ui.data(|d| d.get_temp(del_id)).unwrap_or(false);
+    if sel.map(|s| s >= builtin.len() + presets.len()).unwrap_or(false) {
+        sel = None;
+    }
+    fn entry_name(presets: &[crate::model::LookPreset], i: usize) -> String {
+        match crate::model::BUILTIN_LOOK_NAMES.get(i) {
+            Some(n) => t(n).to_string(),
+            None => presets.get(i - crate::model::BUILTIN_LOOK_NAMES.len()).map(|p| p.name.clone()).unwrap_or_default(),
+        }
+    }
+    ui.horizontal(|ui| {
+        ui.add_space(12.0);
+        ui.label(egui::RichText::new(t("Presets")).size(14.0).color(crate::theme::text()));
+        let shown = sel.map(|i| entry_name(presets, i)).unwrap_or_else(|| t("Choose a look…").to_string());
+        let mut picked: Option<usize> = None;
+        // One button; the looks (built-in, then the person's own) open in a pop-up of small
+        // pictures, which stays open to try several and closes on a click outside it.
+        let pop_id = egui::Id::new("look-presets-popup");
+        let btn = ui.add(egui::Button::new(format!("{shown}      ")).min_size(Vec2::new(170.0, 0.0)));
+        // The drop-down arrow, drawn (the font has no arrow character).
+        {
+            let c = Pos2::new(btn.rect.max.x - 14.0, btn.rect.center().y);
+            let col = crate::theme::soft();
+            ui.painter().add(egui::Shape::convex_polygon(
+                vec![Pos2::new(c.x - 4.5, c.y - 2.0), Pos2::new(c.x + 4.5, c.y - 2.0), Pos2::new(c.x, c.y + 3.0)],
+                col,
+                egui::Stroke::NONE,
+            ));
+        }
+        if btn.clicked() {
+            ui.memory_mut(|m| m.toggle_popup(pop_id));
+        }
+        let mut renaming: bool = ui.data(|d| d.get_temp(egui::Id::new("preset-renaming"))).unwrap_or(false);
+        let mut new_name: String = ui.data(|d| d.get_temp(egui::Id::new("preset-new-name"))).unwrap_or_default();
+        let mut delete_own: Option<usize> = None;
+        let mut rename_own: Option<(usize, String)> = None;
+        egui::popup_below_widget(ui, pop_id, &btn, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+            ui.set_width(5.0 * 86.0);
+            ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+            ui.label(egui::RichText::new(t("Looks that come with the program")).size(12.0).color(crate::theme::soft()));
+            ui.horizontal_wrapped(|ui| {
+                for (i, preset) in builtin.iter().enumerate() {
+                    let label = t(crate::model::BUILTIN_LOOK_NAMES.get(i).copied().unwrap_or(""));
+                    if look_swatch(ui, &preset.look, label, sel == Some(i)).clicked() {
+                        picked = Some(i);
+                    }
+                }
+            });
+            if !presets.is_empty() {
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new(t("Your looks")).size(12.0).color(crate::theme::soft()));
+                ui.horizontal_wrapped(|ui| {
+                    for (k, preset) in presets.iter().enumerate() {
+                        let i = builtin.len() + k;
+                        if look_swatch(ui, &preset.look, &preset.name, sel == Some(i)).clicked() {
+                            picked = Some(i);
+                            renaming = false;
+                            confirm_del = false;
+                        }
+                    }
+                });
+                // Rename or delete the one of the person's own looks that is chosen.
+                if let Some(k) = sel.filter(|s| *s >= builtin.len()).map(|s| s - builtin.len()).filter(|k| *k < presets.len()) {
+                    ui.add_space(2.0);
+                    ui.horizontal(|ui| {
+                        if renaming {
+                            let r = ui.add(egui::TextEdit::singleline(&mut new_name).desired_width(200.0).min_size(Vec2::new(200.0, button_height(ui))).vertical_align(egui::Align::Center).hint_text(t("Name of the preset")));
+                            let clean = new_name.trim().to_string();
+                            let taken = presets.iter().enumerate().any(|(j, p)| j != k && p.name.eq_ignore_ascii_case(&clean));
+                            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            if ui.add_enabled(!clean.is_empty() && !taken, egui::Button::new(t("OK"))).clicked() || (enter && !clean.is_empty() && !taken) {
+                                rename_own = Some((k, clean));
+                                renaming = false;
+                            }
+                            if ui.button(t("Cancel")).clicked() {
+                                renaming = false;
+                            }
+                        } else {
+                            ui.label(egui::RichText::new(&presets[k].name).color(crate::theme::text()));
+                            if ui.button(t("Rename")).clicked() {
+                                renaming = true;
+                                confirm_del = false;
+                                new_name = presets[k].name.clone();
+                            }
+                            if ui.button(if confirm_del { t("Really delete?") } else { t("Delete") }).clicked() {
+                                if confirm_del {
+                                    delete_own = Some(k);
+                                    confirm_del = false;
+                                } else {
+                                    confirm_del = true;
+                                }
+                            }
+                        }
+                    });
+                }
+            }
+        });
+        if let Some(i) = picked {
+            apply_look_entry(fence, &builtin, presets, i);
+            sel = Some(i);
+            dirty = true;
+        }
+        if let Some((k, n)) = rename_own {
+            if let Some(p) = presets.get_mut(k) {
+                p.name = n;
+                dirty = true;
+            }
+        }
+        if let Some(k) = delete_own {
+            if k < presets.len() {
+                presets.remove(k);
+                sel = None;
+                dirty = true;
+            }
+        }
+        ui.data_mut(|d| {
+            d.insert_temp(egui::Id::new("preset-renaming"), renaming);
+            d.insert_temp(egui::Id::new("preset-new-name"), new_name);
+        });
+        if ui.button(t("Save as preset…")).clicked() {
+            saving = true;
+            confirm_del = false;
+        }
+    });
+    if saving {
+        ui.horizontal(|ui| {
+            ui.add_space(12.0);
+            ui.add(egui::TextEdit::singleline(&mut name).desired_width(170.0).min_size(Vec2::new(170.0, button_height(ui))).vertical_align(egui::Align::Center).hint_text(t("Name of the preset")));
+            let clean = name.trim().to_string();
+            let known = presets.iter().any(|p| p.name.eq_ignore_ascii_case(&clean));
+            let room = known || presets.len() < MAX_LOOK_PRESETS;
+            // Typing the name of one of the person's looks replaces it with this box's look.
+            if ui.add_enabled(!clean.is_empty() && room, egui::Button::new(if known { t("Replace") } else { t("Save") })).clicked() {
+                let p = LookPreset::from_fence(&clean, fence);
+                let at = match presets.iter().position(|q| q.name.eq_ignore_ascii_case(&clean)) {
+                    Some(i) => {
+                        presets[i] = p;
+                        i
+                    }
+                    None => {
+                        presets.push(p);
+                        presets.len() - 1
+                    }
+                };
+                sel = Some(builtin.len() + at);
+                saving = false;
+                name.clear();
+                dirty = true;
+            }
+            if ui.button(t("Cancel")).clicked() {
+                saving = false;
+                name.clear();
+            }
+        });
+    }
+    ui.data_mut(|d| {
+        match sel {
+            Some(s) => d.insert_temp(sel_id, s),
+            None => {
+                d.remove::<usize>(sel_id);
+            }
+        }
+        d.insert_temp(save_id, saving);
+        d.insert_temp(name_id, name);
+        d.insert_temp(del_id, confirm_del);
+    });
+    sep(ui);
+    dirty
+}
+
+/// Personalize window, left column: colour, glass and border. Returns true if the look changed.
+fn look_left(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
+    let mut dirty = false;
+                heading(ui, t("Colour"));
+                // One row of swatches; the clear-glass one is drawn as see-through (a checkerboard).
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    ui.add_space(12.0);
+                    for (name, rgb, alpha) in COLORS {
+                        let (r, resp) = ui.allocate_exact_size(Vec2::new(28.0, 30.0), Sense::click());
+                        let p = ui.painter();
+                        let c = r.center();
+                        let selected = fence.color == *rgb && fence.alpha == *alpha;
+                        if *alpha < 60 {
+                            // Clear glass: checkerboard inside the circle.
+                            p.circle_filled(c, 10.0, Color32::from_gray(200));
+                            for (dx, dy) in [(-4.0, -4.0), (4.0, 4.0)] {
+                                p.rect_filled(Rect::from_center_size(c + Vec2::new(dx, dy), Vec2::splat(7.0)), 0.0, Color32::from_gray(120));
+                            }
+                        } else {
+                            p.circle_filled(c, 10.0, Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
+                        }
+                        p.circle_stroke(c, 10.0, egui::Stroke::new(1.0_f32, crate::theme::text().linear_multiply(0.3)));
+                        if selected {
+                            p.circle_stroke(c, 13.0, egui::Stroke::new(2.0_f32, accent()));
+                        } else if resp.hovered() {
+                            p.circle_stroke(c, 13.0, egui::Stroke::new(1.0_f32, crate::theme::text().linear_multiply(0.4)));
+                        }
+                        if resp.on_hover_text(t(*name)).clicked() {
+                            fence.color = *rgb;
+                            fence.alpha = *alpha;
+                            dirty = true;
+                        }
+                    }
+                });
+                // Any colour (with its opacity), picked by hand.
+                let mut tint = Color32::from_rgba_unmultiplied(fence.color[0], fence.color[1], fence.color[2], fence.alpha);
+                if color_row(ui, "box-colour", t("Any colour…"), &mut tint, true) {
+                    let [r, g, b, a] = tint.to_srgba_unmultiplied();
+                    fence.color = [r, g, b];
+                    fence.alpha = a;
+                    dirty = true;
+                }
+                dirty |= check_row(ui, &mut fence.wallpaper_tint, t("Colour from the wallpaper"));
+                sep(ui);
+                let alpha_pct = format!("{}%", (fence.alpha as f32 / 2.55).round());
+                dirty |= slider_row(ui, t("Opacity"), alpha_pct, &mut |ui| ui.add(egui::Slider::new(&mut fence.alpha, 0..=255).show_value(false)).changed());
+                let corner_txt = format!("{}", fence.corner.round());
+                dirty |= slider_row(ui, t("Corners"), corner_txt, &mut |ui| ui.add(egui::Slider::new(&mut fence.corner, 0.0..=16.0).step_by(1.0).show_value(false)).changed());
+                dirty |= corner_toggles(ui, fence);
+                let blur_txt = format!("{}", fence.blur);
+                dirty |= slider_row(ui, t("Blur"), blur_txt, &mut |ui| ui.add(egui::Slider::new(&mut fence.blur, 0..=40).show_value(false)).changed());
+                sep(ui);
+                heading(ui, t("Border"));
+                let bw = format!("{}", fence.border_width);
+                dirty |= slider_row(ui, t("Thickness"), bw, &mut |ui| ui.add(egui::Slider::new(&mut fence.border_width, 0.0..=6.0).step_by(0.5).show_value(false)).changed());
+                if let Some(i) = pick_row(ui, t("Style"), &[t("Solid"), t("Dashed"), t("Dotted"), t("Double")], fence.border_style as usize, 58.0) {
+                    fence.border_style = i as u8;
+                    dirty = true;
+                }
+                let [r, g, b, a] = fence.border_color;
+                let mut border = Color32::from_rgba_unmultiplied(r, g, b, a);
+                if color_row(ui, "border-colour", t("Border colour…"), &mut border, true) {
+                    fence.border_color = border.to_srgba_unmultiplied();
+                    dirty = true;
+                }
+                dirty |= check_row(ui, &mut fence.wallpaper_border, t("Border colour from the wallpaper"));
+                sep(ui);
+                heading(ui, t("Depth"));
+                dirty |= check_row(ui, &mut fence.shadow, t("Drop shadow"));
+                if fence.shadow {
+                    // Shown as 0..100 like the other sliders; stored as a percentage of the standard
+                    // shadow (size 50..400 %, intensity 25..300 %).
+                    for (label, value, lo, hi) in [(t("Size"), &mut fence.shadow_size, 50.0f32, 400.0f32), (t("Intensity"), &mut fence.shadow_strength, 25.0, 300.0)] {
+                        let mut v = ((*value as f32 - lo) / (hi - lo) * 100.0).round().clamp(0.0, 100.0);
+                        if slider_row(ui, label, format!("{v}"), &mut |ui| ui.add(egui::Slider::new(&mut v, 0.0..=100.0).step_by(1.0).show_value(false)).changed()) {
+                            *value = (lo + v / 100.0 * (hi - lo)).round() as u16;
+                            dirty = true;
+                        }
+                    }
+                }
+                dirty |= check_row(ui, &mut fence.raised, t("Raised look"));
+                dirty |= check_row(ui, &mut fence.hover_glow, t("Glow on hover"));
+                sep(ui);
+                dirty |= picture_options(ui, fence);
+                sep(ui);
+                dirty |= group(ui, "look-effects", t("Effects"), |ui| effect_options(ui, fence));
+    dirty
+}
+
+/// Personalize > Background picture: choose a picture for behind the icons (Windows' own file
+/// picker, on its own thread), remove it, how dark it is, soften it. Returns true if the box changed.
+fn picture_options(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
+    let mut dirty = false;
+    if let Some(p) = crate::boxpic::take_picked(fence.id) {
+        fence.bg_image = Some(p);
+        dirty = true;
+    }
+    heading(ui, t("Background picture"));
+    ui.horizontal(|ui| {
+        ui.add_space(14.0);
+        let busy = crate::boxpic::picking();
+        if ui.add_enabled(!busy, egui::Button::new(t("Choose…"))).clicked() {
+            crate::boxpic::start_choose(fence.id);
+        }
+        if ui.add_enabled(fence.bg_image.is_some(), egui::Button::new(t("Remove"))).clicked() {
+            fence.bg_image = None;
+            dirty = true;
+        }
+        let name = fence.bg_image.as_deref().and_then(|p| std::path::Path::new(p).file_name()).map(|n| n.to_string_lossy().to_string());
+        ui.label(egui::RichText::new(name.unwrap_or_else(|| t("No picture").to_string())).size(12.0).color(crate::theme::soft()));
+    });
+    if fence.bg_image.is_some() {
+        let dim = format!("{}%", fence.bg_dim);
+        dirty |= slider_row(ui, t("Dim"), dim, &mut |ui| ui.add(egui::Slider::new(&mut fence.bg_dim, 0..=100).show_value(false)).changed());
+        dirty |= check_row(ui, &mut fence.bg_blur, t("Soften (blur)"));
+    }
+    dirty
+}
+
+/// Personalize window, right column: text, icons, title and tab placement, apply to all.
+fn look_right(ui: &mut egui::Ui, fence: &mut Fence, actions: &mut Vec<Act>) -> bool {
+    let mut dirty = false;
+                heading(ui, t("Text"));
+                let [r, g, b] = fence.text_color;
+                let mut text = Color32::from_rgb(r, g, b);
+                if color_row(ui, "text-colour", t("Text colour…"), &mut text, false) {
+                    let [r, g, b, _] = text.to_srgba_unmultiplied();
+                    fence.text_color = [r, g, b];
+                    dirty = true;
+                }
+                ui.horizontal(|ui| {
+                    ui.add_space(14.0);
+                    dirty |= ui.checkbox(&mut fence.text_shadow, t("Shadow behind the text")).changed();
+                });
+                let ts = format!("{}", fence.title_size.round());
+                dirty |= slider_row(ui, t("Title size"), ts, &mut |ui| ui.add(egui::Slider::new(&mut fence.title_size, 8.0..=32.0).step_by(1.0).show_value(false)).changed());
+                let cs = format!("{}", fence.caption_size.round());
+                dirty |= slider_row(ui, t("Text size"), cs, &mut |ui| ui.add(egui::Slider::new(&mut fence.caption_size, 7.0..=24.0).step_by(1.0).show_value(false)).changed());
+                // Font: a drop-down list of the fonts installed on this PC.
+                ui.horizontal(|ui| {
+                    ui.add_space(14.0);
+                    let (lr, _) = ui.allocate_exact_size(Vec2::new(70.0, 30.0), Sense::hover());
+                    ui.painter().text(Pos2::new(lr.min.x, lr.center().y), egui::Align2::LEFT_CENTER, t("Font"), FontId::proportional(14.0), crate::theme::text());
+                    let shown = if fence.font.is_empty() { "Segoe UI".to_string() } else { fence.font.clone() };
+                    egui::ComboBox::from_id_salt("font-list").selected_text(shown.clone()).width(190.0).height(320.0).show_ui(ui, |ui| {
+                        for name in fv::installed_fonts() {
+                            if ui.selectable_label(shown == *name, *name).clicked() && shown != *name {
+                                fence.font = if *name == "Segoe UI" { String::new() } else { name.to_string() };
+                                dirty = true;
+                            }
+                        }
+                    });
+                });
+                if fence.widget.is_none() {
+                    sep(ui);
+                    heading(ui, t("Items"));
+                    if let Some(i) = pick_row(ui, t("View"), &[t("Icons"), t("Details")], fence.view as usize, 78.0) {
+                        fence.view = if i == 1 { fv_layout::VIEW_DETAILS } else { fv_layout::VIEW_ICONS };
+                        dirty = true;
+                    }
+                    ui.horizontal(|ui| {
+                        ui.add_space(14.0);
+                        let (lr, _) = ui.allocate_exact_size(Vec2::new(70.0, 30.0), Sense::hover());
+                        ui.painter().text(Pos2::new(lr.min.x, lr.center().y), egui::Align2::LEFT_CENTER, t("Group by"), FontId::proportional(14.0), crate::theme::text());
+                        let choices = group_choices();
+                        let shown = choices.iter().find(|(g, _)| *g == fence.group_by).map(|(_, l)| *l).unwrap_or(choices[0].1);
+                        egui::ComboBox::from_id_salt("group-by").selected_text(shown).width(150.0).show_ui(ui, |ui| {
+                            for (g, label) in choices {
+                                if ui.selectable_label(fence.group_by == g, label).clicked() && fence.group_by != g {
+                                    fence.group_by = g;
+                                    dirty = true;
+                                }
+                            }
+                        });
+                    });
+                    sep(ui);
+                    heading(ui, t("Icons"));
+                    ui.horizontal(|ui| {
+                        ui.add_space(14.0);
+                        dirty |= ui.checkbox(&mut fence.show_captions, t("Show names under the icons")).changed();
+                    });
+                    let is = format!("{}", fence.icon_size);
+                    dirty |= slider_row(ui, t("Size"), is, &mut |ui| ui.add(egui::Slider::new(&mut fence.icon_size, 16..=128).step_by(4.0).show_value(false)).changed());
+                    let sp = if fence.icon_spacing <= 0.0 { t("auto").to_string() } else { format!("{}", fence.icon_spacing.round()) };
+                    dirty |= slider_row(ui, t("Spacing"), sp, &mut |ui| ui.add(egui::Slider::new(&mut fence.icon_spacing, 0.0..=200.0).step_by(2.0).show_value(false)).changed());
+                    dirty |= group(ui, "look-icon-extras", t("Icon extras"), |ui| icon_options(ui, fence));
+                }
+                sep(ui);
+                // Two-way switches for where the title and the tabs go.
+                let switch = |ui: &mut egui::Ui, label: &str, first: &str, second: &str, is_first: bool| -> Option<bool> {
+                    let mut pick = None;
+                    ui.horizontal(|ui| {
+                        ui.add_space(14.0);
+                        let (lr, _) = ui.allocate_exact_size(Vec2::new(70.0, 30.0), Sense::hover());
+                        ui.painter().text(Pos2::new(lr.min.x, lr.center().y), egui::Align2::LEFT_CENTER, label, FontId::proportional(14.0), crate::theme::text());
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        for (i, text) in [first, second].into_iter().enumerate() {
+                            let on = (i == 0) == is_first;
+                            let fill = if on { accent().linear_multiply(0.35) } else { crate::theme::hover() };
+                            let b = egui::Button::new(egui::RichText::new(text).size(13.0).color(if on { crate::theme::strong() } else { crate::theme::soft() }))
+                                .fill(fill)
+                                .corner_radius(egui::CornerRadius::same(4))
+                                .min_size(Vec2::new(78.0, 26.0));
+                            if ui.add(b).clicked() {
+                                pick = Some(i == 0);
+                            }
+                        }
+                    });
+                    pick
+                };
+                // Title: off, left side, top or bottom.
+                ui.horizontal(|ui| {
+                    ui.add_space(14.0);
+                    let (lr, _) = ui.allocate_exact_size(Vec2::new(70.0, 30.0), Sense::hover());
+                    ui.painter().text(Pos2::new(lr.min.x, lr.center().y), egui::Align2::LEFT_CENTER, t("Title"), FontId::proportional(14.0), crate::theme::text());
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    for (pos, text) in [(TitlePos::Hidden, t("Off")), (TitlePos::Left, t("Left")), (TitlePos::Top, t("Top")), (TitlePos::Bottom, t("Bottom"))] {
+                        let on = fence.title_pos == pos;
+                        let fill = if on { accent().linear_multiply(0.35) } else { crate::theme::hover() };
+                        let b = egui::Button::new(egui::RichText::new(text).size(13.0).color(if on { crate::theme::strong() } else { crate::theme::soft() }))
+                            .fill(fill)
+                            .corner_radius(egui::CornerRadius::same(4))
+                            .min_size(Vec2::new(54.0, 26.0));
+                        if ui.add(b).clicked() && !on {
+                            fence.title_pos = pos;
+                            dirty = true;
+                        }
+                    }
+                });
+                if let Some(right) = switch(ui, t("Tabs"), t("Right side"), t("Top"), fence.tab_pos == TabPos::Right) {
+                    fence.tab_pos = if right { TabPos::Right } else { TabPos::Top };
+                    dirty = true;
+                }
+                dirty |= group(ui, "look-header", t("Header"), |ui| header_options(ui, fence));
+                sep(ui);
+                if row(ui, icon::COLOR, t("Apply this look to all boxes"), None, true).clicked() {
+                    actions.push(Act::ApplyLookToAll(fence.id));
+                }
+    ui.add_space(4.0);
+    dirty
+}
+
+pub(super) const PERSONALIZE_PANEL: u64 = u64::MAX - 5;
+
+impl DeskApp {
+    /// The Personalize window of one box: two columns, changes show on the box at once.
+    pub(super) fn show_personalize(&mut self) {
+        let Some(id) = self.personalize else { return };
+        if !self.layout.fences.iter().any(|f| f.id == id) {
+            self.personalize = None; // the box was deleted
+            self.personalize_before = None;
+            return;
+        }
+        #[cfg(windows)]
+        if let Some(mut hosts) = self.hosts.take() {
+            let s = desktop::system_scale();
+            let [sw, sh] = desktop::primary_screen_points();
+            let (w, h) = (820.0_f32.min(sw - 40.0), 640.0_f32.min(sh - 80.0));
+            let (x, y) = (((sw - w) / 2.0).max(0.0), ((sh - h) / 2.0).max(0.0));
+            let rect_px = [(x * s) as i32, (y * s) as i32, (w * s) as i32, (h * s) as i32];
+            let force = self.panel_force;
+            // Remember the box as it is when the window opens (or switches to another box).
+            if self.personalize_before.as_ref().map(|f| f.id != id).unwrap_or(true) {
+                self.personalize_before = self.layout.fences.iter().find(|f| f.id == id).cloned();
+                self.personalize_touched.clear();
+            }
+            let mut close = false;
+            let mut cancel = false;
+            let mut dirty = false;
+            let fences = &mut self.layout.fences;
+            let presets = &mut self.layout.look_presets;
+            let actions = &mut self.actions;
+            let mut tab = self.personalize_tab;
+            let mut resize = false;
+            let default_rules = self.layout.settings.categories.clone();
+            let touched = &mut self.personalize_touched;
+            hosts.panel(PERSONALIZE_PANEL, crate::host::PanelKind::Settings, "Personalize", rect_px, false, force, |pctx| {
+                // The window's close button keeps the changes (like Done); Esc cancels them.
+                if pctx.input(|i| i.viewport().close_requested()) {
+                    close = true;
+                }
+                if pctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    cancel = true;
+                }
+                let Some(fence) = fences.iter_mut().find(|f| f.id == id) else { return };
+                let widget_kind = fence.widget.as_ref().and_then(|w| widgets::find(&w.kind));
+                egui::TopBottomPanel::top("look-top").frame(egui::Frame::new().fill(crate::theme::bar()).inner_margin(10.0)).show(pctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(t("Personalize")).size(20.0).strong().color(crate::theme::strong()));
+                        ui.label(egui::RichText::new(format!("  {}", fence.name)).size(15.0).color(crate::theme::soft()));
+                        if widget_kind.map(|k| (k.make)().has_settings()).unwrap_or(false) {
+                            ui.add_space(24.0);
+                            ui.selectable_value(&mut tab, 0, egui::RichText::new(t("Look")).size(14.0));
+                            ui.selectable_value(&mut tab, 1, egui::RichText::new(t("Widget settings")).size(14.0));
+                        } else if fence.rule_tabs() || fence.folder.is_some() {
+                            ui.add_space(24.0);
+                            ui.selectable_value(&mut tab, 0, egui::RichText::new(t("Look")).size(14.0));
+                            ui.selectable_value(&mut tab, 2, egui::RichText::new(t("Tabs by kind")).size(14.0));
+                            if tab == 1 {
+                                tab = 0;
+                            }
+                        } else {
+                            tab = 0;
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                            if ui.button(t("Done")).clicked() {
+                                close = true;
+                            }
+                            if ui.button(t("Cancel")).on_hover_text(t("Undo the changes made in this window")).clicked() {
+                                cancel = true;
+                            }
+                        });
+                    });
+                });
+                egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::bg()).inner_margin(10.0)).show(pctx, |ui| {
+                    ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                        let kind_tab_ok = fence.rule_tabs() || fence.folder.is_some();
+                        match (tab, widget_kind, fence.widget.as_mut()) {
+                            (1, Some(kind), Some(wc)) => {
+                                ui.spacing_mut().item_spacing.y = 8.0;
+                                let was = wc.data.clone();
+                                dirty |= (kind.make)().settings(ui, &mut wc.data);
+                                if wc.data != was {
+                                    if let (Some(a), Some(b)) = (was.as_object(), wc.data.as_object()) {
+                                        touched.extend(a.keys().chain(b.keys()).filter(|k| a.get(*k) != b.get(*k)).cloned());
+                                    }
+                                }
+                                // A widget can ask for a box size that fits a look it offers.
+                                if let Some(size) = wc.data.as_object_mut().and_then(|o| o.remove("resize_to")) {
+                                    if let (Some(w), Some(h)) = (size[0].as_f64(), size[1].as_f64()) {
+                                        fence.rect[2] = w as f32;
+                                        fence.rect[3] = h as f32;
+                                        resize = true;
+                                    }
+                                }
+                            }
+                            (2, _, _) if kind_tab_ok => {
+                                ui.spacing_mut().item_spacing.y = 8.0;
+                                if fence.folder.is_some() {
+                                    let mut on = fence.kind_tabs;
+                                    if ui.checkbox(&mut on, t("Sort into tabs by kind")).on_hover_text(t("Splits this folder's items into tabs (Apps, Files, Pictures…) using the auto-sort tab rules")).changed() {
+                                        fence.kind_tabs = on;
+                                        fence.sel_tab = 0;
+                                        dirty = true;
+                                    }
+                                }
+                                if fence.rule_tabs() {
+                                ui.label(egui::RichText::new(t("Each tab collects items by file type, name pattern (* and ?) and/or how recently they changed; the first matching rule wins. Drag the handle to change the order of the tabs. Folders and everything else get their own tabs.")).color(crate::theme::faint()).size(12.0));
+                                let own = fence.categories.is_some();
+                                if ui.radio(!own, t("Use the default tabs (set in Settings)")).clicked() && own {
+                                    fence.categories = None;
+                                    dirty = true;
+                                }
+                                if ui.radio(own, t("Tabs just for this box")).clicked() && !own {
+                                    fence.categories = Some(default_rules.clone());
+                                    dirty = true;
+                                }
+                                if let Some(rules) = fence.categories.as_mut() {
+                                    ui.add_space(4.0);
+                                    dirty |= rules_editor(ui, "box-rules", rules);
+                                    ui.horizontal(|ui| {
+                                        if ui.button(t("Add tab rule")).clicked() {
+                                            rules.push(crate::model::CategoryRule { name: t("New tab").into(), ..Default::default() });
+                                            dirty = true;
+                                        }
+                                        if ui.button(t("Copy the default tabs")).clicked() {
+                                            *rules = default_rules.clone();
+                                            dirty = true;
+                                        }
+                                    });
+                                }
+                                }
+                            }
+                            _ => {
+                                dirty |= presets_row(ui, fence, presets);
+                                ui.columns(2, |cols| {
+                                    dirty |= look_left(&mut cols[0], fence);
+                                    dirty |= look_right(&mut cols[1], fence, actions);
+                                });
+                            }
+                        }
+                    });
+                });
+            });
+            self.personalize_tab = tab;
+            if std::mem::take(&mut self.focus_personalize) {
+                hosts.apply(PERSONALIZE_PANEL, &ViewportCommand::Focus);
+            }
+            if cancel {
+                // Put the box back as it was, keeping what isn't edited here (its icons, tabs,
+                // place, and whether it is rolled up).
+                if let (Some(before), Some(f)) = (self.personalize_before.clone(), self.layout.fences.iter_mut().find(|f| f.id == id)) {
+                    let (tabs, sel_tab, expanded, rect, page) = (std::mem::take(&mut f.tabs), f.sel_tab, f.expanded, f.rect, f.page);
+                    let data_now = f.widget.as_ref().map(|w| w.data.clone());
+                    let size_changed = (before.rect[2] - rect[2]).abs() > 0.5 || (before.rect[3] - rect[3]).abs() > 0.5;
+                    *f = before;
+                    f.tabs = tabs;
+                    f.sel_tab = sel_tab;
+                    f.expanded = expanded;
+                    f.page = page;
+                    // A widget keeps what was typed or ticked in it meanwhile; only the settings
+                    // changed in this window go back.
+                    if let (Some(w), Some(mut now)) = (f.widget.as_mut(), data_now) {
+                        if let (Some(o), Some(old)) = (now.as_object_mut(), w.data.as_object()) {
+                            for k in &self.personalize_touched {
+                                match old.get(k) {
+                                    Some(v) => {
+                                        o.insert(k.clone(), v.clone());
+                                    }
+                                    None => {
+                                        o.remove(k);
+                                    }
+                                }
+                            }
+                            w.data = now;
+                        }
+                    }
+                    // Keep where the box is, but undo a size a widget look asked for.
+                    f.rect[0] = rect[0];
+                    f.rect[1] = rect[1];
+                    resize |= size_changed;
+                    dirty = true;
+                }
+                close = true;
+            }
+            if close {
+                hosts.close_panel(PERSONALIZE_PANEL);
+                self.personalize = None;
+                self.personalize_before = None;
+            }
+            self.hosts = Some(hosts);
+            if resize {
+                self.place_box(id);
+            }
+            if dirty {
+                self.mark_dirty();
+                self.redraw_all = true;
+            }
+        }
+    }
+}
+
+/// Height of a normal button in this ui, so a text field next to buttons can match it.
+fn button_height(ui: &egui::Ui) -> f32 {
+    (ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y).max(ui.spacing().interact_size.y)
+}

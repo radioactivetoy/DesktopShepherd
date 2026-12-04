@@ -2,6 +2,7 @@
 
 Read `README.md`, then `docs/ARCHITECTURE.md`, `docs/BUILDING.md` and `docs/STATUS.md` before
 changing anything. The owner does not code: explain results in plain words, no jargon.
+In the code a box is called a "fence" (type `Fence`) – the UI says "box".
 
 ## Hard rules
 
@@ -94,7 +95,7 @@ smaller, so the debug build, which is opt-level 3, is fine for daily use.)
 - Right-click on empty box area is handled by the selection band (`secondary_clicked`).
 - `TrackPopupMenu` (Windows' own menu, `shellmenu.rs`) needs its owner window in front. Our own
   menu panel is closed first, which would hand focus to another app, so `runloop::bring_main_to_front()`
-  is called while our menu still has focus (`show_menu` in `app.rs`). Also: any window of ours
+  is called while our menu still has focus (`show_menu` in `src/app/menus.rs`). Also: any window of ours
   that activates ends "Show desktop" mode, and destroying our foreground panel hands focus to
   another app.
 - Type to jump borrows keys with `RegisterHotKey` only while the desktop is in front; give them
@@ -133,9 +134,9 @@ smaller, so the debug build, which is opt-level 3, is fine for daily use.)
   right-click). Widgets that need the desktop's items (search box) are
   drawn in `app.rs` (`search_widget`).
 - Box look (tint/blur/corners) → `host.rs` `Look` + `HostSystem::apply`; settings UI in
-  `app.rs` (Personalize window, `show_personalize`).
+  `src/app/personalize.rs` (Personalize window, `show_personalize`).
 - Box look options (colour, border, fonts, text, icon size/spacing) → `Fence` fields in
-  `model.rs`, drawing in `fence_view.rs`, Personalize window in `app.rs` (`show_personalize`, columns `look_left` / `look_right`).
+  `model.rs`, drawing in `fence_view.rs`, Personalize window in `src/app/personalize.rs` (`show_personalize`, columns `look_left` / `look_right`).
 - Tabs by kind (auto-sort boxes and folder boxes with `kind_tabs`) → rules `CategoryRule` in
   `model.rs` (`Fence.categories` per box, None = `Settings.categories`; `Fence::rule_tabs()`),
   grouping in `fence_view::visible_tabs`, editor `rules_editor` in `app.rs`; built-in tab names are
@@ -150,7 +151,7 @@ smaller, so the debug build, which is opt-level 3, is fine for daily use.)
   Pages-and-dots boxes (`overflow == 1`) show no groups (`grouping()`). Menus: `MenuPage::View` / `MenuPage::Group`; Personalize:
   `look_right` ("Items"). Pure functions with unit tests: `date_group`, `name_group`, `size_group`, `layout_grid`, `detail_columns`.
 - Built-in look gallery → `model::builtin_look_presets` / `BUILTIN_LOOK_NAMES` (defined in code, never saved) and `look_swatch` /
-  `presets_row` in `app.rs` (clickable mini boxes; applying one keeps the box's own picture, `apply_look_entry`).
+  `presets_row` in `src/app/personalize.rs` (clickable mini boxes; applying one keeps the box's own picture, `apply_look_entry`).
 - Picture behind the icons (`Fence.bg_image`, `bg_dim`, `bg_blur`) → `src/boxpic.rs`: helper thread decodes with the same limits as the
   Picture widget, shrinks to the box (size bucket of 256 px, cap 2048; 512 px when softened) and blurs once; `sync` (called per box in
   the pass loop in `app.rs`) makes the one texture per box in `UiState.box_pics` and frees it when the box is hidden / on another page /
@@ -166,7 +167,7 @@ smaller, so the debug build, which is opt-level 3, is fine for daily use.)
   raised look, header band) must use `Fence::corner_radii()` (per corner; `square_corners` bitmask), never `fence.corner` alone.
   Border style and hover glow: `fence_view::paint_border` / `paint_hover_glow`. Night look: `Settings.night_from/to` +
   `Fence.night_dim`; tints go through `ink::night_rgb` / `night_alpha` (set per box by `ink::set_night` in the box pass).
-- Raised look (bevel round the inner edge plus sheen, `Fence.raised`) → `fence_view.rs` `paint_raised`, switch in the Personalize window (`show_personalize`); also drawn on glass boxes.
+- Raised look (bevel round the inner edge plus sheen, `Fence.raised`) → `fence_view.rs` `paint_raised`, switch in the Personalize window (`show_personalize` in `src/app/personalize.rs`); also drawn on glass boxes.
 - Windows' right-click menu → `src/shellmenu.rs`: one long-lived helper process (`--shell-menu-server`,
   started 20 s after start, ~20 MB) keeps other programs' menu add-ons loaded; requests go by WM_COPYDATA,
   the menu is built ahead (`PrepareMenu`: mouse rests 0.4 s on an icon or right button down) so it opens at
@@ -174,7 +175,7 @@ smaller, so the debug build, which is opt-level 3, is fine for daily use.)
 - Typing on the desktop → `runloop.rs` `set_typing_keys` + `app.rs` `type_ahead`.
 - Icon selection/drag/drop → `app.rs` `fence_window`, `ghost::begin_icon_drag`; drag and drop with other
   programs (both ways, OLE) → `src/droptarget.rs`.
-- Monitor handling → `app.rs` (bind/relayout), `desktop::monitors`.
+- Monitor handling → `src/app/layout_plan.rs` (bind/relayout, `plan_monitor_boxes`; box menus are in `src/app/menus.rs`, e.g. `fence_menu`), `desktop::monitors`.
 - Snapping (incl. optional grid) → `src/snap.rs` (+ `snap_targets` in `app.rs`).
 - Releases: `.github/workflows/release.yml` (tag vX.Y.Z = GitHub Release with installer and
   portable zip; built with MSVC on GitHub, so this PC's GNU workarounds don't apply there).
