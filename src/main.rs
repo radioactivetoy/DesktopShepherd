@@ -2,6 +2,8 @@
 //! DesktopShepherd — a lightweight desktop icon organizer (boxes on the desktop) with widgets.
 
 mod agenda;
+mod countdown;
+mod recent;
 mod audio;
 mod apps;
 mod i18n;

@@ -3,6 +3,13 @@
 Current version: **1.0.12**, released and signed (1.0.0 was the first stable release; tags
 v0.2.0-beta.1..5, v1.0.0-rc.1..3 before it).
 
+Unreleased: new widgets Recent files (`recent.rs`, face in `recent_widget` in `app.rs`) and Countdown
+(`countdown.rs`); the picture frame can show a folder as a slideshow (interval 1/5/15/60 min, random
+order; `slide_current` in `widgets.rs`); the clock has an analog face with an optional second hand.
+All written without being able to see them live: build and unit tests pass, but the faces have not
+been looked at on screen yet, and the Choose button for the slideshow folder reuses the folder
+picker whose title says "Choose a folder for the box".
+
 Release process in short: the workflow (`.github/workflows/release.yml`: read-only build job +
 separate publish job, actions pinned to SHAs, Rust 1.100.0) stops if the tag does not equal the
 version in Cargo.toml. It publishes the Setup exe, the Portable zip, `SHA256SUMS.txt` and

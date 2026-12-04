@@ -31,10 +31,10 @@ fn multi_sz(paths: &[String]) -> Vec<u16> {
 
 /// COM for the current thread (the shell's file operation shows its dialogs and uses shell
 /// extensions, which expect it); undone on drop, and only if this call did the setup.
-struct ComGuard(bool);
+pub(crate) struct ComGuard(bool);
 
 impl ComGuard {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
         ComGuard(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }.is_ok())
     }
@@ -652,7 +652,7 @@ pub struct LinkTarget {
 
 /// Reads a shortcut file (what it recorded when made: the network or a cloud file behind it is
 /// never touched). Call on a thread with COM started. None if it isn't a readable shortcut.
-fn read_link(lnk: &str) -> Option<LinkTarget> {
+pub(crate) fn read_link(lnk: &str) -> Option<LinkTarget> {
     use windows::core::{Interface, HSTRING};
     use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, WIN32_FIND_DATAW};
     use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ};

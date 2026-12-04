@@ -136,7 +136,7 @@ Create a widget from a box's "New" menu, or draw one anywhere.
 
 | Widget | What it does |
 |---|---|
-| Clock | Time and date (24-hour option), plus a world clock: other time zones from Windows' list, with your own labels |
+| Clock | Time and date (24-hour option), digital or analog face (optional second hand), plus a world clock: other time zones from Windows' list, with your own labels |
 | Sticky note | Free text, copy and paste work |
 | Drawing pad | Quick sketches |
 | System monitor | CPU, memory, drive space and network speed (with a graph); the connection and the PC's address. Optional: the Wi-Fi name (needs Windows' Location permission; your location is never read or kept) and the internet address (asks api.ipify.org every 30 minutes) |
@@ -147,7 +147,9 @@ Create a widget from a box's "New" menu, or draw one anywhere.
 | Calendar | Month view, week start option |
 | To-do list | Simple checklist |
 | Agenda | Online calendars from iCal (.ics) links such as Google or Outlook, including repeating events. Month, week and list views, with event details |
-| Picture frame | PNG or JPEG, fit or fill |
+| Picture frame | PNG or JPEG, fit or fill; or a slideshow of all the pictures in a folder (changes every 1, 5, 15 or 60 minutes, optional random order) |
+| Recent files | The files and folders you opened lately (Windows' own recent list), newest first, with how long ago; click to open. Read locally, nothing leaves the PC |
+| Countdown | Up to five dates with a title ("12 days", "Tomorrow", "Today"); optional hours. Set in the widget settings |
 | Search box | A quick search of your desktop, right in a box |
 
 Widgets stay clean: no buttons or menus on them. Their options are in the box's right-click

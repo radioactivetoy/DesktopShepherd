@@ -2585,6 +2585,7 @@ fn fence_window(
             }
             match widgets::find(&wc.kind) {
                 Some(_) if wc.kind == "search" => search_widget(&mut child, fence.id, desk, icons, actions, &mut st.search_cache),
+                Some(_) if wc.kind == "recent" => recent_widget(&mut child, &wc.data, icons),
                 Some(kind) => {
                     let out = (kind.make)().ui(&mut child, &mut wc.data);
                     if out.changed {
@@ -6766,6 +6767,58 @@ fn search_widget(ui: &mut egui::Ui, id: u64, desk: &DeskState, icons: &mut IconC
         d.insert_temp(qid, q);
         d.insert_temp(qid.with("sel"), sel);
     });
+}
+
+/// The "Recent files" widget: what was opened lately (read by the helper in `recent.rs`), newest
+/// first. A click opens the file like a click on a desktop icon (on its own thread).
+fn recent_widget(ui: &mut egui::Ui, data: &serde_json::Value, icons: &mut IconCache) {
+    crate::recent::ask();
+    let sc = widgets::text_scale(data);
+    let list = crate::recent::entries();
+    let folders = crate::recent::include_folders(data);
+    let want = crate::recent::row_count(data);
+    let row_h = 26.0 * sc;
+    let fits = ((ui.available_height() / row_h).floor().max(1.0)) as usize;
+    let now = chrono::Local::now();
+    let px = (20.0 * sc * ui.ctx().pixels_per_point()).round() as u32;
+    let mut shown = 0;
+    let mut open: Option<String> = None;
+    for e in list.iter().filter(|e| folders || !e.is_dir) {
+        if shown >= want.min(fits) {
+            break;
+        }
+        shown += 1;
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::click());
+        if resp.hovered() {
+            ui.painter().rect_filled(rect, 4.0, crate::ink::row_hover());
+        }
+        let ir = Rect::from_center_size(Pos2::new(rect.min.x + 14.0 * sc, rect.center().y), Vec2::splat(20.0 * sc));
+        match icons.get(&e.path, px) {
+            Some(tex) => {
+                ui.painter().image(tex, ir, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            }
+            None => {
+                ui.painter().rect_filled(ir.shrink(3.0), 3.0, crate::ink::gray(110));
+            }
+        }
+        let p = ui.painter().with_clip_rect(rect);
+        let when = p.text(Pos2::new(rect.max.x - 6.0, rect.center().y), egui::Align2::RIGHT_CENTER, crate::recent::when_text(e.when, now), FontId::proportional(11.5 * sc), crate::ink::faint());
+        let room = (when.min.x - rect.min.x - 34.0 * sc - 8.0).max(30.0);
+        let g = ui.painter().layout(e.name.clone(), FontId::proportional(13.5 * sc), crate::ink::text(), room);
+        // Only the first line of a long name (it is cut at the room's edge).
+        p.galley(Pos2::new(rect.min.x + 30.0 * sc, rect.center().y - g.size().y.min(row_h) / 2.0), g, crate::ink::text());
+        if resp.on_hover_text(e.path.as_str()).clicked() {
+            open = Some(e.path.clone());
+        }
+    }
+    if list.is_empty() {
+        ui.label(egui::RichText::new(t("Nothing opened recently")).size(13.0 * sc).color(crate::ink::faint()));
+    }
+    if let Some(p) = open {
+        desktop::open_item(&p);
+    }
+    // The "when" texts: once a minute is plenty.
+    ui.ctx().request_repaint_after(Duration::from_secs(60));
 }
 
 const PERSONALIZE_PANEL: u64 = u64::MAX - 5;

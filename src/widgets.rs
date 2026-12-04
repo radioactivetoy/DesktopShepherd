@@ -53,6 +53,9 @@ pub const REGISTRY: &[WidgetKind] = &[
     WidgetKind { id: "todo", label: "To-do list", icon: '\u{E73A}', default_size: [290.0, 280.0], make: || Box::new(Todo) },
     WidgetKind { id: "agenda", label: "Agenda (online calendars)", icon: '\u{E8BF}', default_size: [320.0, 300.0], make: || Box::new(Agenda) },
     WidgetKind { id: "picture", label: "Picture frame", icon: '\u{EB9F}', default_size: [320.0, 240.0], make: || Box::new(Picture) },
+    // Drawn by the box itself (it needs the icon cache): see `recent_widget` in app.rs.
+    WidgetKind { id: "recent", label: "Recent files", icon: '\u{E81C}', default_size: [300.0, 300.0], make: || Box::new(crate::recent::Recent) },
+    WidgetKind { id: "countdown", label: "Countdown", icon: '\u{E7C1}', default_size: [260.0, 200.0], make: || Box::new(crate::countdown::Countdown) },
     // Drawn by the box itself (it needs the desktop's icons): see `search_widget` in app.rs.
     WidgetKind { id: "search", label: "Search box", icon: '\u{E721}', default_size: [380.0, 280.0], make: || Box::new(Nothing) },
 ];
@@ -205,6 +208,91 @@ fn paint_moon(p: &egui::Painter, c: Pos2, color: Color32) {
 
 const MAX_ZONES: usize = 8;
 
+/// The other-time-zone rows of the clock, as many as fit in the height left.
+fn paint_zones(ui: &mut Ui, zones: &[(String, String)], h24: bool, sc: f32, now: chrono::DateTime<chrono::Local>) {
+    if zones.is_empty() {
+        return;
+    }
+    ui.add_space(4.0);
+    let row_h = 18.0 * sc;
+    let fit = ((ui.available_height() / row_h).floor() as usize).min(zones.len());
+    let utc = chrono::Utc::now();
+    let local = now.naive_local();
+    for (id, label) in zones.iter().take(fit) {
+        let Some(there) = tz::local_time(id, utc) else { continue };
+        // Both clocks compared minute by minute; rounded to a quarter hour.
+        let diff = (there - local).num_minutes();
+        let diff = ((diff as f64 / 15.0).round() as i64) * 15;
+        let night = {
+            use chrono::Timelike;
+            there.hour() >= 20 || there.hour() < 7
+        };
+        let name = if label.trim().is_empty() {
+            tz::list().iter().find(|z| &z.key == id).map(|z| zone_city(&z.display)).unwrap_or_else(|| id.clone())
+        } else {
+            label.trim().to_string()
+        };
+        let text = if h24 { there.format("%H:%M").to_string() } else { there.format("%I:%M %p").to_string() };
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().min(300.0), row_h), Sense::hover());
+        let p = ui.painter_at(rect);
+        let col = if night { crate::ink::gray(150) } else { crate::ink::gray(225) };
+        let font = egui::FontId::proportional(13.0 * sc);
+        let diff_r = p.text(Pos2::new(rect.max.x - 2.0, rect.center().y), egui::Align2::RIGHT_CENTER, zone_diff(diff), egui::FontId::proportional(12.0 * sc), crate::ink::gray(170));
+        let time_r = p.text(Pos2::new(rect.max.x - 10.0 - diff_r.width().max(42.0), rect.center().y), egui::Align2::RIGHT_CENTER, text, font.clone(), col);
+        if night {
+            paint_moon(&p, Pos2::new(time_r.min.x - 9.0, rect.center().y), crate::ink::gray(170));
+        }
+        // The name gets the room left of the time (cut with "…" if longer).
+        let room = (time_r.min.x - if night { 22.0 } else { 10.0 } - rect.min.x - 2.0).max(20.0);
+        let mut job = egui::text::LayoutJob::simple_singleline(name, font, crate::ink::gray(205));
+        job.wrap.max_width = room;
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = true;
+        job.wrap.overflow_character = Some('…');
+        let g = p.layout_job(job);
+        p.galley(Pos2::new(rect.min.x + 2.0, rect.center().y - g.size().y / 2.0), g, crate::ink::gray(205));
+    }
+}
+
+/// The hands' angles (clockwise from 12, in turns 0..1): (hour, minute, second). The minute hand
+/// creeps with the seconds only when the second hand shows (otherwise nothing redraws between
+/// minutes).
+fn clock_angles(hour: u32, minute: u32, second: u32, with_seconds: bool) -> (f32, f32, f32) {
+    let s = if with_seconds { second as f32 } else { 0.0 };
+    let min = (minute as f32 + s / 60.0) / 60.0;
+    let hr = ((hour % 12) as f32 + minute as f32 / 60.0) / 12.0;
+    (hr, min, second as f32 / 60.0)
+}
+
+/// A round clock face: ticks, hour and minute hands, a second hand when `seconds` is on.
+fn paint_analog(ui: &mut Ui, d: f32, now: chrono::DateTime<chrono::Local>, seconds: bool, accent: Color32, sc: f32) {
+    use chrono::Timelike;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(d, d), Sense::hover());
+    let p = ui.painter_at(rect.expand(2.0));
+    let c = rect.center();
+    let r = d / 2.0 - 2.0;
+    p.circle_filled(c, r, crate::ink::white_alpha(14));
+    p.circle_stroke(c, r, Stroke::new(1.5_f32, crate::ink::gray(190)));
+    let at = |turn: f32, len: f32| {
+        let a = turn * std::f32::consts::TAU;
+        Pos2::new(c.x + r * len * a.sin(), c.y - r * len * a.cos())
+    };
+    for i in 0..12 {
+        let major = i % 3 == 0;
+        let t = i as f32 / 12.0;
+        let w = if major { 2.2 * sc.min(1.3) } else { 1.2 };
+        p.line_segment([at(t, if major { 0.82 } else { 0.89 }), at(t, 0.96)], Stroke::new(w, crate::ink::gray(if major { 235 } else { 175 })));
+    }
+    let (hr, min, sec) = clock_angles(now.hour(), now.minute(), now.second(), seconds);
+    let k = (d / 120.0).clamp(0.6, 2.5);
+    p.line_segment([at(hr, -0.08), at(hr, 0.5)], Stroke::new(3.6 * k, crate::ink::strong()));
+    p.line_segment([at(min, -0.1), at(min, 0.8)], Stroke::new(2.4 * k, crate::ink::strong()));
+    if seconds {
+        p.line_segment([at(sec, -0.16), at(sec, 0.88)], Stroke::new(1.3 * k, accent));
+    }
+    p.circle_filled(c, 3.0 * k, if seconds { accent } else { crate::ink::strong() });
+}
+
 impl DeskWidget for Clock {
     fn ui(&self, ui: &mut Ui, data: &mut Value) -> WidgetOutput {
         let now = chrono::Local::now();
@@ -212,6 +300,8 @@ impl DeskWidget for Clock {
         let time = if h24 { now.format("%H:%M").to_string() } else { now.format("%I:%M %p").to_string() };
         let sc = text_scale(data);
         let changed = false;
+        let analog = data.get("face").and_then(|v| v.as_str()) == Some("analog");
+        let seconds = analog && data_bool(data, "seconds", false);
         let zones: Vec<(String, String)> = data
             .get("zones")
             .and_then(|z| z.as_array())
@@ -220,53 +310,26 @@ impl DeskWidget for Clock {
         ui
             .vertical_centered(|ui| {
                 ui.add_space(4.0);
-                crate::ink::halo_label(ui, time, 44.0 * sc, crate::ink::strong());
-                ui.label(egui::RichText::new(crate::i18n::long_date(now.date_naive())).size(14.0 * sc).color(crate::ink::gray(200)));
-                if !zones.is_empty() {
-                    ui.add_space(4.0);
+                if analog {
+                    let date_h = 14.0 * sc * 1.4 + 4.0;
                     let row_h = 18.0 * sc;
-                    let fit = ((ui.available_height() / row_h).floor() as usize).min(zones.len());
-                    let utc = chrono::Utc::now();
-                    let local = now.naive_local();
-                    for (id, label) in zones.iter().take(fit) {
-                        let Some(there) = tz::local_time(id, utc) else { continue };
-                        // Both clocks compared minute by minute; rounded to a quarter hour.
-                        let diff = (there - local).num_minutes();
-                        let diff = ((diff as f64 / 15.0).round() as i64) * 15;
-                        let night = {
-                            use chrono::Timelike;
-                            there.hour() >= 20 || there.hour() < 7
-                        };
-                        let name = if label.trim().is_empty() {
-                            tz::list().iter().find(|z| &z.key == id).map(|z| zone_city(&z.display)).unwrap_or_else(|| id.clone())
-                        } else {
-                            label.trim().to_string()
-                        };
-                        let text = if h24 { there.format("%H:%M").to_string() } else { there.format("%I:%M %p").to_string() };
-                        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().min(300.0), row_h), Sense::hover());
-                        let p = ui.painter_at(rect);
-                        let col = if night { crate::ink::gray(150) } else { crate::ink::gray(225) };
-                        let font = egui::FontId::proportional(13.0 * sc);
-                        let diff_r = p.text(Pos2::new(rect.max.x - 2.0, rect.center().y), egui::Align2::RIGHT_CENTER, zone_diff(diff), egui::FontId::proportional(12.0 * sc), crate::ink::gray(170));
-                        let time_r = p.text(Pos2::new(rect.max.x - 10.0 - diff_r.width().max(42.0), rect.center().y), egui::Align2::RIGHT_CENTER, text, font.clone(), col);
-                        if night {
-                            paint_moon(&p, Pos2::new(time_r.min.x - 9.0, rect.center().y), crate::ink::gray(170));
-                        }
-                        // The name gets the room left of the time (cut with "…" if longer).
-                        let room = (time_r.min.x - if night { 22.0 } else { 10.0 } - rect.min.x - 2.0).max(20.0);
-                        let mut job = egui::text::LayoutJob::simple_singleline(name, font, crate::ink::gray(205));
-                        job.wrap.max_width = room;
-                        job.wrap.max_rows = 1;
-                        job.wrap.break_anywhere = true;
-                        job.wrap.overflow_character = Some('…');
-                        let g = p.layout_job(job);
-                        p.galley(Pos2::new(rect.min.x + 2.0, rect.center().y - g.size().y / 2.0), g, crate::ink::gray(205));
-                    }
+                    let (aw, ah) = (ui.available_width(), ui.available_height());
+                    // The face gets what the date line and (as many as fit of) the zones leave.
+                    let rows = zones.len().min(((ah - date_h - 70.0) / row_h).floor().max(0.0) as usize);
+                    let extra = if rows > 0 { rows as f32 * row_h + 4.0 } else { 0.0 };
+                    let d = aw.min(ah - date_h - extra - 4.0).clamp(36.0, 420.0);
+                    paint_analog(ui, d, now, seconds, widget_accent(data, Color32::from_rgb(235, 80, 80)), sc);
+                    ui.add_space(2.0);
+                    ui.label(egui::RichText::new(crate::i18n::long_date(now.date_naive())).size(14.0 * sc).color(crate::ink::gray(200)));
+                } else {
+                    crate::ink::halo_label(ui, time, 44.0 * sc, crate::ink::strong());
+                    ui.label(egui::RichText::new(crate::i18n::long_date(now.date_naive())).size(14.0 * sc).color(crate::ink::gray(200)));
                 }
+                paint_zones(ui, &zones, h24, sc, now);
             });
-        // Wake up exactly when the minute changes; nothing in between.
-        let secs_left = 60 - (now.timestamp() % 60) as u64;
-        WidgetOutput { changed, repaint_after: Some(Duration::from_millis(secs_left * 1000 + 50)) }
+        // Wake up exactly when the minute (or, with a second hand, the second) changes.
+        let wait_ms = if seconds { 1000 - now.timestamp_subsec_millis() as u64 } else { (60 - (now.timestamp() % 60) as u64) * 1000 };
+        WidgetOutput { changed, repaint_after: Some(Duration::from_millis(wait_ms + 50)) }
     }
 
     fn has_settings(&self) -> bool {
@@ -275,7 +338,28 @@ impl DeskWidget for Clock {
 
     fn settings(&self, ui: &mut Ui, data: &mut Value) -> bool {
         let mut changed = false;
-        changed |= look_settings(ui, data, false);
+        let analog = data.get("face").and_then(|v| v.as_str()) == Some("analog");
+        changed |= look_settings(ui, data, analog);
+        ui.horizontal(|ui| {
+            ui.label(t("Face"));
+            for (v, label) in [(false, t("Digital")), (true, t("Analog"))] {
+                if ui.selectable_label(analog == v, label).clicked() && analog != v {
+                    if v {
+                        data["face"] = json!("analog");
+                    } else if let Some(o) = data.as_object_mut() {
+                        o.remove("face");
+                    }
+                    changed = true;
+                }
+            }
+        });
+        if analog {
+            let mut seconds = data_bool(data, "seconds", false);
+            if ui.checkbox(&mut seconds, t("Second hand")).changed() {
+                data["seconds"] = json!(seconds);
+                changed = true;
+            }
+        }
         let mut h24 = data_bool(data, "h24", true);
         if ui.checkbox(&mut h24, t("24-hour clock")).changed() {
             data["h24"] = json!(h24);
@@ -1542,12 +1626,122 @@ fn start_picture_load(path: String) {
     }
 }
 
+/// A folder chosen in Windows' folder picker (from the settings window), not yet used.
+static PICKED_FOLDER: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// The slideshow of one picture frame (kept in the box's temporary memory, not saved).
+#[derive(Clone)]
+struct Slide {
+    folder: String,
+    random: bool,
+    /// The picture on show.
+    current: String,
+    since: std::time::Instant,
+    /// Move on at the next draw (the picture could not be read).
+    due: bool,
+}
+
+/// The pictures of a folder (PNG and JPEG, the types the frame accepts), sorted by name.
+fn folder_pictures(folder: &str) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(folder)
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false))
+                .map(|e| e.path())
+                .filter(|p| p.extension().and_then(|x| x.to_str()).map(|x| matches!(x.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg")).unwrap_or(false))
+                .map(|p| p.to_string_lossy().to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort_by_key(|p| p.to_lowercase());
+    v
+}
+
+/// A cheap random number (the order of a slideshow needs no more).
+fn rand_below(n: usize) -> usize {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+    (h.finish() % n.max(1) as u64) as usize
+}
+
+/// The picture after `current` in `files`: the next by name, or (random) any other one.
+fn next_picture(files: &[String], current: &str, random: bool) -> String {
+    if files.is_empty() {
+        return String::new();
+    }
+    let pos = files.iter().position(|f| f == current);
+    if random {
+        if files.len() == 1 {
+            return files[0].clone();
+        }
+        // Any but the current one.
+        let mut i = rand_below(files.len() - 1);
+        if let Some(p) = pos {
+            if i >= p {
+                i += 1;
+            }
+        }
+        return files[i].clone();
+    }
+    files[pos.map(|p| (p + 1) % files.len()).unwrap_or(0)].clone()
+}
+
+/// Minutes between two pictures of a slideshow (setting: 1, 5, 15 or 60).
+fn slide_minutes(data: &Value) -> u64 {
+    data.get("interval").and_then(|v| v.as_u64()).map(|v| v.clamp(1, 1440)).unwrap_or(5)
+}
+
+/// The picture a folder slideshow shows now. The folder is listed only when the slideshow starts
+/// and when it moves on; in between nothing is read. Asks to be drawn when the next change is due.
+fn slide_current(ui: &mut Ui, data: &Value, out: &mut WidgetOutput) -> String {
+    let folder = data.get("folder").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let random = data_bool(data, "random", false);
+    let every = Duration::from_secs(slide_minutes(data) * 60);
+    let sid = ui.make_persistent_id("picture-slide");
+    let state: Option<Slide> = ui.ctx().data(|d| d.get_temp(sid));
+    if folder.is_empty() {
+        ui.ctx().data_mut(|d| d.remove::<Slide>(sid));
+        return String::new();
+    }
+    let now = std::time::Instant::now();
+    let next = match state {
+        Some(s) if s.folder == folder && s.random == random && !s.due && now.duration_since(s.since) < every => s,
+        Some(s) if s.folder == folder => {
+            // Time to move on (or the first one could not be read): list the folder now.
+            let files = folder_pictures(&folder);
+            Slide { current: next_picture(&files, &s.current, random), folder, random, since: now, due: false }
+        }
+        _ => {
+            let files = folder_pictures(&folder);
+            let first = if random { next_picture(&files, "", true) } else { files.first().cloned().unwrap_or_default() };
+            Slide { current: first, folder, random, since: now, due: false }
+        }
+    };
+    let left = every.saturating_sub(now.duration_since(next.since));
+    out.repaint_after = Some(left + Duration::from_millis(50));
+    let current = next.current.clone();
+    ui.ctx().data_mut(|d| d.insert_temp(sid, next));
+    current
+}
+
+/// The picture on show can't be read: move on at the next draw.
+fn slide_skip(ui: &mut Ui) {
+    let sid = ui.make_persistent_id("picture-slide");
+    let state: Option<Slide> = ui.ctx().data(|d| d.get_temp(sid));
+    if let Some(mut s) = state {
+        s.due = true;
+        ui.ctx().data_mut(|d| d.insert_temp(sid, s));
+    }
+}
+
 struct Picture;
 
 impl DeskWidget for Picture {
     fn ui(&self, ui: &mut Ui, data: &mut Value) -> WidgetOutput {
         let mut out = WidgetOutput::default();
-        let path = data.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let folder_mode = data.get("mode").and_then(|v| v.as_str()) == Some("folder");
+        let path = if folder_mode { slide_current(ui, data, &mut out) } else { data.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string() };
         let fill = data_bool(data, "fill", false);
         let rect = ui.max_rect();
         if path.is_empty() {
@@ -1555,18 +1749,19 @@ impl DeskWidget for Picture {
             let tid = ui.make_persistent_id("picture-tex");
             ui.ctx().data_mut(|d| d.remove::<(String, egui::TextureHandle)>(tid));
             ui.add_space(6.0);
-            ui.label(egui::RichText::new(t("Right-click here and choose \"Widget settings…\" to pick a picture.")).size(13.0).color(crate::ink::gray(220)));
+            let hint = if folder_mode { t("Right-click here and choose \"Widget settings…\" to pick a folder of pictures.") } else { t("Right-click here and choose \"Widget settings…\" to pick a picture.") };
+            ui.label(egui::RichText::new(hint).size(13.0).color(crate::ink::gray(220)));
             return out;
         }
         // The texture, once made, lives in this box's memory; the decoded copy is dropped.
         // One texture per picture frame: replaced (the old one freed) when the picture changes.
         let tid = ui.make_persistent_id("picture-tex");
         let held: Option<(String, egui::TextureHandle)> = ui.ctx().data(|d| d.get_temp(tid));
-        let tex = match held.filter(|(p, _)| *p == path).map(|(_, t)| t) {
+        let tex = match held.clone().filter(|(p, _)| *p == path).map(|(_, t)| t) {
             Some(t) => Some(t),
             None => {
-                // The picture changed: free the old texture now.
-                ui.ctx().data_mut(|d| d.remove::<(String, egui::TextureHandle)>(tid));
+                // The picture changed: the old one stays on show until the new one is ready (then
+                // its texture is freed, replaced below).
                 let mut error = None;
                 let mut made = None;
                 if let Ok(mut g) = PICTURES.lock() {
@@ -1588,13 +1783,19 @@ impl DeskWidget for Picture {
                     }
                 }
                 if let Some(e) = error {
+                    ui.ctx().data_mut(|d| d.remove::<(String, egui::TextureHandle)>(tid));
                     ui.label(egui::RichText::new(format!("⚠ {e}")).size(12.5).color(crate::ink::adapt(Color32::from_rgb(255, 190, 130))));
+                    if folder_mode {
+                        // A picture that can't be read is skipped: on to the next one.
+                        slide_skip(ui);
+                        out.repaint_after = Some(Duration::from_secs(1));
+                    }
                     return out;
                 }
                 if made.is_none() {
                     out.repaint_after = Some(Duration::from_millis(300)); // still being read
                 }
-                made
+                made.or(held.map(|(_, t)| t))
             }
         };
         let Some(tex) = tex else { return out };
@@ -1625,9 +1826,68 @@ impl DeskWidget for Picture {
             data["path"] = json!(p);
             changed = true;
         }
-        let mut path = data.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        ui.label(egui::RichText::new(t("Picture (PNG or JPEG)")).strong());
+        if let Some(f) = PICKED_FOLDER.lock().ok().and_then(|mut p| p.take()) {
+            data["folder"] = json!(f);
+            changed = true;
+        }
+        let folder_mode = data.get("mode").and_then(|v| v.as_str()) == Some("folder");
         ui.horizontal(|ui| {
+            if ui.radio(!folder_mode, t("One picture")).clicked() && folder_mode {
+                if let Some(o) = data.as_object_mut() {
+                    o.remove("mode");
+                }
+                changed = true;
+            }
+            if ui.radio(folder_mode, t("All pictures in a folder (slideshow)")).clicked() && !folder_mode {
+                data["mode"] = json!("folder");
+                changed = true;
+            }
+        });
+        ui.add_space(4.0);
+        let folder_mode = data.get("mode").and_then(|v| v.as_str()) == Some("folder");
+        if folder_mode {
+            let mut folder = data.get("folder").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            ui.label(egui::RichText::new(t("Folder with pictures (PNG or JPEG)")).strong());
+            ui.horizontal(|ui| {
+                if ui.add(egui::TextEdit::singleline(&mut folder).hint_text("C:\\Users\\…\\Pictures\\Holidays").desired_width(420.0)).changed() {
+                    data["folder"] = json!(folder.trim());
+                    changed = true;
+                }
+                let picking = PICKING.load(std::sync::atomic::Ordering::SeqCst);
+                if ui.add_enabled(!picking, egui::Button::new(t("Choose…"))).clicked() {
+                    PICKING.store(true, std::sync::atomic::Ordering::SeqCst);
+                    let _ = std::thread::Builder::new().name("picture-picker".into()).spawn(|| {
+                        let picked = crate::desktop::pick_folder();
+                        if let (Some(p), Ok(mut slot)) = (picked, PICKED_FOLDER.lock()) {
+                            *slot = Some(p);
+                        }
+                        PICKING.store(false, std::sync::atomic::Ordering::SeqCst);
+                        #[cfg(windows)]
+                        crate::runloop::wake_after(Duration::ZERO);
+                    });
+                }
+            });
+            let cur = slide_minutes(data);
+            ui.horizontal_wrapped(|ui| {
+                ui.label(t("Change picture every"));
+                for (m, label) in [(1u64, tf("{} min", &[&1])), (5, tf("{} min", &[&5])), (15, tf("{} min", &[&15])), (60, t("1 hour").to_string())] {
+                    if ui.selectable_label(cur == m, label).clicked() && cur != m {
+                        data["interval"] = json!(m);
+                        changed = true;
+                    }
+                }
+            });
+            let mut random = data_bool(data, "random", false);
+            if ui.checkbox(&mut random, t("Random order")).changed() {
+                data["random"] = json!(random);
+                changed = true;
+            }
+        }
+        let mut path = data.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if !folder_mode {
+            ui.label(egui::RichText::new(t("Picture (PNG or JPEG)")).strong());
+        }
+        if !folder_mode { ui.horizontal(|ui| {
             if ui.add(egui::TextEdit::singleline(&mut path).hint_text("C:\\Users\\…\\Pictures\\photo.jpg").desired_width(420.0)).changed() {
                 data["path"] = json!(path.trim());
                 changed = true;
@@ -1646,7 +1906,7 @@ impl DeskWidget for Picture {
                     crate::runloop::wake_after(Duration::ZERO);
                 });
             }
-        });
+        }); }
         let mut fill = data_bool(data, "fill", false);
         ui.horizontal(|ui| {
             if ui.radio(!fill, t("Show the whole picture")).clicked() && fill {
