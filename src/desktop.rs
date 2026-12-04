@@ -884,6 +884,8 @@ pub fn watch_show_desktop() {
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
         );
         storage_log(&format!("move watch: {:?}", move_hook.0));
+        // Look once at the start too (windows may already cover boxes).
+        request_fullscreen_check();
     }
 }
 
@@ -1270,8 +1272,7 @@ pub fn poll_fullscreen() -> bool {
         changed |= *c != mon;
         *c = mon;
     }
-    let wins = other_window_rects();
-    if let Ok(mut w) = WINDOWS.lock() {
+    let wins = other_window_rects();    if let Ok(mut w) = WINDOWS.lock() {
         changed |= *w != wins;
         *w = wins;
     }
