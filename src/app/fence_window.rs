@@ -40,177 +40,23 @@ pub(super) fn fence_window(
         let painter = ui.painter().clone();
         let ppp = ctx.pixels_per_point();
         // Where the box is on screen right now (points).
-        let current = st
-            .hwnds
-            .get(&fence.id)
-            .and_then(|h| desktop::client_rect_points(*h, ppp))
-            .or_else(|| ctx.input(|i| i.viewport().inner_rect))
-            .unwrap_or_else(|| Rect::from_min_size(Pos2::new(fence.rect[0], fence.rect[1]), rect.size()));
+        let current = current_box_rect(ctx, fence, st, rect, ppp);
         let screen = current;
-        // The picture behind the icons (inside the rounded corners, under everything else the box draws).
-        let box_picture = if showing_full { st.box_pics.get(&fence.id).and_then(|e| e.tex.clone()) } else { None };
-        if st.glass {
-            // Only the border: Windows draws the glass, tint and rounded corners. Drawn on the very
-            // edge, so no glass shows outside it.
-            if let Some(tex) = &box_picture {
-                fv_layout::paint_box_picture(&painter, fence, rect, tex, 1.0);
-            }
-            fv::paint_body_overlays(&painter, fence, rect, 1.0);
-            fv::paint_border(&painter, fence, rect, 1.0, pointer_inside);
-            if fence.raised {
-                fv::paint_raised(&painter, rect.shrink(0.5), fv::scaled_radii(fence, 1.0), 1.0);
-            }
-        } else {
-            // No glass available: a solid dark background with the box's tint and border.
-            painter.rect_filled(rect, 0.0, Color32::from_rgb(30, 30, 34));
-            if let Some(tex) = &box_picture {
-                fv_layout::paint_box_picture(&painter, fence, rect, tex, 1.0);
-            }
-            fv::paint_background_h(&painter, fence, rect, 1.0, pointer_inside);
-        }
-        if hovering_files && !fence.auto_sort {
-            painter.rect_stroke(
-                rect.shrink(2.0),
-                egui::CornerRadius::same(6),
-                egui::Stroke::new(2.0_f32, Color32::from_rgb(90, 170, 255)),
-                egui::StrokeKind::Inside,
-            );
-        }
+        paint_box_background(&painter, fence, st, rect, showing_full, pointer_inside, hovering_files);
+        clear_stale_icon_drag(ctx, st);
+        paint_landing_outline(&painter, fence, st, rect, current, ppp);
+        box_background_click(ctx, ui, fence, st, rect);
 
-        // Safety net: an icon drag whose end was never reported (icon vanished mid-drag) is
-        // cleared once the button has been up for half a second, so a normal drop (handled on
-        // drag_stopped, within a frame or two) always goes first. Wall time, not pass numbers:
-        // every box's frame is a pass of the shared context.
-        if st.item_drag.is_some() || st.drag_image.is_some() {
-            if ghost::primary_button_down() {
-                st.drag_up_since = None;
-            } else {
-                let since = *st.drag_up_since.get_or_insert_with(Instant::now);
-                if since.elapsed() > Duration::from_millis(500) {
-                    st.item_drag = None;
-                    if let Some(img) = st.drag_image.take() {
-                        img.destroy();
-                    }
-                    st.drag_up_since = None;
-                } else {
-                    ctx.request_repaint_after(Duration::from_millis(550));
-                }
-            }
-        } else {
-            st.drag_up_since = None;
-        }
-        // Icons being dragged over this box from another one: show where they will land.
-        if let Some((from, _)) = st.item_drag.as_ref() {
-            let accepts = *from != fence.id && !fence.auto_sort && fence.widget.is_none() && fence.folder.is_none();
-            if accepts && desktop::cursor_points(ppp).map(|c| current.contains(c)).unwrap_or(false) {
-                painter.rect_stroke(
-                    rect.shrink(1.5),
-                    fv::corner_cr(fence, 1.0, 1.5),
-                    egui::Stroke::new(2.5_f32, accent()),
-                    egui::StrokeKind::Inside,
-                );
-            }
-        }
-        // Background: right-click menu for the box.
-        let bg = ui.interact(rect, ui.id().with("bg"), Sense::click());
-        if bg.secondary_clicked() {
-            open_menu(ctx, st, MenuTarget::Fence(fence.id));
-        }
-        if bg.clicked() {
-            st.selected = None;
-        }
-
-        // The tabs are rebuilt only when something they depend on changed (see `fv::tabs_key`).
-        let tabs_data: Arc<TabsData> = if fence.widget.is_some() {
-            Arc::new(TabsData { tabs: vec![(fence.name.clone(), vec![])], keys: vec![vec![]], runs: vec![vec![]] })
-        } else {
-            let tk = fv::tabs_key(fence, desk);
-            match st.tabs_cache.get(&fence.id) {
-                Some((k, d)) if *k == tk => d.clone(),
-                _ => {
-                    let tabs = fv::visible_tabs(fence, desk);
-                    let keys = tabs.iter().map(|(_, v)| v.iter().map(|i| i.path.to_lowercase()).collect()).collect();
-                    let g = fv_layout::grouping(fence);
-                    let (rules, today) = (fence.rules(desk.rules), fv_layout::today());
-                    let runs = tabs.iter().map(|(_, v)| fv_layout::group_runs(g, v, rules, today)).collect();
-                    let d = Arc::new(TabsData { tabs, keys, runs });
-                    st.tabs_cache.insert(fence.id, (tk, d.clone()));
-                    d
-                }
-            }
-        };
+        let tabs_data = tabs_for(fence, desk, st);
         let tabs = &tabs_data.tabs;
         let tab_count = if fence.widget.is_some() { 1 } else { tabs.len() };
         let a = fv::areas_x(fence, showing_full, rect, tab_count, 1.0);
 
-        // Title: drag to move, double-click to roll up / open.
-        let title = ui.interact(a.title, ui.id().with("title"), Sense::click_and_drag());
-        // Moving: a helper thread moves the DirectX box itself with the mouse (Windows moves
-        // the composed box as it is; nothing is redrawn).
-        if title.drag_started() && !fence.locked {
-            if let Some(c) = desktop::cursor_points(ppp) {
-                st.drag = Some((fence.id, 0, c, screen));
-                #[cfg(windows)]
-                if let Some(&bh) = st.hwnds.get(&fence.id) {
-                    // Keep the exact spot the person grabbed (where the button went down, not where
-                    // the mouse was once egui recognised the drag a few pixels later).
-                    let local = ctx.input(|i| i.pointer.press_origin()).unwrap_or(c - current.min.to_vec2());
-                    let grab = (local.x * ppp, local.y * ppp);
-                    let snap = snap_targets(st, fence.id, 1.0);
-                    crate::host::move_with_mouse(bh, (grab.0.round() as i32, grab.1.round() as i32), snap);
-                }
-            }
-        }
-        if title.drag_stopped() {
-            st.drag = None;
-            // Remember the monitor the person left it on (by role or fixed monitor, per the
-            // settings) right away, and once more when its final position arrives.
-            st.moved_by_person.insert(fence.id);
-            st.rebind.insert(fence.id);
-        }
-        if title.double_clicked() {
-            fence.expanded = !fence.expanded;
-            st.hover_open.remove(&fence.id);
-            let h = if fence.expanded { fence.rect[3] } else { ROLLED_HEIGHT };
-            ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(fence.rect[2], h)));
-            st.burst.insert(fence.id, 15);
+        if title_bar(ctx, ui, &painter, fence, st, a.title, tabs, showing_full, pointer_inside, current, ppp) {
             dirty = true;
         }
-        if title.secondary_clicked() {
-            open_menu(ctx, st, MenuTarget::Fence(fence.id));
-        }
-        let item_count = if fence.widget.is_some() { None } else { Some(tabs.iter().map(|t| t.1.len()).sum::<usize>()) };
-        fv::paint_title_x(&painter, fence, showing_full, a.title, 1.0, title.hovered(), pointer_inside, item_count);
-
-        // Renaming box or tab.
-        if let Some((rid, tab, mut text)) = st.renaming.take() {
-            if rid == fence.id {
-                let edit_rect = Rect::from_min_size(rect.min + Vec2::new(30.0, 4.0), Vec2::new((rect.width() - 60.0).max(80.0), 22.0));
-                let resp = ui.put(edit_rect, egui::TextEdit::singleline(&mut text).hint_text(t("Name")));
-                resp.request_focus();
-                let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
-                if esc {
-                    // dropped: keep old name
-                } else if enter || resp.lost_focus() {
-                    let t = text.trim().to_string();
-                    if !t.is_empty() {
-                        match tab {
-                            None => fence.name = t,
-                            Some(i) => {
-                                if let Some(tab) = fence.tabs.get_mut(i) {
-                                    tab.name = t;
-                                }
-                            }
-                        }
-                        dirty = true;
-                    }
-                } else {
-                    st.renaming = Some((rid, tab, text));
-                }
-            } else {
-                st.renaming = Some((rid, tab, text));
-            }
+        if rename_box_or_tab(ui, fence, st, rect) {
+            dirty = true;
         }
 
         if !showing_full {
@@ -220,83 +66,8 @@ pub(super) fn fence_window(
         // Tabs.
         let sel = fence.sel_tab.min(tabs.len().saturating_sub(1));
         if let Some(strip) = a.tabs {
-            let names: Vec<String> = tabs.iter().map(|t| t.0.clone()).collect();
-            // The program's own tab names are drawn in the chosen language (`names` keeps the saved ones).
-            let shown: Vec<String> = if fence.rule_tabs() { names.iter().map(|n| crate::i18n::tab_name(n)).collect() } else { names.clone() };
-            let rects = fv::paint_tabs(&painter, fence, strip, &shown, sel, 1.0);
-            // Tabs can be dragged to a new place (only boxes with several tabs, not widgets; folders only when split by kind).
-            let can_reorder = rects.len() > 1 && fence.widget.is_none() && (fence.folder.is_none() || fence.rule_tabs());
-            let mut dragging: Option<usize> = None;
-            let mut dropped: Option<usize> = None;
-            for (i, r) in rects.iter().enumerate() {
-                let resp = ui.interact(*r, ui.id().with(("tab", i)), if can_reorder { Sense::click_and_drag() } else { Sense::click() });
-                if resp.clicked() && fence.sel_tab != i {
-                    fence.sel_tab = i;
-                    dirty = true;
-                }
-                if resp.secondary_clicked() {
-                    let t = if fence.rule_tabs() { MenuTarget::Fence(fence.id) } else { MenuTarget::Tab(fence.id, i) };
-                    open_menu(ctx, st, t);
-                }
-                if can_reorder {
-                    if resp.dragged() {
-                        dragging = Some(i);
-                    }
-                    if resp.drag_stopped() {
-                        dropped = Some(i);
-                    }
-                }
-            }
-            if let Some(from) = dragging.or(dropped) {
-                let target = ctx.pointer_interact_pos().and_then(|p| rects.iter().position(|r| r.contains(p)));
-                // Where the dragged tab would land: Folders / Other (not rules) always stay last.
-                let target = target.map(|t| {
-                    if !fence.rule_tabs() {
-                        return t;
-                    }
-                    let rule_names: Vec<&str> = fence.rules(desk.rules).iter().map(|r| r.name.as_str()).collect();
-                    let is_rule = |n: &String| rule_names.contains(&n.as_str());
-                    if is_rule(&names[t]) { t } else { names.iter().rposition(is_rule).unwrap_or(t) }
-                });
-                let movable = !fence.rule_tabs() || {
-                    let rule_names: Vec<&str> = fence.rules(desk.rules).iter().map(|r| r.name.as_str()).collect();
-                    rule_names.contains(&names[from].as_str())
-                };
-                if let (Some(to), true) = (target, movable) {
-                    if to != from {
-                        if dragging.is_some() {
-                            // Insertion marker on the side the tab would go to.
-                            let r = rects[to];
-                            let (a1, a2) = match (fence.tab_pos, to > from) {
-                                (TabPos::Right, false) => (r.left_top(), r.right_top()),
-                                (TabPos::Right, true) => (r.left_bottom(), r.right_bottom()),
-                                (TabPos::Top, false) => (r.left_top(), r.left_bottom()),
-                                (TabPos::Top, true) => (r.right_top(), r.right_bottom()),
-                            };
-                            painter.line_segment([a1, a2], egui::Stroke::new(2.5_f32, accent()));
-                        } else {
-                            let done = if fence.rule_tabs() {
-                                let mut rules = fence.rules(desk.rules).to_vec();
-                                let pos = |n: &str| rules.iter().position(|r| r.name == n);
-                                match (pos(&names[from]), pos(&names[to])) {
-                                    (Some(rf), Some(rt)) => {
-                                        crate::model::move_item(&mut rules, rf, rt);
-                                        // Only this box changes: it gets its own list.
-                                        fence.categories = Some(rules);
-                                        true
-                                    }
-                                    _ => false,
-                                }
-                            } else {
-                                crate::model::move_item(&mut fence.tabs, from, to)
-                            };
-                            if done {
-                                fence.sel_tab = crate::model::follow_index(sel, from, to);
-                                dirty = true;
-                            }
-                        }
-                    }
-                }
+            if tabs_strip(ctx, ui, &painter, fence, desk, st, strip, tabs, sel) {
+                dirty = true;
             }
         }
 
@@ -984,4 +755,300 @@ fn report_drop_target(fence: &Fence, ole_hover: Option<Pos2>, drop_folder: Optio
     }
     #[cfg(not(windows))]
     let _ = (fence, ole_hover, drop_folder);
+}
+
+/// Where the box is on screen right now (points).
+fn current_box_rect(ctx: &egui::Context, fence: &Fence, st: &UiState, rect: Rect, ppp: f32) -> Rect {
+    st.hwnds
+        .get(&fence.id)
+        .and_then(|h| desktop::client_rect_points(*h, ppp))
+        .or_else(|| ctx.input(|i| i.viewport().inner_rect))
+        .unwrap_or_else(|| Rect::from_min_size(Pos2::new(fence.rect[0], fence.rect[1]), rect.size()))
+}
+
+/// The box's background: with glass only the border (Windows draws the glass), without glass a
+/// solid dark background with the tint and border; the picture behind the icons, and the blue
+/// outline while files from another program are dragged over the box.
+fn paint_box_background(painter: &egui::Painter, fence: &Fence, st: &UiState, rect: Rect, showing_full: bool, pointer_inside: bool, hovering_files: bool) {
+    // The picture behind the icons (inside the rounded corners, under everything else the box draws).
+    let box_picture = if showing_full { st.box_pics.get(&fence.id).and_then(|e| e.tex.clone()) } else { None };
+    if st.glass {
+        // Only the border: Windows draws the glass, tint and rounded corners. Drawn on the very
+        // edge, so no glass shows outside it.
+        if let Some(tex) = &box_picture {
+            fv_layout::paint_box_picture(painter, fence, rect, tex, 1.0);
+        }
+        fv::paint_body_overlays(painter, fence, rect, 1.0);
+        fv::paint_border(painter, fence, rect, 1.0, pointer_inside);
+        if fence.raised {
+            fv::paint_raised(painter, rect.shrink(0.5), fv::scaled_radii(fence, 1.0), 1.0);
+        }
+    } else {
+        // No glass available: a solid dark background with the box's tint and border.
+        painter.rect_filled(rect, 0.0, Color32::from_rgb(30, 30, 34));
+        if let Some(tex) = &box_picture {
+            fv_layout::paint_box_picture(painter, fence, rect, tex, 1.0);
+        }
+        fv::paint_background_h(painter, fence, rect, 1.0, pointer_inside);
+    }
+    if hovering_files && !fence.auto_sort {
+        painter.rect_stroke(
+            rect.shrink(2.0),
+            egui::CornerRadius::same(6),
+            egui::Stroke::new(2.0_f32, Color32::from_rgb(90, 170, 255)),
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
+/// Safety net: an icon drag whose end was never reported (icon vanished mid-drag) is
+/// cleared once the button has been up for half a second, so a normal drop (handled on
+/// drag_stopped, within a frame or two) always goes first. Wall time, not pass numbers:
+/// every box's frame is a pass of the shared context.
+fn clear_stale_icon_drag(ctx: &egui::Context, st: &mut UiState) {
+    if st.item_drag.is_some() || st.drag_image.is_some() {
+        if ghost::primary_button_down() {
+            st.drag_up_since = None;
+        } else {
+            let since = *st.drag_up_since.get_or_insert_with(Instant::now);
+            if since.elapsed() > Duration::from_millis(500) {
+                st.item_drag = None;
+                if let Some(img) = st.drag_image.take() {
+                    img.destroy();
+                }
+                st.drag_up_since = None;
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(550));
+            }
+        }
+    } else {
+        st.drag_up_since = None;
+    }
+}
+
+/// Icons being dragged over this box from another one: show where they will land.
+fn paint_landing_outline(painter: &egui::Painter, fence: &Fence, st: &UiState, rect: Rect, current: Rect, ppp: f32) {
+    if let Some((from, _)) = st.item_drag.as_ref() {
+        let accepts = *from != fence.id && !fence.auto_sort && fence.widget.is_none() && fence.folder.is_none();
+        if accepts && desktop::cursor_points(ppp).map(|c| current.contains(c)).unwrap_or(false) {
+            painter.rect_stroke(
+                rect.shrink(1.5),
+                fv::corner_cr(fence, 1.0, 1.5),
+                egui::Stroke::new(2.5_f32, accent()),
+                egui::StrokeKind::Inside,
+            );
+        }
+    }
+}
+
+/// Background: right-click menu for the box; a click on it clears the selected icon.
+fn box_background_click(ctx: &egui::Context, ui: &mut egui::Ui, fence: &Fence, st: &mut UiState, rect: Rect) {
+    let bg = ui.interact(rect, ui.id().with("bg"), Sense::click());
+    if bg.secondary_clicked() {
+        open_menu(ctx, st, MenuTarget::Fence(fence.id));
+    }
+    if bg.clicked() {
+        st.selected = None;
+    }
+}
+
+/// The tabs are rebuilt only when something they depend on changed (see `fv::tabs_key`).
+fn tabs_for(fence: &Fence, desk: &DeskState, st: &mut UiState) -> Arc<TabsData> {
+    if fence.widget.is_some() {
+        Arc::new(TabsData { tabs: vec![(fence.name.clone(), vec![])], keys: vec![vec![]], runs: vec![vec![]] })
+    } else {
+        let tk = fv::tabs_key(fence, desk);
+        match st.tabs_cache.get(&fence.id) {
+            Some((k, d)) if *k == tk => d.clone(),
+            _ => {
+                let tabs = fv::visible_tabs(fence, desk);
+                let keys = tabs.iter().map(|(_, v)| v.iter().map(|i| i.path.to_lowercase()).collect()).collect();
+                let g = fv_layout::grouping(fence);
+                let (rules, today) = (fence.rules(desk.rules), fv_layout::today());
+                let runs = tabs.iter().map(|(_, v)| fv_layout::group_runs(g, v, rules, today)).collect();
+                let d = Arc::new(TabsData { tabs, keys, runs });
+                st.tabs_cache.insert(fence.id, (tk, d.clone()));
+                d
+            }
+        }
+    }
+}
+
+/// Title: drag to move, double-click to roll up / open, right-click for the box menu; draws the
+/// title. Returns true when the layout changed (rolled up or opened).
+#[allow(clippy::too_many_arguments)]
+fn title_bar(
+    ctx: &egui::Context,
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    fence: &mut Fence,
+    st: &mut UiState,
+    title_rect: Rect,
+    tabs: &[(String, Vec<DeskItem>)],
+    showing_full: bool,
+    pointer_inside: bool,
+    current: Rect,
+    ppp: f32,
+) -> bool {
+    let mut dirty = false;
+    let screen = current;
+    let title = ui.interact(title_rect, ui.id().with("title"), Sense::click_and_drag());
+    // Moving: a helper thread moves the DirectX box itself with the mouse (Windows moves
+    // the composed box as it is; nothing is redrawn).
+    if title.drag_started() && !fence.locked {
+        if let Some(c) = desktop::cursor_points(ppp) {
+            st.drag = Some((fence.id, 0, c, screen));
+            #[cfg(windows)]
+            if let Some(&bh) = st.hwnds.get(&fence.id) {
+                // Keep the exact spot the person grabbed (where the button went down, not where
+                // the mouse was once egui recognised the drag a few pixels later).
+                let local = ctx.input(|i| i.pointer.press_origin()).unwrap_or(c - current.min.to_vec2());
+                let grab = (local.x * ppp, local.y * ppp);
+                let snap = snap_targets(st, fence.id, 1.0);
+                crate::host::move_with_mouse(bh, (grab.0.round() as i32, grab.1.round() as i32), snap);
+            }
+        }
+    }
+    if title.drag_stopped() {
+        st.drag = None;
+        // Remember the monitor the person left it on (by role or fixed monitor, per the
+        // settings) right away, and once more when its final position arrives.
+        st.moved_by_person.insert(fence.id);
+        st.rebind.insert(fence.id);
+    }
+    if title.double_clicked() {
+        fence.expanded = !fence.expanded;
+        st.hover_open.remove(&fence.id);
+        let h = if fence.expanded { fence.rect[3] } else { ROLLED_HEIGHT };
+        ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(fence.rect[2], h)));
+        st.burst.insert(fence.id, 15);
+        dirty = true;
+    }
+    if title.secondary_clicked() {
+        open_menu(ctx, st, MenuTarget::Fence(fence.id));
+    }
+    let item_count = if fence.widget.is_some() { None } else { Some(tabs.iter().map(|t| t.1.len()).sum::<usize>()) };
+    fv::paint_title_x(painter, fence, showing_full, title_rect, 1.0, title.hovered(), pointer_inside, item_count);
+    dirty
+}
+
+/// Renaming box or tab (the name field over the title). Returns true when a name changed.
+fn rename_box_or_tab(ui: &mut egui::Ui, fence: &mut Fence, st: &mut UiState, rect: Rect) -> bool {
+    let mut dirty = false;
+    if let Some((rid, tab, mut text)) = st.renaming.take() {
+        if rid == fence.id {
+            let edit_rect = Rect::from_min_size(rect.min + Vec2::new(30.0, 4.0), Vec2::new((rect.width() - 60.0).max(80.0), 22.0));
+            let resp = ui.put(edit_rect, egui::TextEdit::singleline(&mut text).hint_text(t("Name")));
+            resp.request_focus();
+            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+            if esc {
+                // dropped: keep old name
+            } else if enter || resp.lost_focus() {
+                let t = text.trim().to_string();
+                if !t.is_empty() {
+                    match tab {
+                        None => fence.name = t,
+                        Some(i) => {
+                            if let Some(tab) = fence.tabs.get_mut(i) {
+                                tab.name = t;
+                            }
+                        }
+                    }
+                    dirty = true;
+                }
+            } else {
+                st.renaming = Some((rid, tab, text));
+            }
+        } else {
+            st.renaming = Some((rid, tab, text));
+        }
+    }
+    dirty
+}
+
+/// Tabs: click to select, right-click for the menu, drag to a new place (only boxes with several
+/// tabs, not widgets; folders only when split by kind). Returns true when the layout changed.
+#[allow(clippy::too_many_arguments)]
+fn tabs_strip(
+    ctx: &egui::Context,
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    fence: &mut Fence,
+    desk: &DeskState,
+    st: &mut UiState,
+    strip: Rect,
+    tabs: &[(String, Vec<DeskItem>)],
+    sel: usize,
+) -> bool {
+    let mut dirty = false;
+    let names: Vec<String> = tabs.iter().map(|t| t.0.clone()).collect();
+    // The program's own tab names are drawn in the chosen language (`names` keeps the saved ones).
+    let shown: Vec<String> = if fence.rule_tabs() { names.iter().map(|n| crate::i18n::tab_name(n)).collect() } else { names.clone() };
+    let rects = fv::paint_tabs(painter, fence, strip, &shown, sel, 1.0);
+    // Tabs can be dragged to a new place (only boxes with several tabs, not widgets; folders only when split by kind).
+    let can_reorder = rects.len() > 1 && fence.widget.is_none() && (fence.folder.is_none() || fence.rule_tabs());
+    let mut dragging: Option<usize> = None;
+    let mut dropped: Option<usize> = None;
+    for (i, r) in rects.iter().enumerate() {
+        let resp = ui.interact(*r, ui.id().with(("tab", i)), if can_reorder { Sense::click_and_drag() } else { Sense::click() });
+        if resp.clicked() && fence.sel_tab != i {
+            fence.sel_tab = i;
+            dirty = true;
+        }
+        if resp.secondary_clicked() {
+            let t = if fence.rule_tabs() { MenuTarget::Fence(fence.id) } else { MenuTarget::Tab(fence.id, i) };
+            open_menu(ctx, st, t);
+        }
+        if can_reorder {
+            if resp.dragged() {
+                dragging = Some(i);
+            }
+            if resp.drag_stopped() {
+                dropped = Some(i);
+            }
+        }
+    }
+    if let Some(from) = dragging.or(dropped) {
+        let hit = ctx.pointer_interact_pos().and_then(|p| rects.iter().position(|r| r.contains(p)));
+        // Where the dragged tab would land: Folders / Other (not rules) always stay last.
+        let rule_names: Vec<&str> = if fence.rule_tabs() { fence.rules(desk.rules).iter().map(|r| r.name.as_str()).collect() } else { Vec::new() };
+        let target = fence_logic::tab_drop_target(&names, &rule_names, fence.rule_tabs(), hit, from);
+        if let Some(to) = target {
+            if to != from {
+                if dragging.is_some() {
+                    // Insertion marker on the side the tab would go to.
+                    let r = rects[to];
+                    let (a1, a2) = match (fence.tab_pos, to > from) {
+                        (TabPos::Right, false) => (r.left_top(), r.right_top()),
+                        (TabPos::Right, true) => (r.left_bottom(), r.right_bottom()),
+                        (TabPos::Top, false) => (r.left_top(), r.left_bottom()),
+                        (TabPos::Top, true) => (r.right_top(), r.right_bottom()),
+                    };
+                    painter.line_segment([a1, a2], egui::Stroke::new(2.5_f32, accent()));
+                } else {
+                    let done = if fence.rule_tabs() {
+                        let mut rules = fence.rules(desk.rules).to_vec();
+                        let pos = |n: &str| rules.iter().position(|r| r.name == n);
+                        match (pos(&names[from]), pos(&names[to])) {
+                            (Some(rf), Some(rt)) => {
+                                crate::model::move_item(&mut rules, rf, rt);
+                                // Only this box changes: it gets its own list.
+                                fence.categories = Some(rules);
+                                true
+                            }
+                            _ => false,
+                        }
+                    } else {
+                        crate::model::move_item(&mut fence.tabs, from, to)
+                    };
+                    if done {
+                        fence.sel_tab = crate::model::follow_index(sel, from, to);
+                        dirty = true;
+                    }
+                }
+            }
+        }
+    }
+    dirty
 }

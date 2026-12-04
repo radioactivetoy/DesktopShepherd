@@ -242,6 +242,20 @@ pub(super) fn next_page(cur: u32, step: i32, count: u32) -> u32 {
     (cur as i64 + step as i64).rem_euclid(count as i64) as u32
 }
 
+/// Where a dragged tab would land when the pointer is over tab `hit`, or None when it can't be
+/// moved or is not over a tab. In boxes with tabs by kind (`rule_tabs`) only rule tabs move, and
+/// the tabs that are not rules (Folders / Other) always stay last: dropping on one puts the tab
+/// after the last rule tab. `rule_names` are the names of the kind rules.
+pub(super) fn tab_drop_target(names: &[String], rule_names: &[&str], rule_tabs: bool, hit: Option<usize>, from: usize) -> Option<usize> {
+    let hit = hit?;
+    if !rule_tabs {
+        return Some(hit);
+    }
+    let is_rule = |n: &String| rule_names.contains(&n.as_str());
+    let target = if is_rule(&names[hit]) { hit } else { names.iter().rposition(is_rule).unwrap_or(hit) };
+    is_rule(&names[from]).then_some(target)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -464,5 +478,22 @@ mod tests {
         // Bare desktop with Windows' icons hidden and no auto-sort box: they stay.
         assert_eq!(d(1, 900.0, true, false, true), Ignore);
         assert_eq!(d(1, 900.0, true, true, true), RemoveFromSource);
+    }
+
+    #[test]
+    fn tab_drop_targets() {
+        let names: Vec<String> = ["Docs", "Pics", "Folders", "Other"].iter().map(|s| s.to_string()).collect();
+        let rules = ["Docs", "Pics"];
+        // Plain tabs: wherever the pointer is; not over a tab: nowhere.
+        assert_eq!(tab_drop_target(&names, &[], false, Some(2), 0), Some(2));
+        assert_eq!(tab_drop_target(&names, &[], false, None, 0), None);
+        // Tabs by kind: a rule tab goes onto a rule tab as is...
+        assert_eq!(tab_drop_target(&names, &rules, true, Some(1), 0), Some(1));
+        // ...and onto Folders / Other it goes after the last rule tab.
+        assert_eq!(tab_drop_target(&names, &rules, true, Some(3), 0), Some(1));
+        // The tabs that are not rules never move.
+        assert_eq!(tab_drop_target(&names, &rules, true, Some(0), 2), None);
+        // No rule tab at all: stays on the tab it is over.
+        assert_eq!(tab_drop_target(&names, &[], true, Some(3), 0), None);
     }
 }
