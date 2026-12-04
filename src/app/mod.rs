@@ -25,7 +25,11 @@ use std::time::{Duration, Instant};
 
 mod layout_plan;
 mod menus;
+mod file_actions;
 mod personalize;
+mod rename;
+mod style;
+mod toasts;
 
 /// Ids of the program's own panel windows (box ids are small numbers, so these count down from the top).
 #[allow(dead_code)]
@@ -64,6 +68,9 @@ pub(crate) mod panel_ids {
 use layout_plan::{bind_to_monitor, dedupe_items, default_layout, sanitize};
 use menus::{check_row, color_row, corner_toggles, effect_options, group, header_options, heading, icon_options, pick_row, row, sep, slider_row};
 pub(crate) use panel_ids::*;
+pub use style::{accent, TrayCmd};
+use style::{icon, make_tray, refresh_accent, setup_style};
+use rename::{rename_in_place, RenameState};
 
 const SAVE_DELAY: Duration = Duration::from_millis(1500);
 
@@ -246,16 +253,6 @@ struct TabsData {
     runs: Vec<Vec<(usize, String)>>,
 }
 
-pub enum TrayCmd {
-    Open,
-    NewBox,
-    DrawBox,
-    UndoDelete,
-    Search,
-    HideShow,
-    NextPage,
-    Quit,
-}
 
 pub struct DeskApp {
     layout: Layout,
@@ -3405,46 +3402,6 @@ fn group_choices() -> [(u8, &'static str); 5] {
     ]
 }
 
-/// The name field under an icon being renamed (F2): Enter or a click elsewhere keeps the new name,
-/// Esc cancels. The whole name is selected at first, like Explorer.
-fn rename_in_place(ui: &mut egui::Ui, st: &mut UiState, actions: &mut Vec<Act>, rect: Rect, align: Align, style: &fv::TextStyle) {
-    let Some(mut r) = st.icon_rename.take() else { return };
-    let font = FontId::new(style.size, style.family.clone());
-    ui.painter().rect_filled(rect, egui::CornerRadius::same(2), Color32::from_rgb(32, 32, 35));
-    ui.painter().rect_stroke(rect, egui::CornerRadius::same(2), egui::Stroke::new(1.0_f32, Color32::from_rgb(0, 120, 215)), egui::StrokeKind::Inside);
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(Vec2::new(3.0, 2.0))));
-    let out = egui::TextEdit::singleline(&mut r.text)
-        .font(font)
-        .frame(false)
-        .horizontal_align(align)
-        .text_color(Color32::WHITE)
-        .desired_width(rect.width() - 6.0)
-        .show(&mut child);
-    let te = out.response.clone();
-    if !r.selected_once {
-        let mut state = out.state;
-        let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(r.select_chars.min(r.text.chars().count())));
-        state.cursor.set_char_range(Some(all));
-        state.store(ui.ctx(), te.id);
-        r.selected_once = true;
-    }
-    let window_focused = ui.input(|i| i.viewport().focused.unwrap_or(false));
-    if window_focused {
-        r.had_focus = true;
-    }
-    let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
-    let clicked_elsewhere = ui.input(|i| i.pointer.any_pressed()) && !ui.rect_contains_pointer(rect);
-    if esc {
-        desktop::focus_desktop();
-    } else if enter || clicked_elsewhere || (r.had_focus && !window_focused) {
-        actions.push(Act::RenameItem { path: r.path, name: r.text });
-    } else {
-        if !te.has_focus() {
-            te.request_focus();
-        }
-        st.icon_rename = Some(r);
-    }
-}
 
 
 // ============================================================================================
@@ -4226,120 +4183,8 @@ impl DeskApp {
 // Helpers
 // ============================================================================================
 
-/// Fonts and the Windows 11 dark look for a drawing context. `extra_fonts`: the fonts boxes use
-/// (names from `fence_view::FONTS`), each loaded from the Windows Fonts folder as its own family.
-/// The highlight colour: Windows' accent colour (Settings > Desktop "Use Windows' accent colour"),
-/// or Windows 11's default light blue.
-static ACCENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x4C_C2_FF);
 
-pub fn accent() -> Color32 {
-    let v = ACCENT.load(std::sync::atomic::Ordering::Relaxed);
-    Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
-}
 
-/// Reads Windows' accent colour (if `follow`), made light enough to read on the dark boxes.
-/// Returns true if it changed.
-fn refresh_accent(follow: bool) -> bool {
-    let mut rgb: u32 = 0x4C_C2_FF;
-    #[cfg(windows)]
-    if follow {
-        use winreg::enums::HKEY_CURRENT_USER;
-        if let Ok(k) = winreg::RegKey::predef(HKEY_CURRENT_USER).open_subkey("Software\\Microsoft\\Windows\\DWM") {
-            if let Ok(v) = k.get_value::<u32, _>("AccentColor") {
-                // Stored as 0xAABBGGRR.
-                let (r, g, b) = ((v & 0xFF) as f32, ((v >> 8) & 0xFF) as f32, ((v >> 16) & 0xFF) as f32);
-                // Too dark to read on dark glass: mix with white until it is light enough.
-                let lum = 0.299 * r + 0.587 * g + 0.114 * b;
-                let t = if lum < 140.0 { ((140.0 - lum) / (255.0 - lum).max(1.0)).clamp(0.0, 0.8) } else { 0.0 };
-                let mix = |c: f32| (c + (255.0 - c) * t).round() as u32;
-                rgb = (mix(r) << 16) | (mix(g) << 8) | mix(b);
-            }
-        }
-    }
-    let _ = follow;
-    ACCENT.swap(rgb, std::sync::atomic::Ordering::Relaxed) != rgb
-}
-
-fn setup_style(ctx: &egui::Context, extra_fonts: &[String]) {
-    let mut fonts = egui::FontDefinitions::default();
-    // Use Windows' own UI font when present, for the same look as desktop captions.
-    if let Ok(bytes) = std::fs::read("C:\\Windows\\Fonts\\segoeui.ttf") {
-        fonts.font_data.insert("segoe".into(), Arc::new(egui::FontData::from_owned(bytes)));
-        if let Some(f) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
-            f.insert(0, "segoe".into());
-        }
-    }
-    // Windows 11's line icons (Segoe Fluent Icons; Windows 10's MDL2 font as a fallback),
-    // used as a fallback font so menu labels can carry the same icons as system menus.
-    for file in ["C:\\Windows\\Fonts\\SegoeIcons.ttf", "C:\\Windows\\Fonts\\segmdl2.ttf"] {
-        if let Ok(bytes) = std::fs::read(file) {
-            fonts.font_data.insert("win-icons".into(), Arc::new(egui::FontData::from_owned(bytes)));
-            if let Some(f) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
-                f.push("win-icons".into());
-            }
-            break;
-        }
-    }
-    // The fonts chosen in boxes (Personalize > Font): each falls back to the default fonts for
-    // characters it lacks (icons, other scripts).
-    let fallback: Vec<String> = fonts.families.get(&egui::FontFamily::Proportional).cloned().unwrap_or_default();
-    for name in extra_fonts {
-        let Some((_, file)) = fv::FONTS.iter().find(|(n, _)| *n == name.as_str()) else { continue };
-        if let Ok(bytes) = std::fs::read(fv::fonts_dir().join(file)) {
-            fonts.font_data.insert(name.clone(), Arc::new(egui::FontData::from_owned(bytes)));
-            let mut chain = vec![name.clone()];
-            chain.extend(fallback.iter().cloned());
-            fonts.families.insert(egui::FontFamily::Name(name.as_str().into()), chain);
-        }
-    }
-    ctx.set_fonts(fonts);
-    ctx.set_visuals(egui::Visuals::dark());
-    ctx.style_mut(|s| {
-        use egui::{CornerRadius, Margin, Shadow, Stroke};
-        s.text_styles.insert(egui::TextStyle::Body, FontId::proportional(14.0));
-        s.text_styles.insert(egui::TextStyle::Button, FontId::proportional(14.0));
-        s.text_styles.insert(egui::TextStyle::Heading, FontId::proportional(20.0));
-        s.interaction.tooltip_delay = 0.8;
-        // Windows 11 dark look: rounded menus with a soft shadow, roomy rows, quiet hover.
-        s.spacing.button_padding = Vec2::new(10.0, 7.0);
-        s.spacing.item_spacing = Vec2::new(8.0, 4.0);
-        s.spacing.menu_margin = Margin::same(5);
-        s.spacing.menu_width = 250.0;
-        s.spacing.interact_size.y = 30.0;
-        let v = &mut s.visuals;
-        let accent = accent(); // Windows' accent colour (or Windows 11's default blue)
-        v.window_fill = Color32::from_rgb(44, 44, 46);
-        v.panel_fill = Color32::from_rgb(32, 32, 32);
-        v.extreme_bg_color = Color32::from_rgb(28, 28, 28);
-        v.window_corner_radius = CornerRadius::same(8);
-        v.menu_corner_radius = CornerRadius::same(8);
-        v.window_stroke = Stroke::new(1.0_f32, Color32::from_white_alpha(26));
-        v.popup_shadow = Shadow { offset: [0, 8], blur: 28, spread: 0, color: Color32::from_black_alpha(120) };
-        v.window_shadow = Shadow { offset: [0, 10], blur: 32, spread: 0, color: Color32::from_black_alpha(110) };
-        v.selection.bg_fill = accent.linear_multiply(0.45);
-        v.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
-        v.hyperlink_color = accent;
-        v.slider_trailing_fill = true;
-        for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open, &mut v.widgets.noninteractive] {
-            w.corner_radius = CornerRadius::same(4);
-        }
-        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, Color32::from_white_alpha(18)); // separators
-        v.widgets.inactive.weak_bg_fill = Color32::from_rgb(55, 55, 57);
-        v.widgets.inactive.bg_fill = Color32::from_rgb(55, 55, 57);
-        v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_white_alpha(14));
-        v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, Color32::from_gray(235));
-        v.widgets.hovered.weak_bg_fill = Color32::from_white_alpha(20);
-        v.widgets.hovered.bg_fill = Color32::from_white_alpha(20);
-        v.widgets.hovered.bg_stroke = Stroke::NONE;
-        v.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
-        v.widgets.hovered.expansion = 0.0;
-        v.widgets.active.weak_bg_fill = Color32::from_white_alpha(12);
-        v.widgets.active.bg_fill = Color32::from_white_alpha(12);
-        v.widgets.active.expansion = 0.0;
-        v.widgets.open.weak_bg_fill = Color32::from_white_alpha(20);
-        v.widgets.open.bg_fill = Color32::from_white_alpha(20);
-    });
-}
 
 /// Drag payload of one tab-rule row (which rule, and which editor it belongs to).
 struct RuleDrag(usize, egui::Id);
@@ -4410,120 +4255,7 @@ fn rules_editor(ui: &mut egui::Ui, salt: &str, rules: &mut Vec<crate::model::Cat
     dirty
 }
 
-/// Icons from Segoe Fluent Icons / Segoe MDL2 Assets.
-mod icon {
-    pub const RENAME: char = '\u{E8AC}';
-    pub const UP: char = '\u{E70E}';
-    pub const DOWN: char = '\u{E70D}';
-    pub const ADD: char = '\u{E710}';
-    pub const SORT: char = '\u{E8CB}';
-    pub const VIEW: char = '\u{E80A}';
-    pub const GROUP: char = '\u{F168}';
-    pub const COLOR: char = '\u{E790}';
-    pub const SETTINGS: char = '\u{E713}';
-    pub const DELETE: char = '\u{E74D}';
-    pub const OPEN: char = '\u{E8E5}';
-    pub const FOLDER: char = '\u{E838}';
-    pub const DOCUMENT: char = '\u{E8A5}';
-    pub const PASTE: char = '\u{E77F}';
-    pub const UNDO: char = '\u{E7A7}';
-    pub const MOVE: char = '\u{E8DE}';
-    pub const REMOVE: char = '\u{E711}';
-    pub const TAB: char = '\u{E8A9}';
-    pub const AUTO: char = '\u{E8B7}';
-    pub const LOCK: char = '\u{E72E}';
-    pub const CHEVRON: char = '\u{E76C}';
-    pub const CHECK: char = '\u{E73E}';
-    pub const BACK: char = '\u{E72B}';
-    pub const SEARCH: char = '\u{E721}';
-}
 
-#[cfg(windows)]
-fn make_tray(ctx: &egui::Context, cmds: Arc<Mutex<Vec<TrayCmd>>>) -> Option<tray_icon::TrayIcon> {
-    use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-    use tray_icon::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-
-    // The app icon; if it can't be decoded, a small drawn one (four rounded tiles).
-    let embedded = image::load_from_memory(include_bytes!("../../assets/icon/icon-32.png")).ok().map(|i| i.to_rgba8()).and_then(|b| {
-        let (w, h) = (b.width(), b.height());
-        tray_icon::Icon::from_rgba(b.into_raw(), w, h).ok()
-    });
-    let n = 32usize;
-    let mut rgba = vec![0u8; n * n * 4];
-    for y in 0..n {
-        for x in 0..n {
-            let (cx, cy) = (x % 16, y % 16);
-            let inside = (2..=13).contains(&cx) && (2..=13).contains(&cy);
-            if inside {
-                let i = (y * n + x) * 4;
-                let c: [u8; 3] = if (x < 16) ^ (y < 16) { [90, 170, 255] } else { [235, 235, 240] };
-                rgba[i..i + 4].copy_from_slice(&[c[0], c[1], c[2], 255]);
-            }
-        }
-    }
-    let icon = match embedded {
-        Some(i) => i,
-        None => tray_icon::Icon::from_rgba(rgba, n as u32, n as u32).ok()?,
-    };
-    let menu = Menu::new();
-    let open = MenuItem::new(t("Open DesktopShepherd"), true, None);
-    let new_box = MenuItem::new(t("New box"), true, None);
-    let search = MenuItem::new(t("Search desktop"), true, None);
-    let hide = MenuItem::new(t("Hide / show boxes"), true, None);
-    let next_page = MenuItem::new(t("Next page of boxes"), true, None);
-    let draw_box = MenuItem::new(t("Draw a new box…  (Ctrl+Alt+B)"), true, None);
-    let undo_delete = MenuItem::new(t("Bring back the last deleted box"), true, None);
-    let quit = MenuItem::new(t("Quit"), true, None);
-    let _ = menu.append_items(&[&open, &search, &hide, &next_page, &new_box, &draw_box, &undo_delete, &PredefinedMenuItem::separator(), &quit]);
-    let (open_id, new_id, quit_id, search_id, hide_id, page_id, draw_id, undo_id) = (open.id().clone(), new_box.id().clone(), quit.id().clone(), search.id().clone(), hide.id().clone(), next_page.id().clone(), draw_box.id().clone(), undo_delete.id().clone());
-    {
-        let cmds = cmds.clone();
-        let ctx = ctx.clone();
-        MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
-            let cmd = if e.id == open_id {
-                Some(TrayCmd::Open)
-            } else if e.id == new_id {
-                Some(TrayCmd::NewBox)
-            } else if e.id == search_id {
-                Some(TrayCmd::Search)
-            } else if e.id == hide_id {
-                Some(TrayCmd::HideShow)
-            } else if e.id == page_id {
-                Some(TrayCmd::NextPage)
-            } else if e.id == draw_id {
-                Some(TrayCmd::DrawBox)
-            } else if e.id == undo_id {
-                Some(TrayCmd::UndoDelete)
-            } else if e.id == quit_id {
-                Some(TrayCmd::Quit)
-            } else {
-                None
-            };
-            if let (Some(c), Ok(mut v)) = (cmd, cmds.lock()) {
-                v.push(c);
-                ctx.request_repaint();
-            }
-        }));
-    }
-    {
-        let ctx = ctx.clone();
-        TrayIconEvent::set_event_handler(Some(move |e: TrayIconEvent| {
-            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
-                if let Ok(mut v) = cmds.lock() {
-                    v.push(TrayCmd::Open);
-                    ctx.request_repaint();
-                }
-            }
-        }));
-    }
-    TrayIconBuilder::new()
-        .with_tooltip("DesktopShepherd")
-        .with_icon(icon)
-        .with_menu(Box::new(menu))
-        .with_menu_on_left_click(false)
-        .build()
-        .ok()
-}
 
 /// What a box being moved or resized can snap to: the other boxes and every monitor's usable
 /// area, converted to the caller's unit (`px_per_unit` = 1 for pixels, the display scale for
@@ -4554,33 +4286,6 @@ struct SearchState {
 
 
 impl DeskApp {
-    /// The box an item is shown in, by lower-case path (items in no box: the auto-sort box).
-    fn item_homes(&self) -> HashMap<String, String> {
-        let mut m = HashMap::new();
-        for f in self.layout.fences.iter().filter(|f| !f.auto_sort && f.widget.is_none()) {
-            for t in &f.tabs {
-                for p in &t.items {
-                    m.entry(p.to_lowercase()).or_insert_with(|| f.name.clone());
-                }
-            }
-        }
-        // Folder boxes: the items of their folder.
-        let folders: Vec<(String, String)> = self
-            .layout
-            .fences
-            .iter()
-            .filter_map(|f| f.folder.as_ref().map(|d| (d.trim_end_matches(['\\', '/']).to_lowercase(), f.name.clone())))
-            .collect();
-        if !folders.is_empty() {
-            for key in self.items.keys() {
-                let parent = std::path::Path::new(key).parent().map(|p| p.to_string_lossy().to_lowercase()).unwrap_or_default();
-                if let Some((_, name)) = folders.iter().find(|(d, _)| *d == parent) {
-                    m.entry(key.clone()).or_insert_with(|| name.clone());
-                }
-            }
-        }
-        m
-    }
 
     /// Quick search: a box at the top of the main monitor; typing filters every desktop item.
     /// Enter opens the highlighted one (and selects it in its box), Ctrl+Enter opens its
@@ -4801,39 +4506,9 @@ impl DeskApp {
     }
 }
 
-/// The rename window's state (F2).
-#[derive(Default)]
-struct RenameState {
-    /// The item being renamed.
-    path: String,
-    /// The new name as typed (without a hidden extension).
-    text: String,
-    was_focused: bool,
-    /// The whole name was selected once (typing replaces it, like Explorer).
-    selected_once: bool,
-    /// Characters selected at first (the name without a showing extension).
-    select_chars: usize,
-}
 
 
 impl DeskApp {
-    /// Paths of the selected icons (the clicked one first).
-    fn selected_paths(&self) -> Vec<String> {
-        let mut v: Vec<String> = Vec::new();
-        if let Some(p) = &self.ui.selected {
-            v.push(p.clone());
-        }
-        for k in &self.ui.selection {
-            if let Some(it) = self.items.get(k) {
-                if !v.iter().any(|p| p.eq_ignore_ascii_case(&it.path)) {
-                    v.push(it.path.clone());
-                }
-            }
-        }
-        // The Recycle Bin can't be copied, cut, deleted or dragged out.
-        v.retain(|p| !desktop::is_virtual(p));
-        v
-    }
 
     /// The box holding the selected icon (as last drawn), with its icons and row length.
     fn active_box(&self) -> Option<(u64, Vec<String>, usize)> {
@@ -4879,98 +4554,9 @@ impl DeskApp {
         self.redraw_all = true;
     }
 
-    /// Delete: the selected files go to the Recycle Bin (Windows' own operation, can be undone).
-    fn delete_selected(&mut self) {
-        let paths = self.selected_paths();
-        if paths.is_empty() {
-            return;
-        }
-        #[cfg(windows)]
-        {
-            let wake = self.scan_wake.clone();
-            crate::fileops::recycle(paths, move || {
-                let _ = wake.send(());
-            });
-        }
-        self.ui.selection.clear();
-        self.ui.selected = None;
-        self.redraw_all = true;
-    }
 
-    /// Ctrl+V: files from the clipboard are copied (or moved, if cut) to the desktop and put in
-    /// the box being worked in.
-    fn paste_files(&mut self, into: Option<u64>, shortcut: bool) {
-        let Some(dest) = desktop::desktop_dirs().into_iter().next() else { return };
-        // The box under the mouse (like pasting in an Explorer window); with the mouse elsewhere,
-        // the box of the selected icon.
-        let picked = into.or_else(|| self.box_under_mouse()).or_else(|| self.active_box().map(|b| b.0));
-        // A folder box: paste into its folder (it shows the new files by itself).
-        let folder = picked.and_then(|id| self.layout.fences.iter().find(|f| f.id == id)).and_then(|f| f.shown_folder().cloned());
-        let dest = folder.map(std::path::PathBuf::from).unwrap_or(dest);
-        let target = picked.filter(|id| self.layout.fences.iter().any(|f| f.id == *id && !f.auto_sort && f.widget.is_none() && f.folder.is_none()));
-        let tab = target.and_then(|id| self.layout.fences.iter().find(|f| f.id == id)).map(|f| f.sel_tab).unwrap_or(0);
-        #[cfg(windows)]
-        {
-            let wake = self.scan_wake.clone();
-            let landed = self.pasted.clone();
-            crate::fileops::paste_into(crate::runloop::main_hwnd(), dest.to_string_lossy().to_string(), shortcut, move |paths| {
-                if let (Some(to), Ok(mut l)) = (target, landed.lock()) {
-                    l.extend(paths.into_iter().map(|p| (p, to, tab)));
-                }
-                let _ = wake.send(());
-                crate::runloop::wake_after(Duration::ZERO);
-            });
-        }
-        #[cfg(not(windows))]
-        let _ = (dest, target, tab);
-    }
 
-    /// What Windows' right-click menu for `path` in box `from` holds: the items (the clicked one
-    /// first, plus the rest of the selection if it is part of it), DesktopShepherd' entries on top,
-    /// and the boxes "Move to" offers.
-    #[cfg(windows)]
-    fn item_menu_parts(&self, from: u64, path: &str) -> (Vec<String>, Vec<crate::shellmenu::Extra>, Vec<u64>) {
-        use crate::shellmenu::Extra;
-        let key = path.to_lowercase();
-        let mut paths = vec![path.to_string()];
-        if self.ui.selection.contains(&key) {
-            for k in self.ui.selection.iter().filter(|k| **k != key) {
-                if let Some(it) = self.items.get(k) {
-                    paths.push(it.path.clone());
-                }
-            }
-        }
-        let from_auto = self.layout.fences.iter().find(|f| f.id == from).map(|f| f.auto_sort).unwrap_or(false);
-        let targets: Vec<(u64, String)> = self
-            .layout
-            .fences
-            .iter()
-            .filter(|f| !f.auto_sort && f.widget.is_none() && f.folder.is_none() && (f.id != from || from_auto))
-            .map(|f| (f.id, f.name.clone()))
-            .collect();
-        let mut extras: Vec<Extra> = targets.iter().enumerate().map(|(i, (_, n))| Extra { id: 100 + i as u32, label: n.clone(), sub: true }).collect();
-        extras.push(Extra { id: 99, label: t("New box").into(), sub: true });
-        if !from_auto {
-            extras.push(Extra { id: 1, label: t("Remove from this box").into(), sub: false });
-        }
-        if !desktop::is_virtual(path) {
-            extras.push(Extra { id: 3, label: t("Open file location").into(), sub: false });
-        }
-        (paths, extras, targets.iter().map(|t| t.0).collect())
-    }
 
-    /// Undoes the last file operation done in the boxes (moves back, restores from the Recycle
-    /// Bin...), like Ctrl+Z on the desktop.
-    fn undo_last(&mut self) {
-        #[cfg(windows)]
-        {
-            let wake = self.scan_wake.clone();
-            crate::fileops::undo_last(move || {
-                let _ = wake.send(());
-                crate::runloop::wake_after(Duration::ZERO);
-            });
-        }
-    }
 
     /// The box shown under the mouse pointer now, if any.
     fn box_under_mouse(&self) -> Option<u64> {
@@ -4987,80 +4573,8 @@ impl DeskApp {
             .map(|f| f.id)
     }
 
-    /// New folder / text document in box `in_box` (0 = the box under the mouse, else the box of
-    /// the selected icon, else the default box): made on the desktop (or in a folder box's folder) with a free name, put in
-    /// the box, and its name edited straight away, like "New" on the desktop.
-    fn create_new(&mut self, folder: bool, in_box: u64) {
-        let in_box = if in_box != 0 {
-            in_box
-        } else {
-            self.box_under_mouse().or_else(|| self.active_box().map(|b| b.0)).or_else(|| self.layout.default_box_id()).unwrap_or(0)
-        };
-        let fence = self.layout.fences.iter().find(|f| f.id == in_box);
-        let folder_box = fence.and_then(|f| f.shown_folder().cloned());
-        let Some(dir) = folder_box.clone().or_else(|| desktop::desktop_dirs().first().map(|d| d.to_string_lossy().to_string())) else { return };
-        #[cfg(windows)]
-        let path = crate::fileops::free_name(&dir, if folder { t("New folder") } else { t("New text document") }, if folder { "" } else { ".txt" });
-        #[cfg(not(windows))]
-        let path = std::path::PathBuf::from(&dir).join("new");
-        let made = if folder { std::fs::create_dir(&path) } else { std::fs::File::create_new(&path).map(|_| ()) };
-        if let Err(e) = made {
-            storage::log_line(&format!("new {}: {e}", if folder { "folder" } else { "file" }));
-            self.note = Some((t("Couldn't create it here (Windows refused).").to_string(), Instant::now()));
-            return;
-        }
-        let path = path.to_string_lossy().to_string();
-        #[cfg(windows)]
-        crate::fileops::push_undo(crate::fileops::Undo { created: vec![path.clone()], ..Default::default() });
-        // In a plain box: placed in it as soon as the desktop is read again.
-        if let Some(f) = fence.filter(|f| f.folder.is_none() && f.widget.is_none() && !f.auto_sort) {
-            if let Ok(mut l) = self.pasted.lock() {
-                l.push((path.clone(), f.id, f.sel_tab));
-            }
-        }
-        self.pending_rename = Some((path, Instant::now()));
-        let _ = self.scan_wake.send(());
-        self.redraw_all = true;
-    }
 
-    /// The name of a folder or file just made with New is edited once its box shows it.
-    fn rename_new_when_shown(&mut self) {
-        let Some((path, at)) = self.pending_rename.clone() else { return };
-        if at.elapsed() > Duration::from_secs(10) {
-            self.pending_rename = None;
-            return;
-        }
-        let key = path.to_lowercase();
-        let shown = self.items.contains_key(&key) && self.ui.grid_order.values().any(|(order, _, _)| order.iter().any(|p| p.eq_ignore_ascii_case(&path)));
-        if shown {
-            self.pending_rename = None;
-            self.ui.selection.clear();
-            self.ui.selection.insert(key);
-            self.ui.selected = Some(path);
-            self.start_rename();
-        } else {
-            crate::runloop::wake_after(Duration::from_millis(200));
-        }
-    }
 
-    /// Shift+Delete: deletes the selected items for good. Windows asks first ("permanently
-    /// delete?"), as on the desktop.
-    fn delete_selected_permanently(&mut self) {
-        let paths = self.selected_paths();
-        if paths.is_empty() {
-            return;
-        }
-        #[cfg(windows)]
-        {
-            let wake = self.scan_wake.clone();
-            crate::fileops::delete_permanently(paths, move || {
-                let _ = wake.send(());
-            });
-        }
-        self.ui.selection.clear();
-        self.ui.selected = None;
-        self.redraw_all = true;
-    }
 
     /// Alt+Enter: Windows' Properties window for the selected item.
     fn show_properties(&mut self) {
@@ -5070,150 +4584,8 @@ impl DeskApp {
         }
     }
 
-    /// F2: a small window to rename the selected item.
-    fn start_rename(&mut self) {
-        let Some(p) = self.ui.selected.clone() else { return };
-        if desktop::is_virtual(&p) {
-            return; // the Recycle Bin keeps its name
-        }
-        let Some(it) = self.items.get(&p.to_lowercase()) else { return };
-        if let Some((box_id, _, _)) = self.active_box() {
-            self.ui.icon_rename = Some(IconRename { path: it.path.clone(), box_id, text: it.name.clone(), selected_once: false, had_focus: false, select_chars: name_part_chars(&it) });
-            self.ui.box_cmds.push((box_id, ViewportCommand::Focus));
-            self.redraw_all = true;
-            return;
-        }
-        self.rename = Some(RenameState { path: it.path.clone(), text: it.name.clone(), was_focused: false, selected_once: false, select_chars: name_part_chars(&it) });
-    }
 
-    /// Renames the file, keeping a hidden extension, and updates every box that holds it.
-    fn finish_rename(&mut self, path: &str, new_name: &str) {
-        // Windows drops dots and spaces at the end of a name: do it here so the boxes keep the
-        // real name; device names (CON, NUL, COM1…) can't be file names.
-        let new_name = new_name.trim().trim_end_matches(['.', ' ']);
-        let reserved = {
-            let base = new_name.split('.').next().unwrap_or("").trim().to_ascii_uppercase();
-            matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-                || ((base.starts_with("COM") || base.starts_with("LPT")) && base.len() == 4 && base[3..].chars().all(|c| c.is_ascii_digit() && c != '0'))
-        };
-        let Some(it) = self.items.get(&path.to_lowercase()).cloned() else { return };
-        if new_name == it.name {
-            return; // nothing changes
-        }
-        if new_name.is_empty() || reserved || new_name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|']) {
-            self.note = Some((t("Couldn't rename: the name has characters Windows doesn't allow.").to_string(), Instant::now()));
-            self.redraw_all = true;
-            crate::runloop::wake_after(Duration::ZERO);
-            return;
-        }
-        let old = std::path::Path::new(&it.path);
-        let Some(dir) = old.parent() else { return };
-        // The extension comes from the real path (the item's `ext` is lower-cased).
-        let real_ext = old.extension().map(|e| e.to_string_lossy().to_string()).unwrap_or_default();
-        // A name shown with its extension was edited whole; a hidden extension is kept.
-        let shown_with_ext = name_part_chars(&it) < it.name.chars().count();
-        let file = if it.is_dir || real_ext.is_empty() || shown_with_ext { new_name.to_string() } else { format!("{new_name}.{real_ext}") };
-        let new_path = dir.join(file);
-        // Only the letter case changes ("foo" -> "Foo"): the "existing" file is this one.
-        let same_file = new_path.to_string_lossy().to_lowercase() == it.path.to_lowercase();
-        if same_file && new_path.to_string_lossy() == it.path.as_str() {
-            return; // nothing changes
-        }
-        if new_path.exists() && !same_file {
-            storage::log_line(&format!("rename: {} already exists", new_path.display()));
-            self.note = Some((t("Couldn't rename: a file with that name already exists.").to_string(), Instant::now()));
-            self.redraw_all = true;
-            crate::runloop::wake_after(Duration::ZERO);
-            return;
-        }
-        if let Err(e) = std::fs::rename(old, &new_path) {
-            storage::log_line(&format!("rename failed: {e}"));
-            self.note = Some((t("Couldn't rename: Windows refused (the file may be open).").to_string(), Instant::now()));
-            self.redraw_all = true;
-            crate::runloop::wake_after(Duration::ZERO);
-            return;
-        }
-        let new_s = new_path.to_string_lossy().to_string();
-        #[cfg(windows)]
-        crate::fileops::push_undo(crate::fileops::Undo { renamed: Some((old.to_string_lossy().to_string(), new_s.clone())), ..Default::default() });
-        for f in &mut self.layout.fences {
-            for t in &mut f.tabs {
-                // A box may still list a deleted file with the new name (kept in case it comes
-                // back): the renamed file takes its place, keeping the renamed icon's position.
-                if !same_file && t.items.iter().any(|p| p.eq_ignore_ascii_case(&it.path)) {
-                    t.items.retain(|p| !p.eq_ignore_ascii_case(&new_s));
-                }
-                for p in &mut t.items {
-                    if p.eq_ignore_ascii_case(&it.path) {
-                        *p = new_s.clone();
-                    }
-                }
-            }
-        }
-        if let Some(c) = self.layout.open_counts.remove(&it.path.to_lowercase()) {
-            self.layout.open_counts.insert(new_s.to_lowercase(), c);
-        }
-        self.select_one(new_s);
-        self.mark_dirty();
-        let _ = self.scan_wake.send(());
-    }
 
-    #[cfg(windows)]
-    fn show_rename(&mut self, ctx: &egui::Context) {
-        let Some(mut r) = self.rename.take() else { return };
-        let scale = desktop::system_scale();
-        let [sw, sh] = desktop::primary_screen_points();
-        let (w, h) = (440.0_f32.min(sw - 40.0), 96.0);
-        let (x, y) = (((sw - w) / 2.0).max(0.0), (sh * 0.2).max(0.0));
-        let rect_px = [(x * scale) as i32, (y * scale) as i32, (w * scale) as i32, (h * scale) as i32];
-        let mut close = false;
-        let mut done: Option<String> = None;
-        let force = self.panel_force;
-        if let Some(mut hosts) = self.hosts.take() {
-            hosts.panel(RENAME_PANEL, crate::host::PanelKind::Menu, "DesktopShepherd rename", rect_px, true, force, |pctx| {
-                match pctx.input(|i| i.viewport().focused) {
-                    Some(true) => r.was_focused = true,
-                    Some(false) if r.was_focused => close = true,
-                    _ => {}
-                }
-                let (esc, enter) = pctx.input(|i| (i.key_pressed(egui::Key::Escape) || i.viewport().close_requested(), i.key_pressed(egui::Key::Enter)));
-                if esc {
-                    close = true;
-                }
-                if enter {
-                    done = Some(r.text.clone());
-                }
-                let frame = egui::Frame::new().fill(crate::theme::card()).stroke(egui::Stroke::new(1.0_f32, crate::theme::line())).inner_margin(egui::Margin::same(12));
-                egui::CentralPanel::default().frame(frame).show(pctx, |ui| {
-                    ui.label(egui::RichText::new(t("Rename")).size(13.0).color(crate::theme::soft()));
-                    let out = egui::TextEdit::singleline(&mut r.text).font(FontId::proportional(16.0)).desired_width(f32::INFINITY).show(ui);
-                    let te = out.response.clone();
-                    if !r.selected_once {
-                        // Select the whole name, so typing replaces it.
-                        let mut state = out.state;
-                        let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(r.select_chars.min(r.text.chars().count())));
-                        state.cursor.set_char_range(Some(all));
-                        state.store(ui.ctx(), te.id);
-                        r.selected_once = true;
-                    }
-                    if !te.has_focus() && !close && done.is_none() {
-                        te.request_focus();
-                    }
-                    ui.label(egui::RichText::new(t("Enter renames, Esc cancels.")).size(11.5).color(crate::theme::faint()));
-                });
-            });
-            if close || done.is_some() {
-                hosts.close_panel(RENAME_PANEL);
-            }
-            self.hosts = Some(hosts);
-        }
-        let _ = ctx;
-        if let Some(name) = done {
-            self.finish_rename(&r.path.clone(), &name);
-        } else if !close {
-            self.rename = Some(r);
-        }
-    }
 }
 
 impl DeskApp {
@@ -5427,165 +4799,9 @@ fn recent_widget(ui: &mut egui::Ui, data: &serde_json::Value, icons: &mut IconCa
 }
 
 
-impl DeskApp {
-    /// A small note at the bottom of the main monitor after a box was deleted, with "Undo".
-    #[cfg(windows)]
-    fn show_undo_toast(&mut self, ctx: &egui::Context) {
-        let Some((f, at)) = self.deleted.last() else { return };
-        let name = f.name.clone();
-        let left = Duration::from_secs(8).saturating_sub(at.elapsed());
-        let scale = desktop::system_scale();
-        let work = desktop::work_area_at(Pos2::new(10.0, 10.0), scale);
-        let (w, h) = (380.0_f32, 52.0_f32);
-        let (x, y) = (work.center().x - w / 2.0, work.max.y - h - 24.0);
-        let rect_px = [(x * scale) as i32, (y * scale) as i32, (w * scale) as i32, (h * scale) as i32];
-        let force = self.panel_force;
-        let mut undo = false;
-        if let Some(mut hosts) = self.hosts.take() {
-            hosts.panel(UNDO_PANEL, crate::host::PanelKind::Menu, "DesktopShepherd undo", rect_px, true, force, |pctx| {
-                let frame = egui::Frame::new().fill(crate::theme::menu()).stroke(egui::Stroke::new(1.0_f32, crate::theme::line())).inner_margin(egui::Margin::symmetric(14, 10));
-                egui::CentralPanel::default().frame(frame).show(pctx, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.add(egui::Label::new(egui::RichText::new(tf("“{}” deleted", &[&name])).size(14.0).color(crate::theme::strong())).truncate());
-                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                            if ui.button(egui::RichText::new(t("Undo")).size(14.0)).clicked() {
-                                undo = true;
-                            }
-                        });
-                    });
-                });
-            });
-            self.hosts = Some(hosts);
-        }
-        if undo {
-            let i = self.deleted.len() - 1;
-            self.actions.push(Act::RestoreDeleted(i));
-        }
-        // Close it on time.
-        ctx.request_repaint_after(left + Duration::from_millis(50));
-        crate::runloop::wake_after(left + Duration::from_millis(50));
-    }
-}
 
 
-impl DeskApp {
-    /// A small note at the bottom right of the main monitor: a new version is available.
-    #[cfg(windows)]
-    fn show_update_toast(&mut self, rel: crate::update::Release) {
-        let scale = desktop::system_scale();
-        let work = desktop::work_area_at(Pos2::new(10.0, 10.0), scale);
-        let (w, h) = (420.0_f32, 56.0_f32);
-        let (x, y) = (work.max.x - w - 24.0, work.max.y - h - 24.0);
-        let rect_px = [(x * scale) as i32, (y * scale) as i32, (w * scale) as i32, (h * scale) as i32];
-        let force = self.panel_force;
-        let (mut update, mut later) = (false, false);
-        if let Some(mut hosts) = self.hosts.take() {
-            hosts.panel(UPDATE_PANEL, crate::host::PanelKind::Menu, "DesktopShepherd update", rect_px, true, force, |pctx| {
-                let frame = egui::Frame::new().fill(crate::theme::menu()).stroke(egui::Stroke::new(1.0_f32, crate::theme::line())).inner_margin(egui::Margin::symmetric(14, 10));
-                egui::CentralPanel::default().frame(frame).show(pctx, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(tf("DesktopShepherd {} is available", &[&rel.version])).size(14.0).color(crate::theme::strong()));
-                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                            if ui.button(t("Later")).clicked() {
-                                later = true;
-                            }
-                            if ui.button(egui::RichText::new(t("Update")).strong()).clicked() {
-                                update = true;
-                            }
-                        });
-                    });
-                });
-            });
-            self.hosts = Some(hosts);
-        }
-        if update || later {
-            // Either way the note goes; "Update" starts the download and the setup.
-            self.layout.settings.skipped_version = rel.version.clone();
-            self.mark_dirty();
-            if update {
-                crate::update::install(rel);
-            }
-        }
-    }
-}
 
 
-impl DeskApp {
-    /// Asked once, before anything goes online: look for new versions once a day?
-    #[cfg(windows)]
-    fn show_updates_ask_toast(&mut self) {
-        let scale = desktop::system_scale();
-        let work = desktop::work_area_at(Pos2::new(10.0, 10.0), scale);
-        let (w, h) = (440.0_f32, 100.0_f32);
-        let (x, y) = (work.max.x - w - 24.0, work.max.y - h - 24.0 - 70.0);
-        let rect_px = [(x * scale) as i32, (y * scale) as i32, (w * scale) as i32, (h * scale) as i32];
-        let force = self.panel_force;
-        let mut answer: Option<bool> = None;
-        if let Some(mut hosts) = self.hosts.take() {
-            hosts.panel(UPDATES_ASK_PANEL, crate::host::PanelKind::Menu, "DesktopShepherd updates question", rect_px, true, force, |pctx| {
-                let frame = egui::Frame::new().fill(crate::theme::menu()).stroke(egui::Stroke::new(1.0_f32, crate::theme::line())).inner_margin(egui::Margin::symmetric(14, 10));
-                egui::CentralPanel::default().frame(frame).show(pctx, |ui| {
-                    ui.label(egui::RichText::new(t("Check once a day for new versions of DesktopShepherd? (Only asks GitHub for the latest version number.)")).size(14.0).color(crate::theme::strong()));
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        if ui.button(egui::RichText::new(t("Yes")).strong()).clicked() {
-                            answer = Some(true);
-                        }
-                        if ui.button(t("No")).clicked() {
-                            answer = Some(false);
-                        }
-                    });
-                });
-            });
-            self.hosts = Some(hosts);
-        }
-        if let Some(yes) = answer {
-            self.layout.settings.check_updates = yes;
-            self.layout.settings.updates_asked = true;
-            self.mark_dirty();
-            self.redraw_all = true;
-            crate::runloop::wake_after(Duration::ZERO);
-        }
-    }
 
-    /// A short message at the bottom of the main monitor.
-    #[cfg(windows)]
-    fn show_note_toast(&mut self, ctx: &egui::Context) {
-        let Some((text, at)) = self.note.clone() else { return };
-        let left = Duration::from_secs(6).saturating_sub(at.elapsed());
-        let scale = desktop::system_scale();
-        let work = desktop::work_area_at(Pos2::new(10.0, 10.0), scale);
-        let (w, h) = (460.0_f32, 48.0_f32);
-        let (x, y) = (work.center().x - w / 2.0, work.max.y - h - 24.0 - 70.0);
-        let rect_px = [(x * scale) as i32, (y * scale) as i32, (w * scale) as i32, (h * scale) as i32];
-        let force = self.panel_force;
-        if let Some(mut hosts) = self.hosts.take() {
-            hosts.panel(NOTE_PANEL, crate::host::PanelKind::Menu, "DesktopShepherd note", rect_px, true, force, |pctx| {
-                let frame = egui::Frame::new().fill(crate::theme::menu()).stroke(egui::Stroke::new(1.0_f32, crate::theme::line())).inner_margin(egui::Margin::symmetric(14, 10));
-                egui::CentralPanel::default().frame(frame).show(pctx, |ui| {
-                    ui.add(egui::Label::new(egui::RichText::new(&text).size(14.0).color(crate::theme::strong())).truncate());
-                });
-            });
-            self.hosts = Some(hosts);
-        }
-        ctx.request_repaint_after(left + Duration::from_millis(50));
-        crate::runloop::wake_after(left + Duration::from_millis(50));
-    }
-}
-
-/// How many characters of an icon's shown name are the name itself: all of it, or without the
-/// extension when the extension shows ("report.txt" -> 6), so renaming selects just that part
-/// like File Explorer.
-fn name_part_chars(it: &DeskItem) -> usize {
-    let n = it.name.chars().count();
-    if it.is_dir || it.ext.is_empty() {
-        return n;
-    }
-    let suffix = format!(".{}", it.ext);
-    if it.name.to_lowercase().ends_with(&suffix) && n > suffix.chars().count() {
-        n - suffix.chars().count()
-    } else {
-        n
-    }
-}
 
