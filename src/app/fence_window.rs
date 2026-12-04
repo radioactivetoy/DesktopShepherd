@@ -73,166 +73,25 @@ pub(super) fn fence_window(
 
         // Widget content.
         if let Some(wc) = fence.widget.as_mut() {
-            let mut child = ui.new_child(UiBuilder::new().max_rect(a.content).layout(egui::Layout::top_down(Align::Min)));
-            if crate::ink::is_dark() {
-                // Bright wallpaper: plain text in widgets turns dark too.
-                let v = child.visuals_mut();
-                v.override_text_color = Some(crate::ink::text());
-                // Entry fields and small controls turn light, so the dark text reads on them.
-                v.extreme_bg_color = Color32::from_white_alpha(150);
-                v.widgets.inactive.weak_bg_fill = Color32::from_white_alpha(110);
-                v.widgets.inactive.bg_fill = Color32::from_white_alpha(110);
-                v.widgets.hovered.weak_bg_fill = Color32::from_white_alpha(160);
-                v.widgets.active.weak_bg_fill = Color32::from_white_alpha(190);
-            }
-            match widgets::find(&wc.kind) {
-                Some(_) if wc.kind == "search" => search_widget(&mut child, fence.id, desk, icons, actions, &mut st.search_cache),
-                Some(_) if wc.kind == "recent" => recent_widget(&mut child, &wc.data, icons),
-                Some(kind) => {
-                    let out = (kind.make)().ui(&mut child, &mut wc.data);
-                    if out.changed {
-                        // Typing in a note and the like: save, but only this box needs drawing again.
-                        st.save_soon = true;
-                    }
-                    if let Some(d) = out.repaint_after {
-                        ctx.request_repaint_after(d);
-                    }
-                }
-                None => {
-                    child.label(tf("Unknown widget \"{}\"", &[&wc.kind]));
-                }
-            }
+            widget_content(ctx, ui, wc, fence.id, a.content, desk, icons, st, actions);
         } else if let Some((_, items)) = tabs.get(sel) {
             let item_keys: &[String] = tabs_data.keys.get(sel).map(|k| k.as_slice()).unwrap_or(&[]);
-            // Ctrl + mouse wheel over the box: bigger or smaller icons, like on the desktop (the
-            // spacing follows the size). One step per wheel click: the clicks are counted from the
-            // wheel itself (a click can arrive spread over several frames), finer touchpad
-            // scrolling adds up to whole clicks.
-            let notches: f32 = ui.input(|i| {
-                i.events
-                    .iter()
-                    .map(|e| match e {
-                        egui::Event::MouseWheel { delta, modifiers, .. } if modifiers.ctrl => delta.y,
-                        _ => 0.0,
-                    })
-                    .sum()
-            });
-            if notches != 0.0 && ui.rect_contains_pointer(ui.max_rect()) {
-                st.zoom_wheel += notches;
-                while st.zoom_wheel.abs() >= 1.0 {
-                    let up = st.zoom_wheel > 0.0;
-                    st.zoom_wheel -= if up { 1.0 } else { -1.0 };
-                    let now = fence.icon_size;
-                    let next = fence_logic::next_icon_size(now, up);
-                    if let Some(s) = next {
-                        fence.icon_size = s;
-                        fence.icon_spacing = 0.0;
-                        dirty = true;
-                    }
-                }
+            if ctrl_wheel_zoom(ui, fence, st) {
+                dirty = true;
             }
             // Icon grid, or (Details view) one row per item. Both go through `fv_layout::layout_grid`
             // and the one item loop below, so selecting, dragging, dropping, renaming and scrolling
             // are the same code for both.
-            let details = fence.view == fv_layout::VIEW_DETAILS;
-            let cell = if details { Vec2::new(a.content.width().max(40.0), fv_layout::details_row_h(fence)) } else { fv::cell_size(fence, desk.spacing) };
-            let group = fv_layout::grouping(fence);
+            let GridMetrics { details, cell, group, style, icon, manual, paged } = grid_metrics(fence, desk.spacing, a.content.width());
             let group_runs: &[(usize, String)] = tabs_data.runs.get(sel).map(|r| r.as_slice()).unwrap_or(&[]);
-            let style = fv::text_style(fence);
-            let icon = fence.icon_size as f32;
-            let manual = fence.sort == SortKind::Manual && !fence.auto_sort;
-            // "Pages with dots": one screenful of icons at a time; the wheel or the dots flip.
-            let paged = fence.overflow == 1;
             let mut content = a.content;
-            // A folder box showing a subfolder: a Back row on top ("‹ Downloads › Photos"), like a
-            // File Explorer window. Back goes up one folder, ending at the box's own folder.
-            if let (Some(root), Some(now)) = (fence.folder.clone(), fence.browse.clone()) {
-                let row = Rect::from_min_size(content.min, Vec2::new(content.width(), 24.0));
-                content.min.y += 26.0;
-                let rel = now.strip_prefix(root.as_str()).unwrap_or(&now).trim_start_matches(['\\', '/']).replace('\\', " › ");
-                let root_name = std::path::Path::new(&root).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(root.clone());
-                let label = format!("‹  {root_name} › {rel}");
-                let back = ui.put(row, egui::Button::new(egui::RichText::new(label).size(12.5).color(crate::ink::text())).frame(false)).on_hover_text(t("Back (up one folder)"));
-                let side_back = ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Extra1)) && ui.rect_contains_pointer(a.content);
-                if back.clicked() || side_back {
-                    let to = fence_logic::back_target(&root, &now);
-                    actions.push(Act::Browse { id: fence.id, to });
-                }
+            back_row(ui, fence, actions, &mut content, a.content);
+            if details && details_header_row(ui, fence, &mut content) {
+                dirty = true;
             }
-            // Details: the column header row (a click sets the box's sort to that column).
-            if details {
-                let hdr = Rect::from_min_size(content.min, Vec2::new(content.width(), fv_layout::DETAILS_HEADER_H));
-                content.min.y += fv_layout::DETAILS_HEADER_H + 2.0;
-                let dcols = fv_layout::detail_columns(content.width(), 1.0);
-                let hits = fv_layout::paint_details_header(ui.painter(), fence, hdr, &dcols, 1.0);
-                for (i, hit) in hits.iter().enumerate() {
-                    let Some(hit) = hit else { continue };
-                    let resp = ui.interact(*hit, ui.id().with(("col-head", fence.id, i)), Sense::click());
-                    if resp.hovered() {
-                        ui.painter().rect_filled(hit.shrink2(Vec2::new(0.0, 1.0)), egui::CornerRadius::same(3), if crate::ink::is_dark() { Color32::from_black_alpha(16) } else { Color32::from_white_alpha(16) });
-                    }
-                    if resp.clicked() && fence.sort != fv_layout::DETAIL_SORTS[i] {
-                        fence.sort = fv_layout::DETAIL_SORTS[i];
-                        dirty = true;
-                    }
-                }
-            }
-            let mut page_n = 0usize;
-            let mut page_h = 0.0f32;
-            let mut pages = 1usize;
-            if paged {
-                let m = fence_logic::page_metrics(content.width(), content.height(), cell.x, cell.y, items.len());
-                let per_page = m.per_page;
-                pages = m.pages;
-                page_h = m.page_h;
-                if pages > 1 {
-                    content.max.y = content.min.y + page_h;
-                }
-                let pid = egui::Id::new(("box-page", fence.id, sel));
-                page_n = ctx.data(|d| d.get_temp::<usize>(pid)).unwrap_or(0);
-                // An icon asked for (search, arrow keys, typing): go to its page.
-                if let Some(i) = st.scroll_to.as_deref().and_then(|k| items.iter().position(|it| it.path.eq_ignore_ascii_case(k))) {
-                    page_n = i / per_page;
-                    st.scroll_to = None;
-                }
-                if pages > 1 && ui.rect_contains_pointer(a.content) {
-                    let dy = ui.input(|i| i.raw_scroll_delta.y);
-                    if dy != 0.0 {
-                        let mut acc = ctx.data(|d| d.get_temp::<f32>(pid.with("acc"))).unwrap_or(0.0) + dy;
-                        (page_n, acc) = fence_logic::wheel_page_step(page_n, acc);
-                        ctx.data_mut(|d| d.insert_temp(pid.with("acc"), acc));
-                    }
-                }
-                page_n = page_n.min(pages - 1);
-                if pages > 1 {
-                    // The dots, centred under the icons; click one to go to that page.
-                    let gap = 12.0;
-                    let y = a.content.max.y - 8.0;
-                    let x0 = a.content.center().x - (pages - 1) as f32 * gap / 2.0;
-                    for p in 0..pages {
-                        let c = Pos2::new(x0 + p as f32 * gap, y);
-                        let r = Rect::from_center_size(c, Vec2::new(gap, 16.0));
-                        let resp = ui.interact(r, ui.id().with(("dot", fence.id, p)), Sense::click());
-                        if resp.clicked() {
-                            page_n = p;
-                        }
-                        let alpha = if p == page_n { 235 } else if resp.hovered() { 160 } else { 90 };
-                        ui.painter().circle_filled(c, if p == page_n { 3.5 } else { 3.0 }, if crate::ink::is_dark() { Color32::from_black_alpha(alpha) } else { Color32::from_white_alpha(alpha) });
-                    }
-                }
-                ctx.data_mut(|d| d.insert_temp(pid, page_n));
-            }
+            let PageInfo { page_n, page_h, pages } = if paged { paging(ctx, ui, fence.id, sel, st, items, &mut content, a.content, cell) } else { PageInfo::default() };
             let mut child = ui.new_child(UiBuilder::new().max_rect(content).layout(egui::Layout::top_down(Align::Min)));
-            let mut area = ScrollArea::vertical()
-                .id_salt(("grid", fence.id, sel))
-                .auto_shrink([false, false])
-                .drag_to_scroll(false);
-            if paged {
-                area = area
-                    .enable_scrolling(false)
-                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                    .vertical_scroll_offset(page_n as f32 * page_h);
-            }
+            let area = scroll_area_for(fence.id, sel, paged, page_n, page_h);
             area
                 .show(&mut child, |ui| {
                     let width = ui.available_width();
@@ -557,54 +416,8 @@ pub(super) fn fence_window(
                 });
         }
 
-        // Resize grips (right edge, bottom edge, corner). Resizing is done here too, a step at
-        // a time with a redraw each step, so no unpainted (black) area ever shows.
         if !fence.locked && showing_full {
-            let g = 6.0;
-            let grips = [
-                (Rect::from_min_max(Pos2::new(rect.max.x - 14.0, rect.max.y - 14.0), rect.max), 3u8, CursorIcon::ResizeSouthEast),
-                (Rect::from_min_max(Pos2::new(rect.max.x - g, rect.min.y + 8.0), Pos2::new(rect.max.x, rect.max.y - 14.0)), 1u8, CursorIcon::ResizeHorizontal),
-                (Rect::from_min_max(Pos2::new(rect.min.x + 8.0, rect.max.y - g), Pos2::new(rect.max.x - 14.0, rect.max.y)), 2u8, CursorIcon::ResizeVertical),
-            ];
-            for (i, (r, kind, cur)) in grips.into_iter().enumerate() {
-                let resp = ui.interact(r, ui.id().with(("grip", i)), Sense::drag());
-                if resp.hovered() || resp.dragged() {
-                    ctx.set_cursor_icon(cur);
-                }
-                if resp.drag_started() {
-                    if let Some(c) = desktop::cursor_points(ppp) {
-                        st.drag = Some((fence.id, kind, c, screen));
-                    }
-                }
-                if resp.dragged() {
-                    if let (Some((id, k, grab, start)), Some(c)) = (st.drag, desktop::cursor_points(ppp)) {
-                        if id == fence.id && k == kind {
-                            let d = c - grab;
-                            let (mut w, mut h) = fence_logic::grip_size(k, (start.width(), start.height()), (d.x, d.y));
-                            // The moving edges snap to other boxes and the screen edges (Alt: freely).
-                            if !ui.input(|i| i.modifiers.alt) {
-                                if let Some(s) = snap_targets(st, fence.id, ppp) {
-                                    if k & 1 != 0 {
-                                        w = s.snap_right(start.min.x + w, start.min.y, start.min.y + h) - start.min.x;
-                                    }
-                                    if k & 2 != 0 {
-                                        h = s.snap_bottom(start.min.y + h, start.min.x, start.min.x + w) - start.min.y;
-                                    }
-                                }
-                            }
-                            let (w, h) = fence_logic::resized_size(w, h);
-                            ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(w, h)));
-                            st.burst.insert(fence.id, 6);
-                            ctx.request_repaint();
-                        }
-                    }
-                }
-                if resp.drag_stopped() {
-                    st.drag = None;
-                    st.moved_by_person.insert(fence.id);
-                    st.rebind.insert(fence.id);
-                }
-            }
+            resize_grips(ctx, ui, fence, st, rect, screen, ppp);
         }
     });
 
@@ -1051,4 +864,273 @@ fn tabs_strip(
         }
     }
     dirty
+}
+
+/// Widget content: the widget draws itself in the content area of the box.
+#[allow(clippy::too_many_arguments)]
+fn widget_content(
+    ctx: &egui::Context,
+    ui: &mut egui::Ui,
+    wc: &mut WidgetConfig,
+    fence_id: u64,
+    content: Rect,
+    desk: &DeskState,
+    icons: &mut IconCache,
+    st: &mut UiState,
+    actions: &mut Vec<Act>,
+) {
+    let mut child = ui.new_child(UiBuilder::new().max_rect(content).layout(egui::Layout::top_down(Align::Min)));
+    if crate::ink::is_dark() {
+        // Bright wallpaper: plain text in widgets turns dark too.
+        let v = child.visuals_mut();
+        v.override_text_color = Some(crate::ink::text());
+        // Entry fields and small controls turn light, so the dark text reads on them.
+        v.extreme_bg_color = Color32::from_white_alpha(150);
+        v.widgets.inactive.weak_bg_fill = Color32::from_white_alpha(110);
+        v.widgets.inactive.bg_fill = Color32::from_white_alpha(110);
+        v.widgets.hovered.weak_bg_fill = Color32::from_white_alpha(160);
+        v.widgets.active.weak_bg_fill = Color32::from_white_alpha(190);
+    }
+    match widgets::find(&wc.kind) {
+        Some(_) if wc.kind == "search" => search_widget(&mut child, fence_id, desk, icons, actions, &mut st.search_cache),
+        Some(_) if wc.kind == "recent" => recent_widget(&mut child, &wc.data, icons),
+        Some(kind) => {
+            let out = (kind.make)().ui(&mut child, &mut wc.data);
+            if out.changed {
+                // Typing in a note and the like: save, but only this box needs drawing again.
+                st.save_soon = true;
+            }
+            if let Some(d) = out.repaint_after {
+                ctx.request_repaint_after(d);
+            }
+        }
+        None => {
+            child.label(tf("Unknown widget \"{}\"", &[&wc.kind]));
+        }
+    }
+}
+
+/// Ctrl + mouse wheel over the box: bigger or smaller icons, like on the desktop (the
+/// spacing follows the size). One step per wheel click: the clicks are counted from the
+/// wheel itself (a click can arrive spread over several frames), finer touchpad
+/// scrolling adds up to whole clicks. Returns true when the icon size changed.
+fn ctrl_wheel_zoom(ui: &mut egui::Ui, fence: &mut Fence, st: &mut UiState) -> bool {
+    let mut dirty = false;
+    let notches: f32 = ui.input(|i| {
+        i.events
+            .iter()
+            .map(|e| match e {
+                egui::Event::MouseWheel { delta, modifiers, .. } if modifiers.ctrl => delta.y,
+                _ => 0.0,
+            })
+            .sum()
+    });
+    if notches != 0.0 && ui.rect_contains_pointer(ui.max_rect()) {
+        st.zoom_wheel += notches;
+        while st.zoom_wheel.abs() >= 1.0 {
+            let up = st.zoom_wheel > 0.0;
+            st.zoom_wheel -= if up { 1.0 } else { -1.0 };
+            let now = fence.icon_size;
+            let next = fence_logic::next_icon_size(now, up);
+            if let Some(s) = next {
+                fence.icon_size = s;
+                fence.icon_spacing = 0.0;
+                dirty = true;
+            }
+        }
+    }
+    dirty
+}
+
+/// How a box's items are laid out and drawn: icon grid or Details rows, cell size, grouping, text
+/// style, icon size, manual order, pages with dots.
+struct GridMetrics {
+    details: bool,
+    cell: Vec2,
+    group: u8,
+    style: fv::TextStyle,
+    icon: f32,
+    manual: bool,
+    paged: bool,
+}
+
+/// Works out the `GridMetrics` of a box; `content_w` is the width of its content area.
+fn grid_metrics(fence: &Fence, spacing: (f32, f32), content_w: f32) -> GridMetrics {
+    let details = fence.view == fv_layout::VIEW_DETAILS;
+    let cell = if details { Vec2::new(content_w.max(40.0), fv_layout::details_row_h(fence)) } else { fv::cell_size(fence, spacing) };
+    let group = fv_layout::grouping(fence);
+    let style = fv::text_style(fence);
+    let icon = fence.icon_size as f32;
+    let manual = fence.sort == SortKind::Manual && !fence.auto_sort;
+    // "Pages with dots": one screenful of icons at a time; the wheel or the dots flip.
+    let paged = fence.overflow == 1;
+    GridMetrics { details, cell, group, style, icon, manual, paged }
+}
+
+/// A folder box showing a subfolder: a Back row on top ("‹ Downloads › Photos"), like a
+/// File Explorer window. Back goes up one folder, ending at the box's own folder. Takes the row's
+/// height off the top of `content`; `area` is the whole content area of the box.
+fn back_row(ui: &mut egui::Ui, fence: &Fence, actions: &mut Vec<Act>, content: &mut Rect, area: Rect) {
+    if let (Some(root), Some(now)) = (fence.folder.clone(), fence.browse.clone()) {
+        let row = Rect::from_min_size(content.min, Vec2::new(content.width(), 24.0));
+        content.min.y += 26.0;
+        let rel = now.strip_prefix(root.as_str()).unwrap_or(&now).trim_start_matches(['\\', '/']).replace('\\', " › ");
+        let root_name = std::path::Path::new(&root).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(root.clone());
+        let label = format!("‹  {root_name} › {rel}");
+        let back = ui.put(row, egui::Button::new(egui::RichText::new(label).size(12.5).color(crate::ink::text())).frame(false)).on_hover_text(t("Back (up one folder)"));
+        let side_back = ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Extra1)) && ui.rect_contains_pointer(area);
+        if back.clicked() || side_back {
+            let to = fence_logic::back_target(&root, &now);
+            actions.push(Act::Browse { id: fence.id, to });
+        }
+    }
+}
+
+/// Details: the column header row (a click sets the box's sort to that column). Takes its height
+/// off the top of `content`. Returns true when the sort changed.
+fn details_header_row(ui: &mut egui::Ui, fence: &mut Fence, content: &mut Rect) -> bool {
+    let mut dirty = false;
+    let hdr = Rect::from_min_size(content.min, Vec2::new(content.width(), fv_layout::DETAILS_HEADER_H));
+    content.min.y += fv_layout::DETAILS_HEADER_H + 2.0;
+    let dcols = fv_layout::detail_columns(content.width(), 1.0);
+    let hits = fv_layout::paint_details_header(ui.painter(), fence, hdr, &dcols, 1.0);
+    for (i, hit) in hits.iter().enumerate() {
+        let Some(hit) = hit else { continue };
+        let resp = ui.interact(*hit, ui.id().with(("col-head", fence.id, i)), Sense::click());
+        if resp.hovered() {
+            ui.painter().rect_filled(hit.shrink2(Vec2::new(0.0, 1.0)), egui::CornerRadius::same(3), if crate::ink::is_dark() { Color32::from_black_alpha(16) } else { Color32::from_white_alpha(16) });
+        }
+        if resp.clicked() && fence.sort != fv_layout::DETAIL_SORTS[i] {
+            fence.sort = fv_layout::DETAIL_SORTS[i];
+            dirty = true;
+        }
+    }
+    dirty
+}
+
+/// Which page a "pages with dots" box shows, how tall a page is and how many pages there are.
+struct PageInfo {
+    page_n: usize,
+    page_h: f32,
+    pages: usize,
+}
+
+impl Default for PageInfo {
+    /// A box that is not paged: one page, nothing to scroll.
+    fn default() -> Self {
+        PageInfo { page_n: 0, page_h: 0.0, pages: 1 }
+    }
+}
+
+/// The paged block of a "pages with dots" box: works out the pages, follows an icon asked for
+/// (search, arrow keys, typing), flips with the wheel, draws the dots and remembers the page.
+/// `content` is cut to one page when there are several; `area` is the whole content area.
+#[allow(clippy::too_many_arguments)]
+fn paging(ctx: &egui::Context, ui: &mut egui::Ui, fence_id: u64, sel: usize, st: &mut UiState, items: &[DeskItem], content: &mut Rect, area: Rect, cell: Vec2) -> PageInfo {
+    let m = fence_logic::page_metrics(content.width(), content.height(), cell.x, cell.y, items.len());
+    let per_page = m.per_page;
+    let pages = m.pages;
+    let page_h = m.page_h;
+    if pages > 1 {
+        content.max.y = content.min.y + page_h;
+    }
+    let pid = egui::Id::new(("box-page", fence_id, sel));
+    let mut page_n = ctx.data(|d| d.get_temp::<usize>(pid)).unwrap_or(0);
+    // An icon asked for (search, arrow keys, typing): go to its page.
+    if let Some(i) = st.scroll_to.as_deref().and_then(|k| items.iter().position(|it| it.path.eq_ignore_ascii_case(k))) {
+        page_n = i / per_page;
+        st.scroll_to = None;
+    }
+    if pages > 1 && ui.rect_contains_pointer(area) {
+        let dy = ui.input(|i| i.raw_scroll_delta.y);
+        if dy != 0.0 {
+            let mut acc = ctx.data(|d| d.get_temp::<f32>(pid.with("acc"))).unwrap_or(0.0) + dy;
+            (page_n, acc) = fence_logic::wheel_page_step(page_n, acc);
+            ctx.data_mut(|d| d.insert_temp(pid.with("acc"), acc));
+        }
+    }
+    page_n = page_n.min(pages - 1);
+    if pages > 1 {
+        // The dots, centred under the icons; click one to go to that page.
+        let gap = 12.0;
+        let y = area.max.y - 8.0;
+        let x0 = area.center().x - (pages - 1) as f32 * gap / 2.0;
+        for p in 0..pages {
+            let c = Pos2::new(x0 + p as f32 * gap, y);
+            let r = Rect::from_center_size(c, Vec2::new(gap, 16.0));
+            let resp = ui.interact(r, ui.id().with(("dot", fence_id, p)), Sense::click());
+            if resp.clicked() {
+                page_n = p;
+            }
+            let alpha = if p == page_n { 235 } else if resp.hovered() { 160 } else { 90 };
+            ui.painter().circle_filled(c, if p == page_n { 3.5 } else { 3.0 }, if crate::ink::is_dark() { Color32::from_black_alpha(alpha) } else { Color32::from_white_alpha(alpha) });
+        }
+    }
+    ctx.data_mut(|d| d.insert_temp(pid, page_n));
+    PageInfo { page_n, page_h, pages }
+}
+
+/// The scroll area of the icon grid. A paged box doesn't scroll: it shows the page `page_n`.
+fn scroll_area_for(fence_id: u64, sel: usize, paged: bool, page_n: usize, page_h: f32) -> ScrollArea {
+    let mut area = ScrollArea::vertical()
+        .id_salt(("grid", fence_id, sel))
+        .auto_shrink([false, false])
+        .drag_to_scroll(false);
+    if paged {
+        area = area
+            .enable_scrolling(false)
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .vertical_scroll_offset(page_n as f32 * page_h);
+    }
+    area
+}
+
+/// Resize grips (right edge, bottom edge, corner). Resizing is done here too, a step at
+/// a time with a redraw each step, so no unpainted (black) area ever shows.
+fn resize_grips(ctx: &egui::Context, ui: &mut egui::Ui, fence: &Fence, st: &mut UiState, rect: Rect, screen: Rect, ppp: f32) {
+    let g = 6.0;
+    let grips = [
+        (Rect::from_min_max(Pos2::new(rect.max.x - 14.0, rect.max.y - 14.0), rect.max), 3u8, CursorIcon::ResizeSouthEast),
+        (Rect::from_min_max(Pos2::new(rect.max.x - g, rect.min.y + 8.0), Pos2::new(rect.max.x, rect.max.y - 14.0)), 1u8, CursorIcon::ResizeHorizontal),
+        (Rect::from_min_max(Pos2::new(rect.min.x + 8.0, rect.max.y - g), Pos2::new(rect.max.x - 14.0, rect.max.y)), 2u8, CursorIcon::ResizeVertical),
+    ];
+    for (i, (r, kind, cur)) in grips.into_iter().enumerate() {
+        let resp = ui.interact(r, ui.id().with(("grip", i)), Sense::drag());
+        if resp.hovered() || resp.dragged() {
+            ctx.set_cursor_icon(cur);
+        }
+        if resp.drag_started() {
+            if let Some(c) = desktop::cursor_points(ppp) {
+                st.drag = Some((fence.id, kind, c, screen));
+            }
+        }
+        if resp.dragged() {
+            if let (Some((id, k, grab, start)), Some(c)) = (st.drag, desktop::cursor_points(ppp)) {
+                if id == fence.id && k == kind {
+                    let d = c - grab;
+                    let (mut w, mut h) = fence_logic::grip_size(k, (start.width(), start.height()), (d.x, d.y));
+                    // The moving edges snap to other boxes and the screen edges (Alt: freely).
+                    if !ui.input(|i| i.modifiers.alt) {
+                        if let Some(s) = snap_targets(st, fence.id, ppp) {
+                            if k & 1 != 0 {
+                                w = s.snap_right(start.min.x + w, start.min.y, start.min.y + h) - start.min.x;
+                            }
+                            if k & 2 != 0 {
+                                h = s.snap_bottom(start.min.y + h, start.min.x, start.min.x + w) - start.min.y;
+                            }
+                        }
+                    }
+                    let (w, h) = fence_logic::resized_size(w, h);
+                    ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(w, h)));
+                    st.burst.insert(fence.id, 6);
+                    ctx.request_repaint();
+                }
+            }
+        }
+        if resp.drag_stopped() {
+            st.drag = None;
+            st.moved_by_person.insert(fence.id);
+            st.rebind.insert(fence.id);
+        }
+    }
 }
