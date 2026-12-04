@@ -28,7 +28,7 @@ In the code a box is called a "fence" (type `Fence`) – the UI says "box".
    glass (`d3d::Renderer::new`), then no glass (plain windows, solid dark background; test with
    env var `DESKTOPSHEPHERD_NO_COMPOSITION=1`). Never add GL, a web engine or eframe back.
 6. Saved layout (`model.rs`) must stay backward compatible: new fields use `#[serde(default)]`;
-   breaking changes get a migration in `app.rs` (`version` field, see v2/v3).
+   breaking changes get a migration in `src/app/mod.rs` (`version` field, see v2/v3).
 
 ## Workflow
 
@@ -107,7 +107,7 @@ smaller, so the debug build, which is opt-level 3, is fine for daily use.)
   not to whatever had it before (e.g. a sticky note). Keep that when changing box clicks.
 - First-run icon positions: `desktop::desktop_icon_positions` reads Windows' icon positions through the official shell API (IShellWindows -> IFolderView, read-only, own COM thread, 3 s timeout, None on any error); never replace it with list-view messages or reading Explorer's memory.
 - Desktop changes come from `desktop::watch_folders` (change notifications), not polling; the
-  reader thread in `app.rs` re-reads only when woken (or once a minute).
+  reader thread in `src/app/mod.rs` re-reads only when woken (or once a minute).
 - Hotkey ids (`runloop.rs`): 1 search, 2 hide/show, 3/4 pages, 5 draw a box (Ctrl+Alt+B), 21..29 box shortcuts
   (Ctrl+Alt+F2..F10; not Ctrl+Alt+digits = AltGr on many keyboards; F1 is often taken), 100+
   typing keys.
@@ -121,7 +121,7 @@ smaller, so the debug build, which is opt-level 3, is fine for daily use.)
 
 - Adaptive text (dark ink on bright wallpapers) → `src/backdrop.rs` (wallpaper brightness grid per
   monitor, helper thread) + `src/ink.rs` (palette for text drawn on boxes; `ink::set` per box in
-  the box loop of `app.rs`). New text/line colours on boxes must use `ink::` (or `ink::adapt`,
+  the box loop of `src/app/mod.rs`). New text/line colours on boxes must use `ink::` (or `ink::adapt`,
   which darkens colours on bright backdrops). Widget accents use `ink::accent_or(default)`; the box
   loop sets it per box with `ink::set_accent` (the wallpaper's intense shade when the box takes its
   colours from the wallpaper).
@@ -132,18 +132,18 @@ smaller, so the debug build, which is opt-level 3, is fine for daily use.)
   Personalize window's "Widget settings" tab, opened from the box menu): **no buttons or edit
   views on the widgets themselves**, and no right-click menus inside them (the box menu takes the
   right-click). Widgets that need the desktop's items (search box) are
-  drawn in `app.rs` (`search_widget`).
+  drawn in `src/app/mod.rs` (`search_widget`).
 - Box look (tint/blur/corners) → `host.rs` `Look` + `HostSystem::apply`; settings UI in
   `src/app/personalize.rs` (Personalize window, `show_personalize`).
 - Box look options (colour, border, fonts, text, icon size/spacing) → `Fence` fields in
   `model.rs`, drawing in `fence_view.rs`, Personalize window in `src/app/personalize.rs` (`show_personalize`, columns `look_left` / `look_right`).
 - Tabs by kind (auto-sort boxes and folder boxes with `kind_tabs`) → rules `CategoryRule` in
   `model.rs` (`Fence.categories` per box, None = `Settings.categories`; `Fence::rule_tabs()`),
-  grouping in `fence_view::visible_tabs`, editor `rules_editor` in `app.rs`; built-in tab names are
+  grouping in `fence_view::visible_tabs`, editor `rules_editor` in `src/app/mod.rs`; built-in tab names are
   translated only when drawn (`i18n::tab_name`), never in saved data.
 - Details view (`Fence.view`: 0 icons, 1 details) and Group by (`Fence.group_by`: 0 none, 1 type, 2 date, 3 name, 4 size) →
   `src/fence_layout.rs`: `layout_grid` gives every item's rectangle for both views (icons grid or one full-width row per
-  item, with group headings), and the item loop in `fence_window` (`app.rs`) is the only copy of click / select / drag /
+  item, with group headings), and the item loop in `fence_window` (`src/app/mod.rs`) is the only copy of click / select / drag /
   drop / rename / menu code, so keep it that way; `paint_row` / `paint_details_header` draw the rows (column header click
   sets `Fence.sort`), `detail_columns` hides size, then date, when narrow. Grouping only reorders the shown list:
   `fv::visible_tabs` calls `group_order` (stable, the sort or manual order applies inside a group), `TabsData.runs`
@@ -154,13 +154,13 @@ smaller, so the debug build, which is opt-level 3, is fine for daily use.)
   `presets_row` in `src/app/personalize.rs` (clickable mini boxes; applying one keeps the box's own picture, `apply_look_entry`).
 - Picture behind the icons (`Fence.bg_image`, `bg_dim`, `bg_blur`) → `src/boxpic.rs`: helper thread decodes with the same limits as the
   Picture widget, shrinks to the box (size bucket of 256 px, cap 2048; 512 px when softened) and blurs once; `sync` (called per box in
-  the pass loop in `app.rs`) makes the one texture per box in `UiState.box_pics` and frees it when the box is hidden / on another page /
+  the pass loop in `src/app/mod.rs`) makes the one texture per box in `UiState.box_pics` and frees it when the box is hidden / on another page /
   paused; drawn by `fence_layout::paint_box_picture` (rounded mesh, cover, dimmed by vertex colour); its average brightness (dim
-  applied, `picture_brightness`) replaces the wallpaper reading for the box's adaptive text (`ink_pic` in `app.rs`). Chooser:
+  applied, `picture_brightness`) replaces the wallpaper reading for the box's adaptive text (`ink_pic` in `src/app/mod.rs`). Chooser:
   `picture_options` in `look_left` (file picker on its own thread, `boxpic::start_choose`).
-- Quick search → `src/search.rs` (ranking, unit tests) + `show_search` in `app.rs`; the shortcut
+- Quick search → `src/search.rs` (ranking, unit tests) + `show_search` in `src/app/mod.rs`; the shortcut
   is in `runloop.rs` (`SEARCH_HOTKEYS`, `take_search_request`).
-- Drop shadow -> `src/shadow.rs`: separate click-through layered window under each box, only exists when `Fence.shadow` is on (synced from the box pass in `app.rs`, restacked in `desktop::send_to_bottom`). Per-box size and intensity: `Fence.shadow_size` /
+- Drop shadow -> `src/shadow.rs`: separate click-through layered window under each box, only exists when `Fence.shadow` is on (synced from the box pass in `src/app/mod.rs`, restacked in `desktop::send_to_bottom`). Per-box size and intensity: `Fence.shadow_size` /
   `shadow_strength` (percent, default 100); Personalize "Depth" section shows them as 0..100 sliders
   mapped to 50..400 % and 25..300 %.
 - Corner rounding: anything that rounds or clips to the box shape (egui painting, glass clip in `host.rs`, drop shadow, picture,
@@ -172,11 +172,11 @@ smaller, so the debug build, which is opt-level 3, is fine for daily use.)
   started 20 s after start, ~20 MB) keeps other programs' menu add-ons loaded; requests go by WM_COPYDATA,
   the menu is built ahead (`PrepareMenu`: mouse rests 0.4 s on an icon or right button down) so it opens at
   once; a new right-click closes an open menu first. The one-off `--shell-menu` helper is only a fallback.
-- Typing on the desktop → `runloop.rs` `set_typing_keys` + `app.rs` `type_ahead`.
-- Icon selection/drag/drop → `app.rs` `fence_window`, `ghost::begin_icon_drag`; drag and drop with other
+- Typing on the desktop → `runloop.rs` `set_typing_keys` + `src/app/mod.rs` `type_ahead`.
+- Icon selection/drag/drop → `src/app/mod.rs` `fence_window`, `ghost::begin_icon_drag`; drag and drop with other
   programs (both ways, OLE) → `src/droptarget.rs`.
 - Monitor handling → `src/app/layout_plan.rs` (bind/relayout, `plan_monitor_boxes`; box menus are in `src/app/menus.rs`, e.g. `fence_menu`), `desktop::monitors`.
-- Snapping (incl. optional grid) → `src/snap.rs` (+ `snap_targets` in `app.rs`).
+- Snapping (incl. optional grid) → `src/snap.rs` (+ `snap_targets` in `src/app/mod.rs`).
 - Releases: `.github/workflows/release.yml` (tag vX.Y.Z = GitHub Release with installer and
   portable zip; built with MSVC on GitHub, so this PC's GNU workarounds don't apply there).
   Release process: bump `version` in Cargo.toml (the workflow refuses a tag that doesn't match),
@@ -194,7 +194,7 @@ smaller, so the debug build, which is opt-level 3, is fine for daily use.)
 - Installer / uninstaller → `src/install.rs` (`--silent`, `--uninstall --silent`); build the setup file with `scripts\make-setup.ps1`.
 - Now playing volume, mute, sound output → `src/audio.rs` (Core Audio objects live on the media
   helper thread in `widgets/media.rs`; the UI only reads `audio::current()` and sends commands).
-- Pages of boxes → `Fence.page`, `Layout.current_page`, page block in `update_inner` (`app.rs`).
+- Pages of boxes → `Fence.page`, `Layout.current_page`, page block in `update_inner` (`src/app/mod.rs`).
 - Light or dark menus and settings → `src/theme.rs` (`Settings.theme`: 0 like Windows, 1 dark,
   2 light; use its palette functions in panel UI, not fixed colours; the panel pass in `host.rs`
   swaps in `theme::panel_visuals`).
@@ -202,5 +202,5 @@ smaller, so the debug build, which is opt-level 3, is fine for daily use.)
   `resize_to` in the widget data) and `assets/meteocons/` (PNG icons, embedded with `include_bytes!`).
 - App icon → `assets/icon` (ico built from the icon-1024 cut-out + `icon-small.svg` for ≤24 px), embedded by
   `build.rs` on MSVC (rc.exe); runtime HICONs from the PNGs (`src/appicon.rs`), tray icon from icon-32.png.
-- Pausing for full-screen apps / maximized windows / screen off or lock -> `desktop::poll_fullscreen`, `runloop::set_hotkeys_paused`, `runloop::display_asleep`, per-box check in `app.rs` (`occ_rect`, `occluded`).
+- Pausing for full-screen apps / maximized windows / screen off or lock -> `desktop::poll_fullscreen`, `runloop::set_hotkeys_paused`, `runloop::display_asleep`, per-box check in `src/app/mod.rs` (`occ_rect`, `occluded`).
 - Next suggested work: see "Improvement ideas" in `docs/STATUS.md`.
