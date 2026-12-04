@@ -21,6 +21,8 @@ mod d3d;
 mod host;
 mod desktop;
 mod fence_view;
+mod fence_layout;
+mod boxpic;
 mod ghost;
 mod icons;
 mod import_original;

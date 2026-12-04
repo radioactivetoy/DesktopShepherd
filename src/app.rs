@@ -10,6 +10,7 @@
 use crate::desktop;
 use crate::i18n::{t, tf};
 use crate::fence_view::{self as fv, DeskState, ROLLED_HEIGHT};
+use crate::fence_layout as fv_layout;
 use crate::ghost;
 use crate::icons::IconCache;
 use crate::model::{Category, DeskItem, Fence, Layout, SortKind, Tab, TabPos, TitlePos, WidgetConfig};
@@ -179,6 +180,8 @@ struct UiState {
     moved_by_person: HashSet<u64>,
     /// Each box's `visible_tabs` result with the fingerprint it was made for (see `fv::tabs_key`).
     tabs_cache: HashMap<u64, (u64, Arc<TabsData>)>,
+    /// Each box's picture behind the icons (textures; see `boxpic.rs`), held only while the box is drawn.
+    box_pics: crate::boxpic::Pics,
     /// A widget changed its data (typing in a note): save soon, but only that box redraws.
     save_soon: bool,
     /// Each search box widget's last answer (see `search_widget`).
@@ -197,6 +200,8 @@ struct SearchCache {
 struct TabsData {
     tabs: Vec<(String, Vec<DeskItem>)>,
     keys: Vec<Vec<String>>,
+    /// Per tab: where each group starts (first item index, English heading); empty = no groups.
+    runs: Vec<Vec<(usize, String)>>,
 }
 
 pub enum TrayCmd {
@@ -336,6 +341,8 @@ pub struct DeskApp {
     /// Per box: the wallpaper reading (backdrop generation) its text colour was chosen for. A box that
     /// was hidden (other page, covered, screen off) when the wallpaper changed is re-checked when shown.
     ink_gen: HashMap<u64, u64>,
+    /// Per box: the picture brightness (thousandths, None = no picture) its text colour was chosen for.
+    ink_pic: HashMap<u64, Option<i32>>,
     ink_applied: Option<bool>,
     /// OneDrive sync: the shared file's time we last wrote or loaded, and when it was checked.
     sync_seen: Option<std::time::SystemTime>,
@@ -636,6 +643,7 @@ impl DeskApp {
             ink_dark: HashMap::new(),
             ink_rects: HashMap::new(),
             ink_gen: HashMap::new(),
+            ink_pic: HashMap::new(),
             ink_applied: None,
             sync_seen: None,
             sync_check_at: Instant::now() - Duration::from_secs(60),
@@ -1942,9 +1950,11 @@ impl DeskApp {
             self.ui.snap_grid = if self.layout.settings.snap_grid { self.layout.settings.grid_size.clamp(4.0, 200.0) } else { 0.0 };
             let ids: Vec<u64> = self.layout.fences.iter().map(|f| f.id).collect();
             hosts.retain(&ids);
+            self.ui.box_pics.retain(|id, _| ids.contains(id));
             let ink_gen_now = crate::backdrop::generation();
             for fence in self.layout.fences.iter_mut() {
                 if self.boxes_hidden || fence.page != self.layout.current_page || self.away.contains(&fence.id) {
+                    crate::boxpic::release(&mut self.ui.box_pics, fence.id); // its picture's memory goes too
                     continue; // on another page, its monitor not connected, or all hidden: nothing to draw
                 }
                 // Under a full-screen / maximized window, or screen off / locked: not drawn, no timers.
@@ -1956,6 +1966,7 @@ impl DeskApp {
                         cx >= m[0] as f32 && cx < m[2] as f32 && cy >= m[1] as f32 && cy < m[3] as f32
                     });
                 if hidden_from_view {
+                    crate::boxpic::release(&mut self.ui.box_pics, fence.id);
                     if self.occluded.insert(fence.id) {
                         hosts.set_occluded(fence.id);
                     }
@@ -1991,13 +2002,23 @@ impl DeskApp {
                 // hysteresis; looked at again only when the wallpaper, the box or the setting changed).
                 let mut ink_force = false;
                 let mut dark = false;
-                if self.layout.settings.auto_ink && hosts.has_glass() {
-                    let sc = desktop::system_scale();
+                // The picture behind the icons (if any): read, or made when the file, the box size
+                // bucket or the blur changed; its brightness then decides the ink instead of the wallpaper.
+                let sc = desktop::system_scale();
+                let (pic_changed, pic_pending) = crate::boxpic::sync(&hosts.ctx, &mut ui_state.box_pics, fence, [(rect[2] * sc).round().max(1.0) as u32, (rect[3] * sc).round().max(1.0) as u32]);
+                if pic_pending {
+                    // Look again soon (a photo is being read); nothing is asked once it is there.
+                    ctx.request_repaint_after(Duration::from_millis(150));
+                }
+                let pic_bright = ui_state.box_pics.get(&id).filter(|e| e.tex.is_some()).map(|e| fv_layout::picture_brightness(e.bright, fence.bg_dim));
+                let pic_sig = pic_bright.map(|b| (b * 1000.0).round() as i32);
+                if self.layout.settings.auto_ink && (hosts.has_glass() || pic_bright.is_some()) {
                     let px = [(rect[0] * sc).round() as i32, (rect[1] * sc).round() as i32, ((rect[0] + rect[2]) * sc).round() as i32, ((rect[1] + rect[3]) * sc).round() as i32];
                     let was = self.ink_dark.get(&id).copied();
-                    if was.is_none() || self.ink_gen.get(&id) != Some(&ink_gen_now) || self.ink_rects.get(&id) != Some(&px) {
+                    if was.is_none() || self.ink_gen.get(&id) != Some(&ink_gen_now) || self.ink_rects.get(&id) != Some(&px) || self.ink_pic.get(&id) != Some(&pic_sig) {
                         let prev = was.unwrap_or(false);
-                        let now = match crate::backdrop::brightness(px) {
+                        self.ink_pic.insert(id, pic_sig);
+                        let now = match pic_bright.or_else(|| crate::backdrop::brightness(px)) {
                             Some(b) => {
                                 if prev {
                                     b > 0.50
@@ -2023,7 +2044,7 @@ impl DeskApp {
                     (true, Some(rgb)) => Some(fv::vivid(rgb)),
                     _ => None,
                 });
-                let drew = hosts.frame(id, rect, &look, force_all || ink_force || was_occluded, |ctx| {
+                let drew = hosts.frame(id, rect, &look, force_all || ink_force || was_occluded || pic_changed, |ctx| {
                     let r = fence_window(ctx, fence, &desk, icons, ui_state, actions, expand_on_hover);
                     dirty |= r.0;
                     wake_scan |= r.1;
@@ -2322,9 +2343,14 @@ fn fence_window(
             .or_else(|| ctx.input(|i| i.viewport().inner_rect))
             .unwrap_or_else(|| Rect::from_min_size(Pos2::new(fence.rect[0], fence.rect[1]), rect.size()));
         let screen = current;
+        // The picture behind the icons (inside the rounded corners, under everything else the box draws).
+        let box_picture = if showing_full { st.box_pics.get(&fence.id).and_then(|e| e.tex.clone()) } else { None };
         if st.glass {
             // Only the border: Windows draws the glass, tint and rounded corners. Drawn on the very
             // edge, so no glass shows outside it.
+            if let Some(tex) = &box_picture {
+                fv_layout::paint_box_picture(&painter, fence, rect, tex, 1.0);
+            }
             fv::paint_body_overlays(&painter, fence, rect, 1.0);
             painter.rect_stroke(
                 rect,
@@ -2338,6 +2364,9 @@ fn fence_window(
         } else {
             // No glass available: a solid dark background with the box's tint and border.
             painter.rect_filled(rect, 0.0, Color32::from_rgb(30, 30, 34));
+            if let Some(tex) = &box_picture {
+                fv_layout::paint_box_picture(&painter, fence, rect, tex, 1.0);
+            }
             fv::paint_background_h(&painter, fence, rect, 1.0, pointer_inside);
         }
         if hovering_files && !fence.auto_sort {
@@ -2394,7 +2423,7 @@ fn fence_window(
 
         // The tabs are rebuilt only when something they depend on changed (see `fv::tabs_key`).
         let tabs_data: Arc<TabsData> = if fence.widget.is_some() {
-            Arc::new(TabsData { tabs: vec![(fence.name.clone(), vec![])], keys: vec![vec![]] })
+            Arc::new(TabsData { tabs: vec![(fence.name.clone(), vec![])], keys: vec![vec![]], runs: vec![vec![]] })
         } else {
             let tk = fv::tabs_key(fence, desk);
             match st.tabs_cache.get(&fence.id) {
@@ -2402,7 +2431,10 @@ fn fence_window(
                 _ => {
                     let tabs = fv::visible_tabs(fence, desk);
                     let keys = tabs.iter().map(|(_, v)| v.iter().map(|i| i.path.to_lowercase()).collect()).collect();
-                    let d = Arc::new(TabsData { tabs, keys });
+                    let g = fv_layout::grouping(fence);
+                    let (rules, today) = (fence.rules(desk.rules), fv_layout::today());
+                    let runs = tabs.iter().map(|(_, v)| fv_layout::group_runs(g, v, rules, today)).collect();
+                    let d = Arc::new(TabsData { tabs, keys, runs });
                     st.tabs_cache.insert(fence.id, (tk, d.clone()));
                     d
                 }
@@ -2629,8 +2661,13 @@ fn fence_window(
                     }
                 }
             }
-            // Icon grid.
-            let cell = fv::cell_size(fence, desk.spacing);
+            // Icon grid, or (Details view) one row per item. Both go through `fv_layout::layout_grid`
+            // and the one item loop below, so selecting, dragging, dropping, renaming and scrolling
+            // are the same code for both.
+            let details = fence.view == fv_layout::VIEW_DETAILS;
+            let cell = if details { Vec2::new(a.content.width().max(40.0), fv_layout::details_row_h(fence)) } else { fv::cell_size(fence, desk.spacing) };
+            let group = fv_layout::grouping(fence);
+            let group_runs: &[(usize, String)] = tabs_data.runs.get(sel).map(|r| r.as_slice()).unwrap_or(&[]);
             let style = fv::text_style(fence);
             let icon = fence.icon_size as f32;
             let manual = fence.sort == SortKind::Manual && !fence.auto_sort;
@@ -2651,6 +2688,24 @@ fn fence_window(
                     let up = std::path::Path::new(&now).parent().map(|p| p.to_string_lossy().to_string());
                     let to = up.filter(|u| u.len() > root.trim_end_matches(['\\', '/']).len());
                     actions.push(Act::Browse { id: fence.id, to });
+                }
+            }
+            // Details: the column header row (a click sets the box's sort to that column).
+            if details {
+                let hdr = Rect::from_min_size(content.min, Vec2::new(content.width(), fv_layout::DETAILS_HEADER_H));
+                content.min.y += fv_layout::DETAILS_HEADER_H + 2.0;
+                let dcols = fv_layout::detail_columns(content.width(), 1.0);
+                let hits = fv_layout::paint_details_header(ui.painter(), fence, hdr, &dcols, 1.0);
+                for (i, hit) in hits.iter().enumerate() {
+                    let Some(hit) = hit else { continue };
+                    let resp = ui.interact(*hit, ui.id().with(("col-head", fence.id, i)), Sense::click());
+                    if resp.hovered() {
+                        ui.painter().rect_filled(hit.shrink2(Vec2::new(0.0, 1.0)), egui::CornerRadius::same(3), if crate::ink::is_dark() { Color32::from_black_alpha(16) } else { Color32::from_white_alpha(16) });
+                    }
+                    if resp.clicked() && fence.sort != fv_layout::DETAIL_SORTS[i] {
+                        fence.sort = fv_layout::DETAIL_SORTS[i];
+                        dirty = true;
+                    }
                 }
             }
             let mut page_n = 0usize;
@@ -2719,10 +2774,12 @@ fn fence_window(
             area
                 .show(&mut child, |ui| {
                     let width = ui.available_width();
-                    let cols = ((width / cell.x).floor() as usize).max(1);
-                    let rows = items.len().div_ceil(cols);
+                    // Where every item and group heading goes (icons grid or details rows).
+                    let lay = fv_layout::layout_grid(items.len(), group_runs, width, cell, details, fv_layout::GROUP_HEADING_H);
+                    let cols = lay.cols;
+                    let dcols = fv_layout::detail_columns(width, 1.0);
                     // The whole grid area also takes drags on empty space: a selection rectangle.
-                    let grid_h = (rows as f32 * cell.y).max(ui.available_height()).max(pages as f32 * page_h);
+                    let grid_h = lay.height.max(ui.available_height()).max(pages as f32 * page_h);
                     let (grid, band) = ui.allocate_exact_size(Vec2::new(width, grid_h), Sense::click_and_drag());
                     if band.drag_started() {
                         if let Some(p) = band.interact_pointer_pos() {
@@ -2747,7 +2804,6 @@ fn fence_window(
                     if band.drag_stopped() {
                         st.band = None;
                     }
-                    let pad = ((width - cols as f32 * cell.x) / 2.0).max(0.0).min(cell.x * 0.5);
                     // Only rebuilt when the order or the column count changed.
                     let same = st.grid_order.get(&fence.id).map(|(old, c)| *c == cols && old.len() == items.len() && old.iter().zip(items.iter()).all(|(a, b)| *a == b.path)).unwrap_or(false);
                     if !same {
@@ -2761,9 +2817,18 @@ fn fence_window(
                     let mut dropped_into = false;
                     let mut item_rects: Vec<Rect> = Vec::new();
                     let clip = ui.clip_rect();
+                    // Group headings (name, count, a thin line), only those in view.
+                    for (hr, k) in &lay.headings {
+                        let hr = hr.translate(grid.min.to_vec2());
+                        if !hr.intersects(clip) {
+                            continue;
+                        }
+                        let end = group_runs.get(k + 1).map(|r| r.0).unwrap_or(items.len());
+                        let label = format!("{} ({})", fv_layout::group_title(group, &group_runs[*k].1), end.saturating_sub(group_runs[*k].0));
+                        fv_layout::paint_group_heading(ui.painter(), hr, &label, &style, 1.0);
+                    }
                     for (i, it) in items.iter().enumerate() {
-                        let (c, r) = (i % cols, i / cols);
-                        let cr = Rect::from_min_size(grid.min + Vec2::new(pad + c as f32 * cell.x, r as f32 * cell.y), cell);
+                        let cr = lay.slots[i].translate(grid.min.to_vec2());
                         if st.scroll_to.as_deref().map(|k| it.path.eq_ignore_ascii_case(k)).unwrap_or(false) {
                             ui.scroll_to_rect(cr, Some(Align::Center));
                             st.scroll_to = None;
@@ -2797,17 +2862,28 @@ fn fence_window(
                             }
                         };
                         if let Some(b) = band_rect {
-                            if b.intersects(cr.shrink(8.0)) {
+                            if b.intersects(if details { cr.shrink2(Vec2::new(8.0, 4.0)) } else { cr.shrink(8.0) }) {
                                 st.selection.insert(key.clone());
                             }
                         }
                         let selected = st.selection.contains(key);
                         let hl = if selected { 50 } else if resp.hovered() { 22 } else { 0 };
                         let renaming_this = st.icon_rename.as_ref().map(|r| r.box_id == fence.id && r.path.eq_ignore_ascii_case(&it.path)).unwrap_or(false);
-                        if renaming_this {
+                        if details {
+                            fv_layout::paint_row(ui.painter(), icons, it, cr, &dcols, 1.0, hl, &style, resp.hovered(), selected, !renaming_this);
+                            if renaming_this {
+                                // The name's own place in the row.
+                                let h = style.size * 1.45 + 6.0;
+                                let name_box = Rect::from_min_max(Pos2::new(cr.min.x + dcols.name.0 - 3.0, cr.center().y - h / 2.0), Pos2::new(cr.min.x + dcols.name.1 + 4.0, cr.center().y + h / 2.0));
+                                rename_in_place(ui, st, actions, name_box, Align::LEFT, &style);
+                            }
+                        } else if renaming_this {
                             let plain = fv::TextStyle { captions: false, ..style.clone() };
                             fv::paint_item(ui.painter(), icons, it, cr, icon, 1.0, hl, &plain, resp.hovered(), selected);
-                            rename_in_place(ui, st, actions, cr, icon, &style);
+                            // Under the icon, as wide as the cell.
+                            let top = cr.min.y + 6.0 + icon + 2.0;
+                            let name_box = Rect::from_min_max(Pos2::new(cr.min.x + 1.0, top), Pos2::new(cr.max.x - 1.0, top + style.size * 1.45 + 6.0));
+                            rename_in_place(ui, st, actions, name_box, Align::Center, &style);
                         } else {
                             fv::paint_item(ui.painter(), icons, it, cr, icon, 1.0, hl, &style, resp.hovered(), selected);
                         }
@@ -3200,6 +3276,7 @@ pub enum MenuPage {
     Main,
     View,
     Sort,
+    Group,
     New,
     MoveTo,
     MoveToTabs(u64),
@@ -3531,6 +3608,77 @@ fn icon_options(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
     dirty
 }
 
+/// Gives `fence` the look of entry `i` (the built-in looks first, then the person's saved ones).
+/// A built-in look has no picture of its own, so the box keeps the picture it has.
+fn apply_look_entry(fence: &mut Fence, builtin: &[crate::model::LookPreset], saved: &[crate::model::LookPreset], i: usize) {
+    if i < builtin.len() {
+        let keep = (fence.bg_image.clone(), fence.bg_dim, fence.bg_blur);
+        fence.copy_look_from(&builtin[i].look);
+        (fence.bg_image, fence.bg_dim, fence.bg_blur) = keep;
+    } else if let Some(p) = saved.get(i - builtin.len()) {
+        fence.copy_look_from(&p.look);
+    }
+}
+
+/// A small picture of a box with this look (colour, border, title line, icons, shadow) and its
+/// name under it; click to use it. Painted with the look's own colours on a neutral backdrop.
+fn look_swatch(ui: &mut egui::Ui, look: &Fence, name: &str, selected: bool) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(82.0, 70.0), Sense::click());
+    let p = ui.painter_at(r);
+    // A neutral "wallpaper" under the box, so glass and transparency read.
+    let pic = Rect::from_min_size(r.min, Vec2::new(r.width(), 50.0));
+    p.rect_filled(pic, egui::CornerRadius::same(5), Color32::from_rgb(72, 86, 112));
+    p.rect_filled(Rect::from_min_max(Pos2::new(pic.min.x, pic.center().y), pic.max), egui::CornerRadius { sw: 5, se: 5, nw: 0, ne: 0 }, Color32::from_rgb(52, 60, 80));
+    let bx = pic.shrink2(Vec2::new(9.0, 7.0));
+    let corner = egui::CornerRadius::same((look.corner * 0.45).round().clamp(0.0, 8.0) as u8);
+    // The wallpaper-coloured looks show a sample colour.
+    let rgb = if look.wallpaper_tint { [84, 150, 190] } else { look.color };
+    if look.shadow {
+        let k = (look.shadow_strength as f32 / 100.0).clamp(0.3, 2.0);
+        let grow = (look.shadow_size as f32 / 100.0).clamp(0.5, 2.0) * 2.5;
+        p.rect_filled(bx.translate(Vec2::new(0.0, 2.5)).expand(grow), corner, Color32::from_black_alpha((60.0 * k).min(160.0) as u8));
+    }
+    // Frosted glass reads as a pale veil; solid colours as they are.
+    if look.blur > 0 {
+        p.rect_filled(bx, corner, Color32::from_white_alpha(28));
+    }
+    p.rect_filled(bx, corner, Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], look.alpha.max(30)));
+    let text = Color32::from_rgb(look.text_color[0], look.text_color[1], look.text_color[2]);
+    if look.raised {
+        p.line_segment([bx.left_top() + Vec2::new(3.0, 1.5), bx.right_top() + Vec2::new(-3.0, 1.5)], egui::Stroke::new(1.0_f32, Color32::from_white_alpha(150)));
+    }
+    // A thin accent edge (Windows' colour) when the look asks for it.
+    let border = if look.accent_border == 1 {
+        Some(accent())
+    } else if look.border_width > 0.0 {
+        let [br, bg, bb, ba] = look.border_color;
+        Some(Color32::from_rgba_unmultiplied(br, bg, bb, ba.max(60)))
+    } else {
+        None
+    };
+    if let Some(c) = border {
+        p.rect_stroke(bx, corner, egui::Stroke::new(look.border_width.clamp(0.8, 2.0), c), egui::StrokeKind::Inside);
+    }
+    // Title bar line and three icons.
+    let ty = bx.min.y + 7.0;
+    p.line_segment([Pos2::new(bx.min.x + 6.0, ty), Pos2::new(bx.min.x + 6.0 + bx.width() * 0.4, ty)], egui::Stroke::new(if look.title_weight == 1 { 2.5_f32 } else { 1.8_f32 }, text.gamma_multiply(0.9)));
+    if look.header_style == 2 {
+        p.line_segment([Pos2::new(bx.min.x + 4.0, ty + 4.0), Pos2::new(bx.max.x - 4.0, ty + 4.0)], egui::Stroke::new(0.8_f32, text.gamma_multiply(0.35)));
+    }
+    for k in 0..3 {
+        let c = Pos2::new(bx.min.x + 12.0 + k as f32 * 15.0, bx.max.y - 11.0);
+        p.rect_filled(Rect::from_center_size(c, Vec2::splat(8.0)), egui::CornerRadius::same(2), text.gamma_multiply(0.55));
+    }
+    if selected {
+        p.rect_stroke(pic, egui::CornerRadius::same(5), egui::Stroke::new(2.0_f32, accent()), egui::StrokeKind::Inside);
+    } else if resp.hovered() {
+        p.rect_stroke(pic, egui::CornerRadius::same(5), egui::Stroke::new(1.0_f32, crate::theme::text().linear_multiply(0.5)), egui::StrokeKind::Inside);
+    }
+    let g = ui.painter().layout(name.to_string(), FontId::proportional(11.5), if selected { crate::theme::strong() } else { crate::theme::soft() }, r.width());
+    ui.painter().galley(Pos2::new(r.center().x - g.size().x / 2.0, pic.max.y + 3.0), g, crate::theme::soft());
+    resp.on_hover_text(name)
+}
+
 /// Top of the Look tab: pick a built-in or saved look for this box, save the current one under a
 /// name, delete one of the person's own. Returns true if the box's look changed or presets changed.
 fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::model::LookPreset>) -> bool {
@@ -3571,8 +3719,7 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
             }
         });
         if let Some(i) = picked {
-            let look = if i < builtin.len() { &builtin[i].look } else { &presets[i - builtin.len()].look };
-            fence.copy_look_from(look);
+            apply_look_entry(fence, &builtin, presets, i);
             sel = Some(i);
             confirm_del = false;
             dirty = true;
@@ -3592,6 +3739,21 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
                 confirm_del = false;
             } else {
                 confirm_del = true;
+            }
+        }
+    });
+    // The gallery: the looks that come with the program, as small pictures of a box.
+    ui.add_space(2.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.add_space(12.0);
+        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+        for (i, preset) in builtin.iter().enumerate() {
+            let label = t(crate::model::BUILTIN_LOOK_NAMES.get(i).copied().unwrap_or(""));
+            if look_swatch(ui, &preset.look, label, sel == Some(i)).clicked() {
+                apply_look_entry(fence, &builtin, presets, i);
+                sel = Some(i);
+                confirm_del = false;
+                dirty = true;
             }
         }
     });
@@ -3718,7 +3880,39 @@ fn look_left(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
                 }
                 dirty |= check_row(ui, &mut fence.raised, t("Raised look"));
                 sep(ui);
+                dirty |= picture_options(ui, fence);
+                sep(ui);
                 dirty |= group(ui, "look-effects", t("Effects"), |ui| effect_options(ui, fence));
+    dirty
+}
+
+/// Personalize > Background picture: choose a picture for behind the icons (Windows' own file
+/// picker, on its own thread), remove it, how dark it is, soften it. Returns true if the box changed.
+fn picture_options(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
+    let mut dirty = false;
+    if let Some(p) = crate::boxpic::take_picked(fence.id) {
+        fence.bg_image = Some(p);
+        dirty = true;
+    }
+    heading(ui, t("Background picture"));
+    ui.horizontal(|ui| {
+        ui.add_space(14.0);
+        let busy = crate::boxpic::picking();
+        if ui.add_enabled(!busy, egui::Button::new(t("Choose…"))).clicked() {
+            crate::boxpic::start_choose(fence.id);
+        }
+        if ui.add_enabled(fence.bg_image.is_some(), egui::Button::new(t("Remove"))).clicked() {
+            fence.bg_image = None;
+            dirty = true;
+        }
+        let name = fence.bg_image.as_deref().and_then(|p| std::path::Path::new(p).file_name()).map(|n| n.to_string_lossy().to_string());
+        ui.label(egui::RichText::new(name.unwrap_or_else(|| t("No picture").to_string())).size(12.0).color(crate::theme::soft()));
+    });
+    if fence.bg_image.is_some() {
+        let dim = format!("{}%", fence.bg_dim);
+        dirty |= slider_row(ui, t("Dim"), dim, &mut |ui| ui.add(egui::Slider::new(&mut fence.bg_dim, 0..=100).show_value(false)).changed());
+        dirty |= check_row(ui, &mut fence.bg_blur, t("Soften (blur)"));
+    }
     dirty
 }
 
@@ -3757,6 +3951,27 @@ fn look_right(ui: &mut egui::Ui, fence: &mut Fence, actions: &mut Vec<Act>) -> b
                     });
                 });
                 if fence.widget.is_none() {
+                    sep(ui);
+                    heading(ui, t("Items"));
+                    if let Some(i) = pick_row(ui, t("View"), &[t("Icons"), t("Details")], fence.view as usize, 78.0) {
+                        fence.view = if i == 1 { fv_layout::VIEW_DETAILS } else { fv_layout::VIEW_ICONS };
+                        dirty = true;
+                    }
+                    ui.horizontal(|ui| {
+                        ui.add_space(14.0);
+                        let (lr, _) = ui.allocate_exact_size(Vec2::new(70.0, 30.0), Sense::hover());
+                        ui.painter().text(Pos2::new(lr.min.x, lr.center().y), egui::Align2::LEFT_CENTER, t("Group by"), FontId::proportional(14.0), crate::theme::text());
+                        let choices = group_choices();
+                        let shown = choices.iter().find(|(g, _)| *g == fence.group_by).map(|(_, l)| *l).unwrap_or(choices[0].1);
+                        egui::ComboBox::from_id_salt("group-by").selected_text(shown).width(150.0).show_ui(ui, |ui| {
+                            for (g, label) in choices {
+                                if ui.selectable_label(fence.group_by == g, label).clicked() && fence.group_by != g {
+                                    fence.group_by = g;
+                                    dirty = true;
+                                }
+                            }
+                        });
+                    });
                     sep(ui);
                     heading(ui, t("Icons"));
                     ui.horizontal(|ui| {
@@ -3824,20 +4039,29 @@ fn look_right(ui: &mut egui::Ui, fence: &mut Fence, actions: &mut Vec<Act>) -> b
     dirty
 }
 
+/// The "Group by" choices: value of `Fence.group_by` and its label.
+fn group_choices() -> [(u8, &'static str); 5] {
+    [
+        (fv_layout::GROUP_NONE, t("None")),
+        (fv_layout::GROUP_TYPE, t("Item type")),
+        (fv_layout::GROUP_DATE, t("Date modified")),
+        (fv_layout::GROUP_NAME, t("Name")),
+        (fv_layout::GROUP_SIZE, t("Size")),
+    ]
+}
+
 /// The name field under an icon being renamed (F2): Enter or a click elsewhere keeps the new name,
 /// Esc cancels. The whole name is selected at first, like Explorer.
-fn rename_in_place(ui: &mut egui::Ui, st: &mut UiState, actions: &mut Vec<Act>, cell: Rect, icon: f32, style: &fv::TextStyle) {
+fn rename_in_place(ui: &mut egui::Ui, st: &mut UiState, actions: &mut Vec<Act>, rect: Rect, align: Align, style: &fv::TextStyle) {
     let Some(mut r) = st.icon_rename.take() else { return };
     let font = FontId::new(style.size, style.family.clone());
-    let top = cell.min.y + 6.0 + icon + 2.0;
-    let rect = Rect::from_min_max(Pos2::new(cell.min.x + 1.0, top), Pos2::new(cell.max.x - 1.0, top + style.size * 1.45 + 6.0));
     ui.painter().rect_filled(rect, egui::CornerRadius::same(2), Color32::from_rgb(32, 32, 35));
     ui.painter().rect_stroke(rect, egui::CornerRadius::same(2), egui::Stroke::new(1.0_f32, Color32::from_rgb(0, 120, 215)), egui::StrokeKind::Inside);
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(Vec2::new(3.0, 2.0))));
     let out = egui::TextEdit::singleline(&mut r.text)
         .font(font)
         .frame(false)
-        .horizontal_align(Align::Center)
+        .horizontal_align(align)
         .text_color(Color32::WHITE)
         .desired_width(rect.width() - 6.0)
         .show(&mut child);
@@ -3902,6 +4126,9 @@ fn fence_menu(ui: &mut egui::Ui, fence: &mut Fence, st: &mut UiState, page: &mut
                 }
                 if sub(ui, icon::SORT, t("Sort by")) {
                     *page = MenuPage::Sort;
+                }
+                if sub(ui, icon::GROUP, t("Group by")) {
+                    *page = MenuPage::Group;
                 }
                 // Like the desktop's right-click menu: Paste, Paste shortcut, Undo.
                 #[cfg(windows)]
@@ -3992,6 +4219,14 @@ fn fence_menu(ui: &mut egui::Ui, fence: &mut Fence, st: &mut UiState, page: &mut
         }
         MenuPage::View => {
             back(ui, page, t("View"));
+            for (v, label) in [(fv_layout::VIEW_ICONS, t("Icons")), (fv_layout::VIEW_DETAILS, t("Details"))] {
+                if check(ui, fence.view == v, label) {
+                    fence.view = v;
+                    dirty = true;
+                    close = true;
+                }
+            }
+            sep(ui);
             for (s, label) in [(32, t("Small icons")), (48, t("Medium icons")), (96, t("Large icons"))] {
                 if check(ui, fence.icon_size == s, label) {
                     fence.icon_size = s;
@@ -4016,6 +4251,19 @@ fn fence_menu(ui: &mut egui::Ui, fence: &mut Fence, st: &mut UiState, page: &mut
                     dirty = true;
                     close = true;
                 }
+            }
+        }
+        MenuPage::Group => {
+            back(ui, page, t("Group by"));
+            for (g, label) in group_choices() {
+                if check(ui, fence.group_by == g, label) {
+                    fence.group_by = g;
+                    dirty = true;
+                    close = true;
+                }
+            }
+            if fence.overflow == 1 {
+                ui.label(egui::RichText::new(t("Groups show when the icons scroll (not with pages and dots).")).size(11.5).color(crate::theme::faint()));
             }
         }
         MenuPage::Output => {
@@ -5600,6 +5848,16 @@ fn sanitize(layout: &mut Layout) {
         f.icon_spacing = fix(f.icon_spacing, 0.0, 300.0, 0.0);
         f.shadow_size = f.shadow_size.clamp(50, 400);
         f.shadow_strength = f.shadow_strength.clamp(25, 300);
+        if f.view > fv_layout::VIEW_DETAILS {
+            f.view = fv_layout::VIEW_ICONS;
+        }
+        if f.group_by > fv_layout::GROUP_SIZE {
+            f.group_by = fv_layout::GROUP_NONE;
+        }
+        f.bg_dim = f.bg_dim.min(100);
+        if f.bg_image.as_ref().is_some_and(|p| p.trim().is_empty()) {
+            f.bg_image = None;
+        }
         if !f.font.is_empty() && !fv::FONTS.iter().any(|(n, _)| *n == f.font) {
             f.font.clear();
         }
@@ -5808,6 +6066,7 @@ mod icon {
     pub const ADD: char = '\u{E710}';
     pub const SORT: char = '\u{E8CB}';
     pub const VIEW: char = '\u{E80A}';
+    pub const GROUP: char = '\u{F168}';
     pub const COLOR: char = '\u{E790}';
     pub const SETTINGS: char = '\u{E713}';
     pub const DELETE: char = '\u{E74D}';

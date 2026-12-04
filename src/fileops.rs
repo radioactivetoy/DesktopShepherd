@@ -860,7 +860,7 @@ fn type_name(ext: &str, is_dir: bool) -> String {
 }
 
 /// A size the way File Explorer writes it ("1.5 KB", in the person's language).
-fn size_text(bytes: u64) -> String {
+pub fn size_text(bytes: u64) -> String {
     use windows::Win32::UI::Shell::{StrFormatByteSizeEx, SFBS_FLAGS_ROUND_TO_NEAREST_DISPLAYED_DIGIT};
     let mut buf = [0u16; 64];
     if unsafe { StrFormatByteSizeEx(bytes, SFBS_FLAGS_ROUND_TO_NEAREST_DISPLAYED_DIGIT, &mut buf) }.is_ok() {
@@ -871,7 +871,7 @@ fn size_text(bytes: u64) -> String {
 }
 
 /// A date and time the way Windows writes them for this person (short date, time without seconds).
-fn date_text(unix_secs: u64) -> String {
+pub fn date_text(unix_secs: u64) -> String {
     use chrono::{Datelike, TimeZone, Timelike};
     use windows::Win32::Foundation::SYSTEMTIME;
     use windows::Win32::Globalization::{GetDateFormatEx, GetTimeFormatEx, DATE_SHORTDATE, TIME_NOSECONDS};

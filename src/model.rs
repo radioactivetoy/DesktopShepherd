@@ -167,6 +167,16 @@ pub struct Fence {
     /// A folder box split into tabs by kind (using the auto-sort tab rules). Folder boxes only.
     #[serde(default)]
     pub kind_tabs: bool,
+    /// How the items are laid out: 0 icons, 1 details (a row per item: name, date modified, size).
+    pub view: u8,
+    /// Group the items under headings: 0 none, 1 type, 2 date modified, 3 name, 4 size.
+    pub group_by: u8,
+    /// A picture behind the icons (path to a PNG / JPEG; None = no picture).
+    pub bg_image: Option<String>,
+    /// How much the picture is darkened, 0..100 (default 40).
+    pub bg_dim: u8,
+    /// Soften the picture (blur it once when it is loaded).
+    pub bg_blur: bool,
 }
 
 impl Fence {
@@ -292,6 +302,11 @@ impl Default for Fence {
             calm_icons: false,
             categories: None,
             kind_tabs: false,
+            view: 0,
+            group_by: 0,
+            bg_image: None,
+            bg_dim: 40,
+            bg_blur: true,
         }
     }
 }
@@ -338,6 +353,9 @@ impl Fence {
         self.name_backing = o.name_backing;
         self.hover_zoom = o.hover_zoom;
         self.calm_icons = o.calm_icons;
+        self.bg_image = o.bg_image.clone();
+        self.bg_dim = o.bg_dim;
+        self.bg_blur = o.bg_blur;
     }
 
     pub fn remove_item(&mut self, path: &str) {
@@ -506,7 +524,8 @@ impl LookPreset {
 }
 
 /// The looks that come with the program (not saved in the layout, can't be deleted).
-pub const BUILTIN_LOOK_NAMES: [&str; 5] = ["Glass", "Solid dark", "Minimal", "Light frost", "Accent"];
+pub const BUILTIN_LOOK_NAMES: [&str; 9] =
+    ["Glass", "Solid dark", "Minimal", "Light frost", "Accent", "Paper", "Neon outline", "Soft shadow", "Wallpaper colours"];
 
 pub fn builtin_look_presets() -> Vec<LookPreset> {
     let base = Fence::default();
@@ -543,9 +562,34 @@ pub fn builtin_look_presets() -> Vec<LookPreset> {
         header_style: 2,
         title_weight: 1,
         raised: true,
-        ..base
+        ..base.clone()
     };
-    [glass, solid_dark, minimal, light_frost, accent]
+    // Light paper card with dark text and a raised edge.
+    let paper = Fence {
+        color: [246, 242, 232],
+        alpha: 235,
+        blur: 0,
+        border_color: [120, 110, 90, 90],
+        text_color: [32, 30, 26],
+        text_shadow: false,
+        raised: true,
+        header_style: 2,
+        ..base.clone()
+    };
+    // Dark and quiet, with a thin bright accent edge.
+    let neon = Fence {
+        color: [10, 12, 20],
+        alpha: 215,
+        blur: 0,
+        border_color: [0, 229, 255, 255],
+        border_width: 1.0,
+        title_weight: 1,
+        title_caps: true,
+        ..base.clone()
+    };
+    let soft_shadow = Fence { alpha: 90, shadow: true, shadow_size: 200, shadow_strength: 120, hover_lift: true, ..base.clone() };
+    let wallpaper = Fence { wallpaper_tint: true, wallpaper_border: true, alpha: 110, blur: 20, ..base };
+    [glass, solid_dark, minimal, light_frost, accent, paper, neon, soft_shadow, wallpaper]
         .into_iter()
         .zip(BUILTIN_LOOK_NAMES)
         .map(|(f, n)| LookPreset::from_fence(n, &f))
@@ -854,6 +898,12 @@ mod move_tests {
         src.name_backing = !src.name_backing;
         src.hover_zoom = !src.hover_zoom;
         src.calm_icons = !src.calm_icons;
+        src.bg_image = Some("C:\\Pictures\\wall.jpg".into());
+        src.bg_dim = 65;
+        src.bg_blur = !src.bg_blur;
+        // Layout options (not part of a look) are taken over below like the other non-look fields.
+        src.view = 1;
+        src.group_by = 2;
 
         let saved = serde_json::to_string(&LookPreset::from_fence("Mine", &src)).expect("save");
         let preset: LookPreset = serde_json::from_str(&saved).expect("load");
@@ -880,6 +930,8 @@ mod move_tests {
         dst.hotkey = src.hotkey;
         dst.categories = src.categories.clone();
         dst.kind_tabs = src.kind_tabs;
+        dst.view = src.view;
+        dst.group_by = src.group_by;
         assert_eq!(serde_json::to_value(&dst).expect("dst"), serde_json::to_value(&src).expect("src"));
     }
 
