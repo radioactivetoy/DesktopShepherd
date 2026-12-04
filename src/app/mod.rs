@@ -74,7 +74,7 @@ use menus::{check_row, color_row, corner_toggles, effect_options, group, header_
 pub(crate) use panel_ids::*;
 pub use style::{accent, TrayCmd};
 use style::{icon, make_tray, refresh_accent, setup_style};
-use fence_logic::{drop_items_decision, DropDecision};
+use fence_logic::{drop_items_decision, typed_command, DropDecision, TypedCmd};
 use rename::{rename_in_place, RenameState};
 use search_ui::{recent_widget, search_widget, SearchCache, SearchState};
 use settings_pages::rules_editor;
@@ -959,54 +959,47 @@ impl DeskApp {
                 crate::runloop::wake_after(Duration::from_millis(150));
             }
             for (mods, vk) in crate::runloop::take_typed() {
-                // Modifiers: 1 Alt, 2 Ctrl, 4 Shift.
-                match (mods & 0x7, vk) {
-                    (1, 0x0D) => self.show_properties(),
-                    (4, 0x2E) => self.delete_selected_permanently(),
-                    (4, 0x79) | (0, 0x5D) => {
+                // Modifiers: 1 Alt, 2 Ctrl, 4 Shift (the key table is `fence_logic::typed_command`).
+                match typed_command(mods, vk, mode) {
+                    TypedCmd::ShowProperties => self.show_properties(),
+                    TypedCmd::DeletePermanently => self.delete_selected_permanently(),
+                    TypedCmd::ItemMenu => {
                         // Shift+F10 / the menu key: the right-click menu of the selected icon.
                         if let (Some(p), Some((from, _, _))) = (self.ui.selected.clone(), self.active_box()) {
                             self.actions.push(Act::ItemMenu { from, path: p });
                         }
                     }
-                    (6, 0x4E) => self.create_new(true, 0),
-                    (0, 0x0D) => {
+                    TypedCmd::NewFolder => self.create_new(true, 0),
+                    TypedCmd::OpenSelected => {
                         // Enter opens what is selected.
                         if let Some(p) = self.ui.selected.clone() {
                             desktop::open_item(&p);
                             self.actions.push(Act::Opened(p));
                         }
                     }
-                    (0, 0x1B) => {
+                    TypedCmd::ClearSelection => {
                         self.ui.selection.clear();
                         self.ui.selected = None;
                         self.redraw_all = true;
                     }
-                    (0, 0x25..=0x28) => self.arrow_key(vk),
-                    (0, 0x2E) => self.delete_selected(),
-                    (0, 0x71) => self.start_rename(),
-                    (2, 0x41) => self.select_all_in_box(),
-                    (2, 0x43) | (2, 0x58) => {
+                    TypedCmd::Arrow => self.arrow_key(vk),
+                    TypedCmd::Delete => self.delete_selected(),
+                    TypedCmd::Rename => self.start_rename(),
+                    TypedCmd::SelectAll => self.select_all_in_box(),
+                    TypedCmd::Copy | TypedCmd::Cut => {
                         let paths = self.selected_paths();
                         crate::fileops::set_clipboard_files(crate::runloop::main_hwnd(), &paths, vk == 0x58);
                     }
-                    (2, 0x56) => self.paste_files(None, false),
+                    TypedCmd::Paste => self.paste_files(None, false),
                     // Ctrl+Z: undo the last file operation done in the boxes, like on the desktop.
-                    (2, 0x5A) => self.undo_last(),
-                    (0, _) => {
-                        if let Some(c) = char::from_u32(vk).map(|c| c.to_ascii_lowercase()).filter(|c| c.is_ascii_alphanumeric()) {
-                            if mode == 2 {
-                                // Letters typed before the search window has the keyboard still count.
-                                match self.search.as_mut() {
-                                    Some(s) => s.query.push(c),
-                                    None => self.search = Some(SearchState { query: c.to_string(), ..Default::default() }),
-                                }
-                            } else if mode == 1 {
-                                self.type_ahead(c);
-                            }
-                        }
-                    }
-                    _ => {}
+                    TypedCmd::Undo => self.undo_last(),
+                    // Letters typed before the search window has the keyboard still count.
+                    TypedCmd::Search(c) => match self.search.as_mut() {
+                        Some(s) => s.query.push(c),
+                        None => self.search = Some(SearchState { query: c.to_string(), ..Default::default() }),
+                    },
+                    TypedCmd::TypeAhead(c) => self.type_ahead(c),
+                    TypedCmd::Nothing => {}
                 }
             }
         }

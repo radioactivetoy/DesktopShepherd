@@ -45,6 +45,65 @@ pub(super) fn drop_items_decision(fences: &[Fence], from: u64, at: (f32, f32), h
     }
 }
 
+/// What a key typed on the desktop (borrowed with RegisterHotKey) does.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum TypedCmd {
+    ShowProperties,
+    DeletePermanently,
+    /// Shift+F10 / the menu key: the right-click menu of the selected icon.
+    ItemMenu,
+    NewFolder,
+    /// Enter: open what is selected.
+    OpenSelected,
+    ClearSelection,
+    /// An arrow key (the virtual-key code is the key pressed).
+    Arrow,
+    Delete,
+    Rename,
+    SelectAll,
+    Copy,
+    Cut,
+    Paste,
+    Undo,
+    /// A letter or digit typed with no modifier, in "open search" mode.
+    Search(char),
+    /// A letter or digit typed with no modifier, in "type to jump" mode.
+    TypeAhead(char),
+    Nothing,
+}
+
+/// The desktop-typing key table. `mods`: 1 Alt, 2 Ctrl, 4 Shift (other bits ignored); `vk` the
+/// virtual-key code; `mode` is `Settings.desktop_typing` (0 off, 1 jump to the icon, 2 search).
+pub(super) fn typed_command(mods: u32, vk: u32, mode: u8) -> TypedCmd {
+    match (mods & 0x7, vk) {
+        (1, 0x0D) => TypedCmd::ShowProperties,
+        (4, 0x2E) => TypedCmd::DeletePermanently,
+        (4, 0x79) | (0, 0x5D) => TypedCmd::ItemMenu,
+        (6, 0x4E) => TypedCmd::NewFolder,
+        (0, 0x0D) => TypedCmd::OpenSelected,
+        (0, 0x1B) => TypedCmd::ClearSelection,
+        (0, 0x25..=0x28) => TypedCmd::Arrow,
+        (0, 0x2E) => TypedCmd::Delete,
+        (0, 0x71) => TypedCmd::Rename,
+        (2, 0x41) => TypedCmd::SelectAll,
+        (2, 0x43) => TypedCmd::Copy,
+        (2, 0x58) => TypedCmd::Cut,
+        (2, 0x56) => TypedCmd::Paste,
+        (2, 0x5A) => TypedCmd::Undo,
+        (0, _) => {
+            if let Some(c) = char::from_u32(vk).map(|c| c.to_ascii_lowercase()).filter(|c| c.is_ascii_alphanumeric()) {
+                if mode == 2 {
+                    return TypedCmd::Search(c);
+                } else if mode == 1 {
+                    return TypedCmd::TypeAhead(c);
+                }
+            }
+            TypedCmd::Nothing
+        }
+        _ => TypedCmd::Nothing,
+    }
+}
+
 /// What dropping icons on a folder icon does, from the held keys: Alt (or Ctrl+Shift) makes
 /// shortcuts (3), Ctrl copies (2), Shift moves (1), nothing is "like the desktop" (0).
 pub(super) fn drop_op_from_modifiers(alt: bool, ctrl: bool, shift: bool) -> u8 {
@@ -329,6 +388,45 @@ mod tests {
         assert_eq!(next_page(2, 1, 3), 0);
         assert_eq!(next_page(0, -1, 3), 2);
         assert_eq!(next_page(1, 5, 3), 0);
+    }
+
+    #[test]
+    fn typed_key_table() {
+        use TypedCmd::*;
+        let t = |m, v| typed_command(m, v, 1);
+        assert_eq!(t(1, 0x0D), ShowProperties);
+        assert_eq!(t(4, 0x2E), DeletePermanently);
+        assert_eq!(t(4, 0x79), ItemMenu);
+        assert_eq!(t(0, 0x5D), ItemMenu);
+        assert_eq!(t(6, 0x4E), NewFolder);
+        assert_eq!(t(0, 0x0D), OpenSelected);
+        assert_eq!(t(0, 0x1B), ClearSelection);
+        for vk in 0x25..=0x28 {
+            assert_eq!(t(0, vk), Arrow);
+        }
+        assert_eq!(t(0, 0x2E), Delete);
+        assert_eq!(t(0, 0x71), Rename);
+        assert_eq!(t(2, 0x41), SelectAll);
+        assert_eq!(t(2, 0x43), Copy);
+        assert_eq!(t(2, 0x58), Cut);
+        assert_eq!(t(2, 0x56), Paste);
+        assert_eq!(t(2, 0x5A), Undo);
+        // Bits above Alt/Ctrl/Shift are ignored.
+        assert_eq!(t(0x8 | 2, 0x56), Paste);
+        // Other modified keys do nothing.
+        assert_eq!(t(2, 0x42), Nothing);
+        assert_eq!(t(1, 0x41), Nothing);
+        assert_eq!(t(4, 0x41), Nothing);
+        assert_eq!(t(2, 0x5D), Nothing);
+        // Plain letters and digits depend on the mode, lower-cased.
+        assert_eq!(typed_command(0, 'A' as u32, 1), TypeAhead('a'));
+        assert_eq!(typed_command(0, '7' as u32, 2), Search('7'));
+        assert_eq!(typed_command(0, 'A' as u32, 0), Nothing);
+        assert_eq!(typed_command(0, 'A' as u32, 3), Nothing);
+        // Non-alphanumeric plain keys do nothing.
+        assert_eq!(t(0, 0x20), Nothing);
+        // (The code is taken as a character: 0x70 is 'p', as it always was.)
+        assert_eq!(t(0, 0x70), TypeAhead('p'));
     }
 
     fn fbox(id: u64, x: f32, auto: bool) -> Fence {
