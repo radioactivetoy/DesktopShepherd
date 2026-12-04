@@ -1,0 +1,368 @@
+//! What the person asked for, done: one method per kind of `Act` (the dispatcher is
+//! `DeskApp::process_actions` in mod.rs).
+
+use super::*;
+
+impl DeskApp {
+    pub(super) fn act_drag_out(&mut self, from: u64, paths: Vec<String>) {
+        let paths: Vec<String> = paths.into_iter().filter(|p| !desktop::is_virtual(p)).collect();
+        // Windows runs the drag from here until the mouse is released (the other
+        // program moves, copies or links the files; the desktop watcher then updates
+        // the boxes). The box keeps them unless they were moved away.
+        #[cfg(windows)]
+        if let Some(hwnd) = self.hosts.as_ref().and_then(|h| h.hwnd(from)) {
+            crate::droptarget::drag_out(hwnd, &paths);
+            let _ = self.scan_wake.send(());
+        }
+        #[cfg(not(windows))]
+        let _ = (from, paths);
+        self.redraw_all = true;
+    }
+
+    pub(super) fn act_drop_files(&mut self, paths: Vec<String>, to: u64, tab: usize, op: u8, folder: Option<String>) {
+        // (`op`: 0 like the desktop, 1 move, 2 copy, 3 shortcut; see `drop_op_code`.)
+        // Into a folder (a folder icon in a box, or a folder box): the folder shows them.
+        #[cfg(windows)]
+        if let Some(dir) = folder {
+            storage::log_line(&format!("dropped {} item(s) into a folder", paths.len()));
+            let wake = self.scan_wake.clone();
+            crate::fileops::drop_into(paths, dir, drop_op_of(op), move |_| {
+                let _ = wake.send(());
+                crate::runloop::wake_after(Duration::ZERO);
+            });
+            return;
+        }
+        #[cfg(not(windows))]
+        let _ = (&folder, op);
+        // An auto-sort box collects every desktop item no other box holds: there the
+        // items only leave the boxes they were in (box 0 = none).
+        let to = if self.layout.fences.iter().any(|f| f.id == to && f.auto_sort) { 0 } else { to };
+        let dirs: Vec<String> = desktop::desktop_dirs().iter().map(|d| d.to_string_lossy().trim_end_matches(['\\', '/']).to_lowercase()).collect();
+        let on_desktop = |p: &str| {
+            self.items.contains_key(&p.to_lowercase())
+                || std::path::Path::new(p).parent().map(|d| dirs.contains(&d.to_string_lossy().to_lowercase())).unwrap_or(false)
+        };
+        let (here, mut outside): (Vec<String>, Vec<String>) = paths.into_iter().partition(|p| on_desktop(p));
+        // Desktop items are just placed in the box, unless Ctrl (copy) or Alt (shortcut)
+        // asked for a new file, as on the desktop.
+        if op == 2 || op == 3 {
+            outside.extend(here);
+        } else {
+            for path in here {
+                self.actions.push(Act::MoveItem { path, to, tab });
+            }
+        }
+        #[cfg(windows)]
+        if let (false, Some(dest)) = (outside.is_empty(), desktop::desktop_dirs().into_iter().next()) {
+            storage::log_line(&format!("dropped {} item(s) onto the desktop, in a box", outside.len()));
+            let wake = self.scan_wake.clone();
+            let landed = self.pasted.clone();
+            crate::fileops::drop_into(outside, dest.to_string_lossy().to_string(), drop_op_of(op), move |paths| {
+                if let Ok(mut l) = landed.lock() {
+                    l.extend(paths.into_iter().map(|p| (p, to, tab)));
+                }
+                let _ = wake.send(());
+                crate::runloop::wake_after(Duration::ZERO);
+            });
+        }
+        #[cfg(not(windows))]
+        let _ = outside;
+    }
+
+    pub(super) fn act_move_to_new_box(&mut self, path: String) {
+        for f in &mut self.layout.fences {
+            if !f.auto_sort {
+                f.remove_item(&path);
+            }
+        }
+        let id = self.layout.new_id();
+        let rect = self.new_fence_rect([420.0, 220.0]);
+        self.layout.fences.push(Fence {
+            id,
+            rect,
+            tabs: vec![Tab { name: "Main".into(), items: vec![path] }],
+            ..Fence::default()
+        });
+        self.mark_dirty();
+    }
+
+    pub(super) fn act_new_box(&mut self, auto: bool) {
+        let id = self.layout.new_id();
+        let rect = self.new_fence_rect([520.0, 280.0]);
+        self.layout.fences.push(Fence {
+            id,
+            rect,
+            auto_sort: auto,
+            name: if auto { t("Desktop").into() } else { t("New box").into() },
+            ..Fence::default()
+        });
+        self.mark_dirty();
+    }
+
+    pub(super) fn act_new_widget(&mut self, kind: &'static str) {
+        if let Some(k) = widgets::find(kind) {
+            let id = self.layout.new_id();
+            let rect = self.new_fence_rect(k.default_size);
+            self.layout.fences.push(Fence {
+                id,
+                rect,
+                name: t(k.label).into(),
+                title_pos: TitlePos::Top,
+                widget: Some(WidgetConfig { kind: k.id.into(), data: serde_json::json!({}) }),
+                ..Fence::default()
+            });
+            self.mark_dirty();
+        }
+    }
+
+    pub(super) fn act_delete_box(&mut self, id: u64) {
+        // Kept for "Undo" (the last 10, until the program closes).
+        if let Some(f) = self.layout.fences.iter().find(|f| f.id == id) {
+            self.deleted.push((f.clone(), Instant::now()));
+            if self.deleted.len() > 10 {
+                self.deleted.remove(0);
+            }
+        }
+        self.layout.fences.retain(|f| f.id != id);
+        // Forget the window bookkeeping of the deleted box.
+        for m in [&mut self.ui.burst] {
+            m.remove(&id);
+        }
+        self.ui.sizes.remove(&id);
+        self.ui.hwnds.remove(&id);
+        self.ui.rounded.remove(&id);
+        self.ui.focused.remove(&id);
+        self.ui.hover_open.remove(&id);
+        self.mark_dirty();
+    }
+
+    pub(super) fn act_restore_deleted(&mut self, i: usize) {
+        if i < self.deleted.len() {
+            let (f, _) = self.deleted.remove(i);
+            // Show it: switch to its page, show hidden boxes.
+            if f.page != self.layout.current_page {
+                self.layout.current_page = f.page;
+            }
+            if self.boxes_hidden {
+                self.set_boxes_hidden(false);
+            }
+            let id = f.id;
+            if self.layout.fences.iter().any(|o| o.id == id) {
+                let mut f = f;
+                f.id = self.layout.new_id();
+                self.layout.fences.push(f);
+            } else {
+                self.layout.fences.push(f);
+            }
+            // Asked back on purpose: if its monitor isn't connected, it comes to the main one.
+            if let (Some(f), Some(main)) = (self.layout.fences.last(), self.monitors.first()) {
+                if self.home_monitor(f).is_none() {
+                    let (role, name) = (0, main.name.clone());
+                    if let Some(f) = self.layout.fences.last_mut() {
+                        f.monitor_role = role;
+                        f.monitor_name = name;
+                    }
+                }
+            }
+            self.relayout_monitors();
+            if let Ok(mut e) = self.extra_paths.lock() {
+                *e = clean_paths(&self.layout);
+            }
+            let _ = self.scan_wake.send(());
+            self.mark_dirty();
+            self.redraw_all = true;
+        }
+    }
+
+    pub(super) fn act_export_layout(&mut self) {
+        #[cfg(windows)]
+        {
+            let text = serde_json::to_string_pretty(&self.layout.for_sync()).unwrap_or_default();
+            let _ = std::thread::Builder::new().name("export-layout".into()).spawn(move || {
+                if let Some(p) = desktop::pick_file(true, t("Export layout"), "DesktopShepherd layout.json") {
+                    if let Err(e) = std::fs::write(&p, text) {
+                        storage::log_line(&format!("export failed: {e}"));
+                    }
+                }
+            });
+        }
+    }
+
+    pub(super) fn act_import_layout(&mut self) {
+        #[cfg(windows)]
+        {
+            let picked = self.picked_layout.clone();
+            let _ = std::thread::Builder::new().name("import-layout".into()).spawn(move || {
+                if let Some(p) = desktop::pick_file(false, t("Import layout"), "") {
+                    if let Ok(mut s) = picked.lock() {
+                        *s = Some(p);
+                    }
+                    crate::runloop::wake_after(Duration::ZERO);
+                }
+            });
+        }
+    }
+
+    pub(super) fn act_drop_items(&mut self, from: u64, paths: Vec<String>, at: Pos2) {
+        match drop_items_decision(&self.layout.fences, from, (at.x, at.y), self.layout.settings.hide_desktop_icons, self.layout.has_auto_box(), cfg!(windows)) {
+            // Onto a folder box (not the one they came from): into its folder, moved or
+            // copied like dropping them on that folder in File Explorer.
+            #[cfg(windows)]
+            DropDecision::IntoFolder(dir) => {
+                let wake = self.scan_wake.clone();
+                crate::fileops::drop_into(paths, dir, None, move |_| {
+                    let _ = wake.send(());
+                    crate::runloop::wake_after(Duration::ZERO);
+                });
+                return;
+            }
+            #[cfg(not(windows))]
+            DropDecision::IntoFolder(_) => {}
+            // Onto the source box, a widget or a folder box, or onto the bare desktop
+            // with Windows' icons hidden and no auto-sort box (nothing would show
+            // them there): they stay where they are.
+            DropDecision::Ignore => {}
+            DropDecision::MoveTo { id, tab } => {
+                for p in paths {
+                    self.actions.push(Act::MoveItem { path: p, to: id, tab });
+                }
+            }
+            // Onto the auto-sort box or the desktop: out of their box.
+            DropDecision::RemoveFromSource => {
+                if let Some(f) = self.layout.fences.iter_mut().find(|f| f.id == from && !f.auto_sort) {
+                    for p in &paths {
+                        f.remove_item(p);
+                    }
+                    self.mark_dirty();
+                }
+            }
+        }
+    }
+
+    pub(super) fn act_restore_backup(&mut self, p: PathBuf) {
+        let from_sync = std::mem::take(&mut self.restoring_sync);
+        if let Some(mut l) = storage::load_backup(&p) {
+            storage::backup_now(&self.layout);
+            if from_sync {
+                l.keep_agenda_urls_from(&self.layout);
+                // Choices that belong to this PC stay as they are here.
+                let (mine, s) = (&self.layout.settings, &mut l.settings);
+                s.start_with_windows = mine.start_with_windows;
+                s.low_priority = mine.low_priority;
+                s.desktop_menu = mine.desktop_menu;
+                s.check_updates = mine.check_updates;
+                s.updates_asked = mine.updates_asked;
+                s.skipped_version = mine.skipped_version.clone();
+                s.sync_onedrive = mine.sync_onedrive;
+            }
+            sanitize(&mut l);
+            self.layout = l;
+            // Boxes keep the pages they were saved on.
+            self.layout_replaced = true;
+            self.place_all_boxes();
+            self.mark_dirty();
+            self.apply_icon_hiding();
+            // The restored settings take effect, and the list shows the backup just made.
+            #[cfg(windows)]
+            {
+                desktop::set_start_with_windows(self.layout.settings.start_with_windows);
+                desktop::set_low_priority(self.layout.settings.low_priority);
+            }
+            self.backups = storage::list_backups();
+        }
+    }
+
+    pub(super) fn act_item_menu(&mut self, from: u64, path: String) {
+        #[cfg(windows)]
+        {
+            let (paths, extras, targets) = self.item_menu_parts(from, &path);
+            if crate::shellmenu::spawn(&paths, &extras) {
+                self.menu_ctx = Some((path.clone(), paths, targets));
+                self.menu_fallback = Some((from, path.clone()));
+            } else {
+                // The helper couldn't start: DesktopShepherd' own menu instead.
+                let at = desktop::cursor_points(desktop::system_scale()).unwrap_or_default();
+                self.ui.menu = Some(OpenMenu { target: MenuTarget::Item(from, path.clone()), page: MenuPage::Main, at, size: Vec2::new(270.0, 120.0), frames: 0, was_focused: false, rounded: false });
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = (from, path);
+    }
+
+    pub(super) fn act_browse(&mut self, id: u64, to: Option<String>) {
+        if let Some(f) = self.layout.fences.iter_mut().find(|f| f.id == id) {
+            f.browse = to;
+            f.sel_tab = 0;
+        }
+        if let Ok(mut e) = self.extra_paths.lock() {
+            *e = clean_paths(&self.layout);
+        }
+        let _ = self.scan_wake.send(());
+        self.redraw_all = true;
+    }
+
+    pub(super) fn act_recycle(&mut self, paths: Vec<String>) {
+        let paths: Vec<String> = paths.into_iter().filter(|p| !desktop::is_virtual(p)).collect();
+        #[cfg(windows)]
+        if !paths.is_empty() {
+            let wake = self.scan_wake.clone();
+            crate::fileops::recycle(paths, move || {
+                let _ = wake.send(());
+            });
+        }
+    }
+
+    pub(super) fn act_open_with(&mut self, program: String, paths: Vec<String>) {
+        #[cfg(windows)]
+        crate::fileops::open_with(&program, &paths);
+        #[cfg(not(windows))]
+        let _ = (program, paths);
+    }
+
+    pub(super) fn act_prepare_menu(&mut self, from: u64, path: String) {
+        #[cfg(windows)]
+        {
+            let (paths, extras, _) = self.item_menu_parts(from, &path);
+            crate::shellmenu::prepare(&paths, &extras);
+        }
+        #[cfg(not(windows))]
+        let _ = (from, path);
+    }
+
+    pub(super) fn act_new_folder_box(&mut self) {
+        #[cfg(windows)]
+        {
+            let wake = self.scan_wake.clone();
+            let picked = self.picked_folder.clone();
+            let _ = std::thread::Builder::new().name("folder-picker".into()).spawn(move || {
+                if let Some(dir) = desktop::pick_folder("Choose a folder for the box") {
+                    if let Ok(mut p) = picked.lock() {
+                        *p = Some(dir);
+                    }
+                    let _ = wake.send(());
+                    crate::runloop::wake_after(Duration::ZERO);
+                }
+            });
+        }
+    }
+
+    pub(super) fn act_set_box_hotkey(&mut self, id: u64, n: u8) {
+        for f in &mut self.layout.fences {
+            if f.id == id {
+                f.hotkey = n;
+            } else if n != 0 && f.hotkey == n {
+                f.hotkey = 0;
+            }
+        }
+        self.mark_dirty();
+    }
+
+    pub(super) fn act_apply_look_to_all(&mut self, id: u64) {
+        if let Some(src) = self.layout.fences.iter().find(|f| f.id == id).cloned() {
+            for f in self.layout.fences.iter_mut().filter(|f| f.id != id) {
+                f.copy_look_from(&src);
+            }
+            self.mark_dirty();
+        }
+    }
+}
