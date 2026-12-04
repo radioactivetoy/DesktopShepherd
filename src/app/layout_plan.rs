@@ -294,6 +294,8 @@ impl DeskApp {
             crate::runloop::wake_after(Duration::from_millis(500));
             return;
         }
+        // Files Ctrl+Z just put back keep their box.
+        self.follow_undone();
         let Some(to) = self.layout.default_box_id() else { return };
         let held: HashSet<String> = self
             .layout

@@ -441,7 +441,11 @@ pub fn push_undo(u: Undo) {
 /// there was nothing to undo.
 pub fn undo_last(done: impl FnOnce() + Send + 'static) -> bool {
     let Some(u) = UNDO.lock().ok().and_then(|mut s| s.pop()) else { return false };
+    // Counts as busy until done, so the boxes don't take a file put back for a new desktop item
+    // (`adopt_loose_items` waits) before they've followed it (`take_undone`).
+    let busy = Busy::start();
     let _ = std::thread::Builder::new().name("undo".into()).spawn(move || {
+        let _busy = busy;
         let _com = ComGuard::new();
         const FOF_MULTIDESTFILES: u16 = 0x1;
         for (from, to) in &u.moved {
@@ -460,14 +464,9 @@ pub fn undo_last(done: impl FnOnce() + Send + 'static) -> bool {
         }
         if let Some((old, new)) = &u.renamed {
             if std::path::Path::new(new).exists() && !std::path::Path::new(old).exists() {
-                // Tell the boxes first (the desktop watcher may notice the new name at once), and
-                // take it back if Windows refuses the rename.
-                if let Ok(mut v) = UNDONE.lock() {
-                    v.push((new.clone(), old.clone()));
-                }
-                if std::fs::rename(new, old).is_err() {
+                if std::fs::rename(new, old).is_ok() {
                     if let Ok(mut v) = UNDONE.lock() {
-                        v.push((old.clone(), new.clone()));
+                        v.push((new.clone(), old.clone()));
                     }
                 }
             }
