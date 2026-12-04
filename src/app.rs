@@ -3848,7 +3848,7 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
                     ui.add_space(2.0);
                     ui.horizontal(|ui| {
                         if renaming {
-                            let r = ui.add(egui::TextEdit::singleline(&mut new_name).desired_width(200.0).hint_text(t("Name of the preset")));
+                            let r = ui.add(egui::TextEdit::singleline(&mut new_name).desired_width(200.0).min_size(Vec2::new(200.0, button_height(ui))).vertical_align(egui::Align::Center).hint_text(t("Name of the preset")));
                             let clean = new_name.trim().to_string();
                             let taken = presets.iter().enumerate().any(|(j, p)| j != k && p.name.eq_ignore_ascii_case(&clean));
                             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
@@ -3909,7 +3909,7 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
     if saving {
         ui.horizontal(|ui| {
             ui.add_space(12.0);
-            ui.add(egui::TextEdit::singleline(&mut name).desired_width(170.0).hint_text(t("Name of the preset")));
+            ui.add(egui::TextEdit::singleline(&mut name).desired_width(170.0).min_size(Vec2::new(170.0, button_height(ui))).vertical_align(egui::Align::Center).hint_text(t("Name of the preset")));
             let clean = name.trim().to_string();
             let known = presets.iter().any(|p| p.name.eq_ignore_ascii_case(&clean));
             let room = known || presets.len() < MAX_LOOK_PRESETS;
@@ -7615,4 +7615,9 @@ fn name_part_chars(it: &DeskItem) -> usize {
     } else {
         n
     }
+}
+
+/// Height of a normal button in this ui, so a text field next to buttons can match it.
+fn button_height(ui: &egui::Ui) -> f32 {
+    (ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y).max(ui.spacing().interact_size.y)
 }
