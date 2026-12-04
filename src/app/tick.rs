@@ -42,6 +42,8 @@ impl DeskApp {
     /// Desktop reads from the background thread; true when the items changed.
     pub(super) fn drain_scan_results(&mut self) -> bool {
         let mut changed_files = false;
+        // Names Ctrl+Z put back: the boxes follow before new desktop items are placed.
+        self.follow_undone();
         while let Ok(found) = self.scan_rx.try_recv() {
             // The Recycle Bin went from empty to full or back: fetch its picture again.
             let bin = desktop::RECYCLE_BIN.to_lowercase();

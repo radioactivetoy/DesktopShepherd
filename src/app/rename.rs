@@ -108,6 +108,39 @@ impl DeskApp {
         self.rename = Some(RenameState { path: it.path.clone(), text: it.name.clone(), was_focused: false, selected_once: false, select_chars: name_part_chars(&it) });
     }
 
+    /// A file got a new name or place (`old` -> `new`): every box that lists it follows, so the
+    /// icon keeps its box, tab and position (and its open count). `same_file`: only the letter
+    /// case changed.
+    pub(super) fn repoint_item(&mut self, old: &str, new: &str, same_file: bool) {
+        for f in &mut self.layout.fences {
+            for t in &mut f.tabs {
+                // A box may still list a deleted file with the new name (kept in case it comes
+                // back): the renamed file takes its place, keeping the renamed icon's position.
+                if !same_file && t.items.iter().any(|p| p.eq_ignore_ascii_case(old)) {
+                    t.items.retain(|p| !p.eq_ignore_ascii_case(new));
+                }
+                for p in &mut t.items {
+                    if p.eq_ignore_ascii_case(old) {
+                        *p = new.to_string();
+                    }
+                }
+            }
+        }
+        if let Some(c) = self.layout.open_counts.remove(&old.to_lowercase()) {
+            self.layout.open_counts.insert(new.to_lowercase(), c);
+        }
+    }
+
+    /// Ctrl+Z put files back to their old name or place: the boxes follow (see `repoint_item`).
+    pub(super) fn follow_undone(&mut self) {
+        #[cfg(windows)]
+        for (now, back) in crate::fileops::take_undone() {
+            let same = now.eq_ignore_ascii_case(&back);
+            self.repoint_item(&now, &back, same);
+            self.mark_dirty();
+        }
+    }
+
     /// Renames the file, keeping a hidden extension, and updates every box that holds it.
     pub(super) fn finish_rename(&mut self, path: &str, new_name: &str) {
         // Windows drops dots and spaces at the end of a name: do it here so the boxes keep the
@@ -158,23 +191,7 @@ impl DeskApp {
         let new_s = new_path.to_string_lossy().to_string();
         #[cfg(windows)]
         crate::fileops::push_undo(crate::fileops::Undo { renamed: Some((old.to_string_lossy().to_string(), new_s.clone())), ..Default::default() });
-        for f in &mut self.layout.fences {
-            for t in &mut f.tabs {
-                // A box may still list a deleted file with the new name (kept in case it comes
-                // back): the renamed file takes its place, keeping the renamed icon's position.
-                if !same_file && t.items.iter().any(|p| p.eq_ignore_ascii_case(&it.path)) {
-                    t.items.retain(|p| !p.eq_ignore_ascii_case(&new_s));
-                }
-                for p in &mut t.items {
-                    if p.eq_ignore_ascii_case(&it.path) {
-                        *p = new_s.clone();
-                    }
-                }
-            }
-        }
-        if let Some(c) = self.layout.open_counts.remove(&it.path.to_lowercase()) {
-            self.layout.open_counts.insert(new_s.to_lowercase(), c);
-        }
+        self.repoint_item(&it.path, &new_s, same_file);
         self.select_one(new_s);
         self.mark_dirty();
         let _ = self.scan_wake.send(());

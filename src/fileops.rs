@@ -410,6 +410,15 @@ impl Undo {
     }
 }
 
+/// Paths Ctrl+Z gave back their old name or place (new path, old path), for the boxes to follow
+/// (`take_undone`), so an icon stays in its box instead of showing up as a new desktop item.
+static UNDONE: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// The paths Ctrl+Z put back since the last call (new path, old path).
+pub fn take_undone() -> Vec<(String, String)> {
+    UNDONE.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default()
+}
+
 /// The operations Ctrl+Z can still reverse, newest last (at most 30).
 static UNDO: std::sync::Mutex<Vec<Undo>> = std::sync::Mutex::new(Vec::new());
 
@@ -438,7 +447,11 @@ pub fn undo_last(done: impl FnOnce() + Send + 'static) -> bool {
         for (from, to) in &u.moved {
             // Back to where it was, unless something with that name is there now.
             if std::path::Path::new(to).exists() && !std::path::Path::new(from).exists() {
-                let _ = file_op(FO_MOVE, std::slice::from_ref(to), Some(from), FOF_MULTIDESTFILES | FOF_ALLOWUNDO);
+                if file_op(FO_MOVE, std::slice::from_ref(to), Some(from), FOF_MULTIDESTFILES | FOF_ALLOWUNDO) {
+                    if let Ok(mut v) = UNDONE.lock() {
+                        v.push((to.clone(), from.clone()));
+                    }
+                }
             }
         }
         let created: Vec<String> = u.created.iter().filter(|p| std::path::Path::new(p).exists()).cloned().collect();
@@ -447,7 +460,16 @@ pub fn undo_last(done: impl FnOnce() + Send + 'static) -> bool {
         }
         if let Some((old, new)) = &u.renamed {
             if std::path::Path::new(new).exists() && !std::path::Path::new(old).exists() {
-                let _ = std::fs::rename(new, old);
+                // Tell the boxes first (the desktop watcher may notice the new name at once), and
+                // take it back if Windows refuses the rename.
+                if let Ok(mut v) = UNDONE.lock() {
+                    v.push((new.clone(), old.clone()));
+                }
+                if std::fs::rename(new, old).is_err() {
+                    if let Ok(mut v) = UNDONE.lock() {
+                        v.push((old.clone(), new.clone()));
+                    }
+                }
             }
         }
         if !u.recycled.is_empty() {
