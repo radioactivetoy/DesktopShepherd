@@ -1,6 +1,6 @@
 # DesktopShepherd privacy policy
 
-*Last updated: 2 December 2026*
+*Last updated: 4 December 2026*
 
 DesktopShepherd organizes the icons on your Windows desktop. It is built to keep everything on
 your computer.
@@ -26,9 +26,9 @@ service needs to answer:
 | Feature | Connects to | What is sent |
 |---|---|---|
 | **Weather widget** | Open-Meteo (open-meteo.com) | The place you chose for the forecast (its coordinates), and the place name you type when searching for it. |
-| **Agenda widget** | The calendar links you add (for example a Google or Outlook calendar link) | A normal request for that calendar. |
+| **Agenda widget** | The calendar links you add (for example a Google or Outlook calendar link) | A normal request for that calendar. The link must be https. |
 | **Internet address** (System monitor, off by default) | api.ipify.org, at most every 30 minutes | A plain request. Like any website, the service sees your internet address in order to reply with it. |
-| **Update checks** (off by default; not in the Microsoft Store version, which the Store updates) | GitHub (github.com) | A request for the latest release. |
+| **Update checks** (off by default; not in the Microsoft Store version, which the Store updates) | GitHub (github.com) | A request for the latest release. When you choose to install it, the setup file, its checksum list and the list's signature are downloaded from GitHub and checked on your PC. |
 | **Layout sync** (off by default) | Your own OneDrive folder | Your layout file is copied to your OneDrive, which you control. Agenda links are left out. |
 
 These services have their own privacy policies. DesktopShepherd does not send them anything beyond

@@ -14,14 +14,17 @@ can type `winget install radioactivetoy.DesktopShepherd` and get it installed (a
 - `radioactivetoy.DesktopShepherd.locale.en-US.yaml` - name, description, licence, links.
 - `make-manifest.ps1` - fills in version, download link and fingerprint for a release.
 
-The files committed here describe v1.0.0-rc.2 as a sample. **Do not submit them as they are:**
-rc.2's setup has no silent mode, so winget could not install it without showing windows.
-Submit the FIRST release that contains `--silent` (the next one). After publishing that release:
+The files committed here are a sample of an older release. **Do not submit them as they are.**
+After publishing the release you want to submit (1.0.4 or later: it must understand `--install`):
 
-    .\packaging\winget\make-manifest.ps1 -Tag v1.0.1
+    .\packaging\winget\make-manifest.ps1 -Tag vX.Y.Z
 
-(use the real tag). It reads that release's `SHA256SUMS.txt`, and writes the three finished
-files to `packaging\winget\out\<version>\`. Nothing is uploaded.
+(use the real tag). It downloads that release's `SHA256SUMS.txt` (read-only), takes the Setup
+file's SHA-256 from it (it does not hash the setup file itself), and writes the three finished
+files to `packaging\winget\out\<version>\` with the new version, download link and fingerprint.
+Nothing is uploaded.
+
+Status: version 1.0.5 was submitted and is waiting for moderator review.
 
 ## Test it on this PC first
 1. `winget validate --manifest packaging\winget\out\<version>` - checks the files' format.

@@ -5,7 +5,7 @@
 **Tidy, frosted-glass boxes for your Windows 11 desktop icons. Light on resources, safe by design.**
 
 [Download the latest release](https://github.com/radioactivetoy/DesktopShepherd/releases/latest)
-(Setup or Portable) - current version: 1.0.11
+(Setup or Portable) - current version: 1.0.12
 
 <img src="docs/screenshots/overview.png" alt="DesktopShepherd boxes on a Windows 11 desktop: apps with This PC and the Recycle Bin, documents in tabs by kind, a Downloads folder box, and widgets" width="100%">
 
@@ -31,9 +31,9 @@ These rules decide what goes in and what stays out.
   (waiting a bit longer after each failure in a row). Your layout is saved atomically, with
   dated backups.
 - **Performance.** About 0 % CPU when idle, and no continuous redrawing: a box is redrawn only
-  when something changes. Measured on a Windows 11 PC: the main process uses about 99 MB of
-  memory (113 MB with drop shadow and raised look on all boxes) and about 0.02 % CPU at idle; the
-  supervisor uses about 2 MB. Memory stays flat over hours (checked with 9 boxes, 2 monitors and
+  when something changes. Measured on a Windows 11 PC: the main process uses about 80 MB of
+  private memory (about 120 MB as Task Manager shows it) and about 0.02 % CPU at idle; the
+  supervisor uses about 2 MB and the helper that keeps Windows' right-click menu ready about 20 MB. Memory stays flat over hours (checked with 9 boxes, 2 monitors and
   music playing). While a full-screen app or game runs, or the screen is off or locked, the
   boxes stop drawing and give the shortcuts back (can be turned off in Settings).
 - **Privacy.** No telemetry, ever. Online features only work when you turn them on or add them:
@@ -186,7 +186,8 @@ menu under **"Widget settings..."**.
   Settings).
 - Automatic layout backups you can restore from Settings.
 - Optional: keep your layout in sync between PCs through OneDrive.
-- Optional: check for new versions (once a day).
+- Optional: check for new versions (once a day). An update is installed only if the release's
+  checksum list carries the project's own signature.
 - Start with Windows.
 - Languages: English, Spanish, Catalan, French, German, Italian and Portuguese (follows Windows by default). Native speakers: if a translation reads badly, please suggest better wording in a GitHub issue.
 
@@ -212,12 +213,16 @@ Get the latest files from the
 - **Scripted install:** run the Setup with `--install --silent` for an install with no questions
   (works whatever the file is called), and
   `desktopshepherd.exe --uninstall --silent` to remove it (your boxes are kept).
-- **winget:** a submission to the winget catalogue is in review; it is not available there yet.
+- **winget:** version 1.0.5 was submitted to the winget catalogue and is waiting for review; it
+  is not available there yet.
+- **Microsoft Store:** a Store version was submitted and is waiting for certification; it is not
+  available yet.
 
 Requires **Windows 11**. Other versions have not been tested.
 
-The program is not code-signed yet, so Windows SmartScreen may say "unknown publisher". Choose
-"More info", then "Run anyway".
+The program is still not code-signed, so Windows SmartScreen may say "unknown publisher". Choose
+"More info", then "Run anyway". Updates are checked with the project's own signature (not a
+Windows code-signing certificate).
 
 ## Quick start
 
@@ -246,8 +251,9 @@ cargo build
 
 Read [docs/BUILDING.md](docs/BUILDING.md) first. In particular, never run `cargo update`: some
 crates are pinned. Releases are built by GitHub Actions on MSVC (`.github/workflows/release.yml`).
-Pushing a tag like `v0.2.0` publishes a Release with the Setup and Portable files; tags
-containing `beta` or `rc` are marked as pre-releases.
+Pushing a tag like `v1.0.12` publishes a Release; the tag must equal the version in `Cargo.toml`
+or the workflow stops. The release holds the Setup, the Portable zip, `SHA256SUMS.txt` and
+`SHA256SUMS.txt.sig`. Tags containing `beta` or `rc` are marked as pre-releases.
 
 `desktopshepherd.exe --screenshot out.png` draws the settings view off-screen and saves a PNG.
 

@@ -1,12 +1,16 @@
-# Status (1.0.12, 2026-12-03)
+# Status (1.0.12, 2026-12-04)
 
-Current version: **1.0.12** (1.0.0 was the first stable release; tags v0.2.0-beta.1..5, v1.0.0-rc.1..3 before it).
-v1.0.0-rc.1, rc.2 and rc.3. The workflow (read-only build job + separate publish job, actions
-pinned to SHAs, Rust 1.100.0) publishes the Setup exe, the Portable zip and `SHA256SUMS.txt`, and
-marks beta and rc tags as pre-releases. Release notes live in `docs/release-notes/<tag>.md`; after
-the workflow finishes they are put on the release page and the release is made "Latest" by hand so
-it shows on the repo main page:
-`gh release edit <tag> --title "DesktopShepherd 1.0 RC N" --notes-file docs/release-notes/<tag>.md --prerelease=false --latest`.
+Current version: **1.0.12**, released and signed (1.0.0 was the first stable release; tags
+v0.2.0-beta.1..5, v1.0.0-rc.1..3 before it).
+
+Release process in short: the workflow (`.github/workflows/release.yml`: read-only build job +
+separate publish job, actions pinned to SHAs, Rust 1.100.0) stops if the tag does not equal the
+version in Cargo.toml. It publishes the Setup exe, the Portable zip, `SHA256SUMS.txt` and
+`SHA256SUMS.txt.sig` (signed in the publish job with the repository secret RELEASE_SIGNING_KEY;
+`scripts/sign-release.ps1` is the manual fallback), and marks beta and rc tags as pre-releases.
+Release notes live in `docs/release-notes/<tag>.md`; after the workflow finishes they are put on
+the release page and the release is made "Latest" by hand so it shows on the repo main page:
+`gh release edit <tag> --title "DesktopShepherd X.Y.Z" --notes-file docs/release-notes/<tag>.md --prerelease=false --latest`.
 
 1.0.6: a box whose monitor is not connected (by role or fixed display; also with per-setup
 positions) is hidden, never moved (`DeskApp.away`, `home_monitor`, `update_away` in `relayout_monitors`;
@@ -88,7 +92,9 @@ WM_COPYDATA sender check for menu-server messages, https-only calendars, image s
 Perf: calendar day buckets, reduced-resolution big shadows, one IDesktopWallpaper, shared
 `net::fetch`. Shadow size/intensity per box (Depth section of Personalize); widget accents follow the
 wallpaper shade (`ink::accent_or`) and colours darken on bright backdrops (`ink::adapt`). Removed
---composition-trial and --dump-original.
+--composition-trial and --dump-original. Our own leftover temp folders older than a day are deleted at
+start (`fileops::sweep_old_temp`, background thread); export layout uses `Layout::for_sync`; page numbers
+are clamped (0..99 on load).
 The Laptop status widget is now "Computer" (still saved as "laptop"): lines chosen in its settings
 (`COMPUTER_LINES`), computer name, uptime and Windows version added; no battery line on PCs without one. Bluetooth devices (classic and Low Energy) and their batteries
 come from Windows' device list (`read_bt_devices`, once a minute; the old battery query never worked: its
@@ -99,7 +105,7 @@ user, hardware summary (registry CPU name, installed RAM, DXGI adapter with most
 output (Now playing's reading, else a kept IMMDeviceEnumerator every 2 min), screens (EnumDisplaySettings),
 battery health (IOCTL_BATTERY_QUERY_INFORMATION, every 10 min). Only lines switched on are read
 (`COMPUTER_WANT`).
-Next (unreleased): Microsoft Store edition. `src/store.rs` detects the package (GetCurrentPackageFullName);
+Microsoft Store edition (in the 1.0.11 / 1.0.12 builds as the "DesktopShepherd-Store" MSIX artifact of the release workflow; submitted to Partner Center, waiting for certification). `src/store.rs` detects the package (GetCurrentPackageFullName);
 there: startup task (WinRT StartupTask, id DesktopShepherdStartup) instead of the Run key, no desktop
 right-click entry, no built-in updater or its first-run question; a start within 3 min of boot counts as
 `--boot`. `packaging/msix/` builds the unsigned MSIX (identity RadioactiveToy.DesktopShepherd); the release
@@ -135,7 +141,10 @@ only accepts this repo's release assets.
 
 ## Measurements (this PC, Windows 11 Pro 26340, debug profile = opt-level 3)
 
-**Latest (2026-11-24, after the memory-leak fix, 9 boxes, 2 monitors, music playing):** worker
+**Latest (2026-12-03, 9 boxes, 2 monitors):** worker ~80 MB private, ~117-122 MB working set,
+~0.02 % CPU idle; menu server ~20 MB private; supervisor ~2 MB.
+
+Older (2026-11-24, after the memory-leak fix, 9 boxes, 2 monitors, music playing): worker
 private memory ~93-97 MB, flat for hours (rises and falls, no trend); working set ~126-129 MB; CPU
 ~0.05 % with music playing (progress bar redraw), ~0.03 % without, ~0.009 % while a full-screen
 game paused the boxes; supervisor ~2 MB.
@@ -395,18 +404,20 @@ egui font atlases, and the icon textures.
   backup/import, roll-up from settings) now really move the DirectX windows; the Settings page
   scrolls (its bottom – backups list and Quit button – used to be cut off).
 
-## Open items (2026-11-25)
+## Open items (2026-12-04)
 
-- winget: rc.3 submitted as microsoft/winget-pkgs#488743 (manifests in `packaging/winget/`); waiting
-  for the owner to accept Microsoft's CLA and for review. Once merged:
+- winget: version 1.0.5 submitted to the catalogue, waiting for moderator review (manifests are made
+  with `packaging/winget/make-manifest.ps1`). Once merged:
   `winget install radioactivetoy.DesktopShepherd`.
-- Microsoft Store: not started (needs the owner's free Partner Center account; plan in
-  `docs/plans/next-features.md` section 9).
+- Microsoft Store: the MSIX package was submitted in Partner Center, waiting for certification (plan
+  in `docs/plans/next-features.md` section 9).
 - Bluetooth batteries: not yet tested with a real device (devices that don't report a battery don't show).
 - Silent install: tested end to end on 2026-11-26 (renamed installer, `--install --silent`: installed in 2 s, exit 0, no windows). Silent uninstall not yet run end to end.
 - Native-speaker review of the FR/DE/IT/PT texts (maybe Brazilian Portuguese; German "Strg" instead of "Ctrl").
 - Laptop: per-monitor-setup positions still need a test on a real laptop.
-- Code signing: the installer and program are not signed yet (SmartScreen warning).
+- Code signing (Authenticode): SignPath's free program refused the application, so the exe is still
+  not code-signed (SmartScreen warning). Since 1.0.12 updates are verified with the project's own
+  ECDSA signature instead (not a Windows code-signing certificate).
 - Library updates are blocked on this PC's GNU toolchain (`docs/BUILDING.md`); MSVC Build Tools would lift it.
 - Dependabot glib alert: glib is not used on Windows.
 - First run with several monitors: `desktop::desktop_icon_positions` (official shell API, own thread, 3 s timeout) reads where Windows' icons sit; icons on a non-main monitor get their own "Desktop N" box there (`plan_monitor_boxes` in `app.rs`, unit-tested). Tested only with the dump test (`cargo test icon_positions_dump -- --ignored --nocapture`) on a PC whose icons were all on the main monitor: icons on a second monitor are untested.
@@ -427,7 +438,11 @@ egui font atlases, and the icon textures.
 4. ~~CPU: desktop rescan via change notifications instead of polling every 4 s~~ – done 2026-11-22.
 5. ~~Rename to DesktopShepherd~~ – done, with an installer (2026-11-22).
 6. Features: more widgets (calendar, system monitor, to-do, search box, agenda and picture frame are done), per-box hotkeys (done), quick
-   (Quick search, snapping to boxes/screen edges and an optional grid are done, 2026-11-22.)
+   search (done) and snapping to boxes/screen edges plus an optional grid (done). (All three done 2026-11-22.)
+7. Native-speaker review of the FR/DE/IT/PT texts.
+8. A real laptop dock/undock test of the per-setup layouts and of hiding boxes whose monitor is gone.
+9. A silent uninstall (`--uninstall --silent`) test end to end.
+10. Authenticode signing of the exe, if a free option appears (SignPath refused).
 - New (2026-11-24): pause when nobody can see the boxes (Settings > Desktop "Pause while a full-screen
   app or game is running", default on; `Settings.pause_fullscreen`). `desktop::poll_fullscreen` looks (no polling:
   on foreground change, minimize/restore, display change, plus again after 0.5 s and 1.5 s) at the foreground

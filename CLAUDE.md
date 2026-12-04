@@ -65,10 +65,9 @@ Get-CimInstance Win32_Process -Filter "Name='desktopshepherd.exe'" | % {
   "{0} ws={1:N0}MB cpu={2:N2}%" -f $_.CommandLine, ($p.WorkingSet64/1MB), (($b-$a)/10000/[Environment]::ProcessorCount*100) }
 ```
 
-Current baseline (2026-11-24, 9 boxes, 2 monitors, music playing): worker ~93-97 MB private
-(flat for hours), ~126-129 MB working set, ~0.05 % CPU with music playing, ~0.03 % without,
-~0.009 % while a full-screen game paused the boxes; supervisor ~2 MB private. (A release build
-is no smaller, so the debug build, which is opt-level 3, is fine for daily use.)
+Current baseline (2026-12-03, 9 boxes, 2 monitors): worker ~80 MB private, ~117-122 MB working
+set, ~0.02 % CPU idle; menu server ~20 MB private; supervisor ~2 MB. (A release build is no
+smaller, so the debug build, which is opt-level 3, is fine for daily use.)
 
 - Over hours: `tools\profile_over_time.ps1` records memory, CPU, handles, GDI/USER objects and
   threads every N seconds to `profile\*.csv` (run it hidden for hours).
@@ -121,9 +120,12 @@ is no smaller, so the debug build, which is opt-level 3, is fine for daily use.)
 
 - Adaptive text (dark ink on bright wallpapers) → `src/backdrop.rs` (wallpaper brightness grid per
   monitor, helper thread) + `src/ink.rs` (palette for text drawn on boxes; `ink::set` per box in
-  the box loop of `app.rs`). New text/line colours on boxes must use `ink::` (or `ink::adapt`).
+  the box loop of `app.rs`). New text/line colours on boxes must use `ink::` (or `ink::adapt`,
+  which darkens colours on bright backdrops). Widget accents use `ink::accent_or(default)`; the box
+  loop sets it per box with `ink::set_accent` (the wallpaper's intense shade when the box takes its
+  colours from the wallpaper).
 - Every visible text goes through `crate::i18n::t("English")` / `tf("… {} …", &[&x])` with
-  entries in the ES and CA tables of `src/i18n.rs` (a test checks both tables match). Dates:
+  entries in all six tables of `src/i18n.rs` (ES, CA, FR, DE, IT, PT; a test checks every table has the same keys as ES). Dates:
   `i18n::long_date`, `month_year`, `weekday_short`…
 - New widget → `src/widgets.rs` (`REGISTRY`). Widget options go in `DeskWidget::settings` (shown in the
   Personalize window's "Widget settings" tab, opened from the box menu): **no buttons or edit
@@ -140,7 +142,9 @@ is no smaller, so the debug build, which is opt-level 3, is fine for daily use.)
   translated only when drawn (`i18n::tab_name`), never in saved data.
 - Quick search → `src/search.rs` (ranking, unit tests) + `show_search` in `app.rs`; the shortcut
   is in `runloop.rs` (`SEARCH_HOTKEYS`, `take_search_request`).
-- Drop shadow -> `src/shadow.rs`: separate click-through layered window under each box, only exists when `Fence.shadow` is on (synced from the box pass in `app.rs`, restacked in `desktop::send_to_bottom`).
+- Drop shadow -> `src/shadow.rs`: separate click-through layered window under each box, only exists when `Fence.shadow` is on (synced from the box pass in `app.rs`, restacked in `desktop::send_to_bottom`). Per-box size and intensity: `Fence.shadow_size` /
+  `shadow_strength` (percent, default 100); Personalize "Depth" section shows them as 0..100 sliders
+  mapped to 50..400 % and 25..300 %.
 - Raised look (bevel round the inner edge plus sheen, `Fence.raised`) → `fence_view.rs` `paint_raised`, switch in the Personalize window (`show_personalize`); also drawn on glass boxes.
 - Windows' right-click menu → `src/shellmenu.rs`: one long-lived helper process (`--shell-menu-server`,
   started 20 s after start, ~20 MB) keeps other programs' menu add-ons loaded; requests go by WM_COPYDATA,

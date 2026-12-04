@@ -21,7 +21,10 @@
 will break with dlltool / raw-dylib errors. When adding a dependency, check `Cargo.lock` diff
 afterwards; if a pinned crate moved, re-pin with `cargo update -p <crate> --precise <ver>`.
 
-On the MSVC toolchain none of this should be needed (untested).
+On the MSVC toolchain none of this should be needed (untested locally). Releases are built on
+MSVC by GitHub Actions (`.github/workflows/release.yml`), so these workarounds apply only to this
+PC. For the release process (the tag must equal the version in `Cargo.toml`, signing of the
+checksum list) see the "Releases" bullet under "Where to start for common tasks" in `CLAUDE.md`.
 
 ## Profiles
 
