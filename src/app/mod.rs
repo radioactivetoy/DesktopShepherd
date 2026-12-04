@@ -817,6 +817,14 @@ impl DeskApp {
         [x, y, w, h]
     }
 
+    /// The folders the desktop reader also watches (folder boxes) changed: tell it, and wake it.
+    fn refresh_watched_paths(&mut self) {
+        if let Ok(mut e) = self.extra_paths.lock() {
+            *e = clean_paths(&self.layout);
+        }
+        let _ = self.scan_wake.send(());
+    }
+
     fn process_actions(&mut self) {
         let acts = std::mem::take(&mut self.actions);
         for a in acts {
@@ -1512,10 +1520,7 @@ impl DeskApp {
             let page = self.layout.current_page;
             self.layout.fences.push(Fence { id, rect, name, sort: SortKind::Modified, folder: Some(dir), page, ..Fence::default() });
             self.mark_dirty();
-            if let Ok(mut e) = self.extra_paths.lock() {
-                *e = clean_paths(&self.layout);
-            }
-            let _ = self.scan_wake.send(());
+            self.refresh_watched_paths();
         }
         // Files pasted with Ctrl+V: put them in the box they were pasted into.
         let pasted: Vec<(String, u64, usize)> = self.pasted.lock().map(|mut p| std::mem::take(&mut *p)).unwrap_or_default();
@@ -1909,10 +1914,7 @@ impl DeskApp {
             self.dirty_at = Some(Instant::now());
         }
         if wake_scan {
-            if let Ok(mut e) = self.extra_paths.lock() {
-                *e = clean_paths(&self.layout);
-            }
-            let _ = self.scan_wake.send(());
+            self.refresh_watched_paths();
         }
     }
 }

@@ -165,10 +165,7 @@ impl DeskApp {
                 }
             }
             self.relayout_monitors();
-            if let Ok(mut e) = self.extra_paths.lock() {
-                *e = clean_paths(&self.layout);
-            }
-            let _ = self.scan_wake.send(());
+            self.refresh_watched_paths();
             self.mark_dirty();
             self.redraw_all = true;
         }
@@ -294,10 +291,7 @@ impl DeskApp {
             f.browse = to;
             f.sel_tab = 0;
         }
-        if let Ok(mut e) = self.extra_paths.lock() {
-            *e = clean_paths(&self.layout);
-        }
-        let _ = self.scan_wake.send(());
+        self.refresh_watched_paths();
         self.redraw_all = true;
     }
 
