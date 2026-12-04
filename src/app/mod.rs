@@ -73,6 +73,7 @@ use menus::{check_row, color_row, corner_toggles, effect_options, group, header_
 pub(crate) use panel_ids::*;
 pub use style::{accent, TrayCmd};
 use style::{icon, make_tray, refresh_accent, setup_style};
+use fence_logic::{drop_items_decision, DropDecision};
 use rename::{rename_in_place, RenameState};
 use search_ui::{recent_widget, search_widget, SearchCache, SearchState};
 use settings_pages::rules_editor;
@@ -820,18 +821,7 @@ impl DeskApp {
         for a in acts {
             match a {
                 Act::MoveItem { path, to, tab } => {
-                    for f in &mut self.layout.fences {
-                        if !f.auto_sort {
-                            f.remove_item(&path);
-                        }
-                    }
-                    if let Some(f) = self.layout.fences.iter_mut().find(|f| f.id == to) {
-                        let t = tab.min(f.tabs.len().saturating_sub(1));
-                        if f.tabs.is_empty() {
-                            f.tabs.push(Tab { name: "Main".into(), items: vec![] });
-                        }
-                        f.tabs[t].items.push(path);
-                    }
+                    self.layout.move_item(&path, to, tab);
                     self.mark_dirty();
                 }
                 Act::NewFile { folder, in_box } => self.create_new(folder, in_box),
@@ -1027,45 +1017,31 @@ impl DeskApp {
                 }
                 Act::OpenManager => self.manager_open = true,
                 Act::DropItems { from, paths, at } => {
-                    // Onto a folder box (not the one they came from): into its folder, moved or
-                    // copied like dropping them on that folder in File Explorer.
-                    let folder_box = self.layout.fences.iter().find(|f| {
-                        let h = if f.expanded { f.rect[3] } else { ROLLED_HEIGHT };
-                        f.id != from && f.folder.is_some() && Rect::from_min_size(Pos2::new(f.rect[0], f.rect[1]), Vec2::new(f.rect[2], h)).contains(at)
-                    });
-                    #[cfg(windows)]
-                    if let Some(dir) = folder_box.and_then(|f| f.shown_folder().cloned()) {
-                        let wake = self.scan_wake.clone();
-                        crate::fileops::drop_into(paths, dir, None, move |_| {
-                            let _ = wake.send(());
-                            crate::runloop::wake_after(Duration::ZERO);
-                        });
-                        continue;
-                    }
-                    #[cfg(not(windows))]
-                    let _ = folder_box;
-                    let target = self
-                        .layout
-                        .fences
-                        .iter()
-                        .find(|f| {
-                            let h = if f.expanded { f.rect[3] } else { ROLLED_HEIGHT };
-                            Rect::from_min_size(Pos2::new(f.rect[0], f.rect[1]), Vec2::new(f.rect[2], h)).contains(at)
-                        })
-                        .map(|f| (f.id, f.auto_sort, f.widget.is_some() || f.folder.is_some(), f.sel_tab));
-                    match target {
-                        Some((id, _, _, _)) if id == from => {}
-                        Some((_, _, true, _)) => {}
-                        Some((id, false, false, tab)) => {
+                    match drop_items_decision(&self.layout.fences, from, (at.x, at.y), self.layout.settings.hide_desktop_icons, self.layout.has_auto_box(), cfg!(windows)) {
+                        // Onto a folder box (not the one they came from): into its folder, moved or
+                        // copied like dropping them on that folder in File Explorer.
+                        #[cfg(windows)]
+                        DropDecision::IntoFolder(dir) => {
+                            let wake = self.scan_wake.clone();
+                            crate::fileops::drop_into(paths, dir, None, move |_| {
+                                let _ = wake.send(());
+                                crate::runloop::wake_after(Duration::ZERO);
+                            });
+                            continue;
+                        }
+                        #[cfg(not(windows))]
+                        DropDecision::IntoFolder(_) => {}
+                        // Onto the source box, a widget or a folder box, or onto the bare desktop
+                        // with Windows' icons hidden and no auto-sort box (nothing would show
+                        // them there): they stay where they are.
+                        DropDecision::Ignore => {}
+                        DropDecision::MoveTo { id, tab } => {
                             for p in paths {
                                 self.actions.push(Act::MoveItem { path: p, to: id, tab });
                             }
                         }
-                        // Onto the bare desktop with Windows' icons hidden and no auto-sort box:
-                        // nothing would show them there, so they stay where they are.
-                        None if self.layout.settings.hide_desktop_icons && !self.layout.has_auto_box() => {}
                         // Onto the auto-sort box or the desktop: out of their box.
-                        _ => {
+                        DropDecision::RemoveFromSource => {
                             if let Some(f) = self.layout.fences.iter_mut().find(|f| f.id == from && !f.auto_sort) {
                                 for p in &paths {
                                     f.remove_item(p);

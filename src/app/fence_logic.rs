@@ -1,7 +1,49 @@
 //! Small decision rules of the box window, as plain functions without any egui types, so they can
 //! be tested without a window. `fence_window` and `update_inner` call them; nothing here draws.
 
+use crate::fence_view::ROLLED_HEIGHT;
+use crate::model::Fence;
 use std::collections::HashSet;
+
+/// What dropping icons from box `from` at a screen point does (see `drop_items_decision`).
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum DropDecision {
+    /// Into the folder a folder box shows (moved or copied like in File Explorer).
+    IntoFolder(String),
+    /// Nothing changes.
+    Ignore,
+    /// Into this box and tab.
+    MoveTo { id: u64, tab: usize },
+    /// Out of their box (onto the auto-sort box or the bare desktop).
+    RemoveFromSource,
+}
+
+fn box_contains(f: &Fence, at: (f32, f32)) -> bool {
+    let h = if f.expanded { f.rect[3] } else { ROLLED_HEIGHT };
+    at.0 >= f.rect[0] && at.0 <= f.rect[0] + f.rect[2] && at.1 >= f.rect[1] && at.1 <= f.rect[1] + h
+}
+
+/// Where icons dropped at `at` (points) from box `from` go. A folder box under the point (not
+/// the source) wins when it shows a folder and `folders` is on (Windows only); otherwise the box
+/// under the point decides: the source, widgets and folder boxes ignore the drop, a plain box
+/// takes the items, the auto-sort box or the bare desktop take them out of their box (but the
+/// bare desktop does nothing while Windows' icons are hidden and no auto-sort box exists).
+pub(super) fn drop_items_decision(fences: &[Fence], from: u64, at: (f32, f32), hide_desktop_icons: bool, has_auto_box: bool, folders: bool) -> DropDecision {
+    let folder_box = fences.iter().find(|f| f.id != from && f.folder.is_some() && box_contains(f, at));
+    if folders {
+        if let Some(dir) = folder_box.and_then(|f| f.shown_folder().cloned()) {
+            return DropDecision::IntoFolder(dir);
+        }
+    }
+    let target = fences.iter().find(|f| box_contains(f, at)).map(|f| (f.id, f.auto_sort, f.widget.is_some() || f.folder.is_some(), f.sel_tab));
+    match target {
+        Some((id, _, _, _)) if id == from => DropDecision::Ignore,
+        Some((_, _, true, _)) => DropDecision::Ignore,
+        Some((id, false, false, tab)) => DropDecision::MoveTo { id, tab },
+        None if hide_desktop_icons && !has_auto_box => DropDecision::Ignore,
+        _ => DropDecision::RemoveFromSource,
+    }
+}
 
 /// What dropping icons on a folder icon does, from the held keys: Alt (or Ctrl+Shift) makes
 /// shortcuts (3), Ctrl copies (2), Shift moves (1), nothing is "like the desktop" (0).
@@ -287,5 +329,42 @@ mod tests {
         assert_eq!(next_page(2, 1, 3), 0);
         assert_eq!(next_page(0, -1, 3), 2);
         assert_eq!(next_page(1, 5, 3), 0);
+    }
+
+    fn fbox(id: u64, x: f32, auto: bool) -> Fence {
+        let mut f = Fence::default();
+        f.id = id;
+        f.rect = [x, 0.0, 100.0, 100.0];
+        f.auto_sort = auto;
+        f
+    }
+
+    #[test]
+    fn drop_items_branches() {
+        use DropDecision::*;
+        let mut folder = fbox(3, 300.0, false);
+        folder.folder = Some("C:\\Docs".into());
+        let mut widget = fbox(4, 400.0, false);
+        widget.widget = Some(crate::model::WidgetConfig { kind: "clock".into(), data: serde_json::json!({}) });
+        let mut plain = fbox(2, 100.0, false);
+        plain.sel_tab = 1;
+        let fences = vec![fbox(1, 0.0, false), plain, fbox(5, 200.0, true), folder, widget];
+        let d = |from, x, hide, auto, folders| drop_items_decision(&fences, from, (x, 50.0), hide, auto, folders);
+        // Onto the source itself, a widget, or a folder box without folder support: nothing.
+        assert_eq!(d(1, 50.0, false, true, true), Ignore);
+        assert_eq!(d(1, 450.0, false, true, true), Ignore);
+        assert_eq!(d(1, 350.0, false, true, false), Ignore);
+        // Onto a folder box: into its folder.
+        assert_eq!(d(1, 350.0, false, true, true), IntoFolder("C:\\Docs".into()));
+        // The folder box it came from is not a folder target (and ignores the drop).
+        assert_eq!(d(3, 350.0, false, true, true), Ignore);
+        // Onto a plain box: into it, in its selected tab; the edge counts as inside.
+        assert_eq!(d(1, 150.0, false, true, true), MoveTo { id: 2, tab: 1 });
+        // Onto the auto-sort box or the bare desktop: out of their box.
+        assert_eq!(d(1, 250.0, false, true, true), RemoveFromSource);
+        assert_eq!(d(1, 900.0, false, true, true), RemoveFromSource);
+        // Bare desktop with Windows' icons hidden and no auto-sort box: they stay.
+        assert_eq!(d(1, 900.0, true, false, true), Ignore);
+        assert_eq!(d(1, 900.0, true, true, true), RemoveFromSource);
     }
 }
