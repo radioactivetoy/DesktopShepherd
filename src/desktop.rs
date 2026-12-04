@@ -873,12 +873,20 @@ pub fn watch_show_desktop() {
         );
         storage_log(&format!("minimize watch: {:?}", min_hook.0));
 
-        // A window moved or resized by the person (drag ends): boxes it covered or uncovered.
+        // A window moved or resized by the person: while the drag lasts the windows are looked at
+        // often (a box it uncovers shows up to date at once), and once more when it ends.
+        unsafe extern "system" fn move_cb(_h: HWINEVENTHOOK, ev: u32, _hwnd: HWND, _o: i32, _c: i32, _t: u32, _ms: u32) {
+            let start = ev == windows::Win32::UI::WindowsAndMessaging::EVENT_SYSTEM_MOVESIZESTART;
+            if let Ok(mut d) = WINDOW_DRAG.lock() {
+                *d = start.then(std::time::Instant::now);
+            }
+            request_fullscreen_check();
+        }
         let move_hook = SetWinEventHook(
-            windows::Win32::UI::WindowsAndMessaging::EVENT_SYSTEM_MOVESIZEEND,
+            windows::Win32::UI::WindowsAndMessaging::EVENT_SYSTEM_MOVESIZESTART,
             windows::Win32::UI::WindowsAndMessaging::EVENT_SYSTEM_MOVESIZEEND,
             None,
-            Some(minimize_cb),
+            Some(move_cb),
             0,
             0,
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
@@ -1276,8 +1284,17 @@ pub fn poll_fullscreen() -> bool {
         changed |= *w != wins;
         *w = wins;
     }
+    // A window is being dragged: look again shortly (only while the drag lasts).
+    // (Never more than a minute, in case the end of the drag never comes.)
+    let dragging = WINDOW_DRAG.lock().ok().and_then(|d| *d).is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(60));
+    if dragging {
+        recheck_windows_after(std::time::Duration::from_millis(80));
+    }
     changed
 }
+
+/// The person is dragging or resizing a window (between move/size start and end).
+static WINDOW_DRAG: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
 
 /// Where other programs' windows are (pixels, visible frame), as last looked at by
 /// `poll_fullscreen`: a box they cover completely is not drawn (`rect_covered`).
