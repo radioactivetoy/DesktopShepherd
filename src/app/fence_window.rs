@@ -17,108 +17,13 @@ pub(super) fn fence_window(
     let mut dirty = false;
     let mut wake = false;
 
-    if debug_flag(0) && ctx.cumulative_pass_nr() % 120 == 0 {
-        storage::log_line(&format!(
-            "box {} causes: {:?} burst={:?} rect={:?}",
-            fence.id,
-            ctx.repaint_causes(),
-            st.burst.get(&fence.id),
-            ctx.input(|i| i.viewport().inner_rect)
-        ));
+    log_frame_debug(ctx, fence, st);
+    let (pointer_inside, any_down, showing_full) = update_hover_open(ctx, fence, st, expand_on_hover);
+    track_focus_and_size(ctx, fence, st);
+    if remember_box_rect(ctx, fence, st, any_down) {
+        dirty = true;
     }
-    if debug_flag(3) && ctx.input(|i| i.pointer.any_pressed() || i.pointer.any_released()) {
-        storage::log_line(&format!("box {} pointer pressed={} released={} at {:?} hovered_any={} dragged={:?}", fence.id, ctx.input(|i| i.pointer.any_pressed()), ctx.input(|i| i.pointer.any_released()), ctx.input(|i| i.pointer.interact_pos()), ctx.is_pointer_over_area(), ctx.dragged_id()));
-    }
-    // Hover-to-open for rolled-up boxes.
-    let pointer_inside = ctx.input(|i| i.pointer.has_pointer());
-    let any_down = ctx.input(|i| i.pointer.any_down());
-    if !fence.expanded && expand_on_hover {
-        let open = st.hover_open.contains(&fence.id);
-        if pointer_inside && !open {
-            st.hover_open.insert(fence.id);
-            ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(fence.rect[2], fence.rect[3])));
-            st.burst.insert(fence.id, 15);
-        } else if !pointer_inside && open && !any_down {
-            st.hover_open.remove(&fence.id);
-            ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(fence.rect[2], ROLLED_HEIGHT)));
-            st.burst.insert(fence.id, 15);
-        }
-    } else {
-        st.hover_open.remove(&fence.id);
-    }
-    let showing_full = fence.expanded || st.hover_open.contains(&fence.id);
-    // The mouse over this box (the box redraws when it enters and leaves).
-    if pointer_inside {
-        st.hot_boxes.insert(fence.id);
-    } else {
-        st.hot_boxes.remove(&fence.id);
-    }
-
-    // Native Windows 11 rounded corners matching the box's corner setting.
-    let want = fence.corner.round() as i32;
-    // Part of the desktop: clicking doesn't bring it forward; after typing in it, back down.
-    if ctx.input(|i| i.pointer.has_pointer()) {
-        st.hover_at.insert(fence.id, Instant::now());
-    }
-    let has_focus = ctx.input(|i| i.viewport().focused).unwrap_or(false);
-    if has_focus {
-        st.focused.insert(fence.id);
-    } else if st.focused.remove(&fence.id) {
-        if let Some(h) = st.hwnds.get(&fence.id) {
-            desktop::send_to_bottom(*h);
-        }
-    }
-    // After a size change, redraw a few frames so new areas are painted at once. (Moving needs
-    // no redraw: Windows moves the composed box as it is.)
-    if let Some(r) = ctx.input(|i| i.viewport().inner_rect) {
-        let resized = st.sizes.get(&fence.id).map(|o| (o.size() - r.size()).length() > 0.5).unwrap_or(true);
-        st.sizes.insert(fence.id, r);
-        if resized {
-            st.burst.insert(fence.id, 12);
-        }
-    }
-    if let Some(b) = st.burst.get_mut(&fence.id) {
-        if *b > 0 {
-            *b -= 1;
-            ctx.request_repaint_after(Duration::from_millis(16));
-        }
-    }
-    // The box draws its own rounded corners (with the glass behind them), so Windows must not
-    // re-round or outline the window: then the box looks exactly the same at rest as its
-    // see-through copy does while being dragged.
-    // (done by handle in show_fences, right after the box's frame)
-    let _ = want;
-
-    // Remember where the person moved or resized the box.
-    if !any_down {
-        if let Some(r) = ctx.input(|i| i.viewport().outer_rect) {
-            if let Some(nr) = fence_logic::remembered_rect(fence.rect, (r.min.x, r.min.y), (r.width(), r.height()), fence.expanded) {
-                fence.rect = nr;
-                dirty = true;
-                if st.moved_by_person.remove(&fence.id) {
-                    st.rebind.insert(fence.id);
-                }
-            }
-        }
-    }
-
-    // Files dragged in from another program (Explorer, 7-Zip...) join the current tab; ones not on
-    // the desktop yet are moved or copied there first (`Act::DropFiles`).
-    let dropped: Vec<String> = ctx.input(|i| {
-        i.raw.dropped_files.iter().filter_map(|f| f.path.as_ref().map(|p| p.to_string_lossy().to_string())).collect()
-    });
-    if !dropped.is_empty() && fence.widget.is_none() {
-        // What to do and where (a folder icon, or a folder box's folder), as the pointer showed.
-        #[cfg(windows)]
-        let (op, spot) = crate::droptarget::take_last_drop(fence.id).map(|(o, s)| (drop_op_code(o), s)).unwrap_or((0, None));
-        #[cfg(not(windows))]
-        let (op, spot): (u8, Option<Spot>) = (0, None);
-        match spot {
-            Some(Spot::Program(program)) => actions.push(Act::OpenWith { program, paths: dropped }),
-            Some(Spot::RecycleBin) => actions.push(Act::RecycleFiles(dropped)),
-            Some(Spot::Folder(dir)) => actions.push(Act::DropFiles { paths: dropped, to: fence.id, tab: fence.sel_tab, op, folder: Some(dir) }),
-            None => actions.push(Act::DropFiles { paths: dropped, to: fence.id, tab: fence.sel_tab, op, folder: fence.shown_folder().cloned() }),
-        }
+    if take_ole_drops(ctx, fence, actions) {
         wake = true;
     }
     // Files from another program are being dragged over this box: where in it (box points).
@@ -932,8 +837,135 @@ pub(super) fn fence_window(
         }
     });
 
-    // Files from another program over this box: tell the drop where they would go (the pointer
-    // then shows move / copy / shortcut for that place).
+    report_drop_target(fence, ole_hover, drop_folder);
+
+    (dirty, wake)
+}
+
+/// Debug logging (flags 0 and 3), only when switched on.
+fn log_frame_debug(ctx: &egui::Context, fence: &Fence, st: &UiState) {
+    if debug_flag(0) && ctx.cumulative_pass_nr() % 120 == 0 {
+        storage::log_line(&format!(
+            "box {} causes: {:?} burst={:?} rect={:?}",
+            fence.id,
+            ctx.repaint_causes(),
+            st.burst.get(&fence.id),
+            ctx.input(|i| i.viewport().inner_rect)
+        ));
+    }
+    if debug_flag(3) && ctx.input(|i| i.pointer.any_pressed() || i.pointer.any_released()) {
+        storage::log_line(&format!("box {} pointer pressed={} released={} at {:?} hovered_any={} dragged={:?}", fence.id, ctx.input(|i| i.pointer.any_pressed()), ctx.input(|i| i.pointer.any_released()), ctx.input(|i| i.pointer.interact_pos()), ctx.is_pointer_over_area(), ctx.dragged_id()));
+    }
+}
+
+/// Hover-to-open for rolled-up boxes. Returns (the mouse is over this box, a mouse button is down,
+/// the box shows its full size, i.e. is open or opened by hovering).
+fn update_hover_open(ctx: &egui::Context, fence: &Fence, st: &mut UiState, expand_on_hover: bool) -> (bool, bool, bool) {
+    let pointer_inside = ctx.input(|i| i.pointer.has_pointer());
+    let any_down = ctx.input(|i| i.pointer.any_down());
+    if !fence.expanded && expand_on_hover {
+        let open = st.hover_open.contains(&fence.id);
+        if pointer_inside && !open {
+            st.hover_open.insert(fence.id);
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(fence.rect[2], fence.rect[3])));
+            st.burst.insert(fence.id, 15);
+        } else if !pointer_inside && open && !any_down {
+            st.hover_open.remove(&fence.id);
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(fence.rect[2], ROLLED_HEIGHT)));
+            st.burst.insert(fence.id, 15);
+        }
+    } else {
+        st.hover_open.remove(&fence.id);
+    }
+    let showing_full = fence.expanded || st.hover_open.contains(&fence.id);
+    // The mouse over this box (the box redraws when it enters and leaves).
+    if pointer_inside {
+        st.hot_boxes.insert(fence.id);
+    } else {
+        st.hot_boxes.remove(&fence.id);
+    }
+    (pointer_inside, any_down, showing_full)
+}
+
+/// Keeps the hover time, the focus state and the size-change redraw burst of this box up to date.
+fn track_focus_and_size(ctx: &egui::Context, fence: &Fence, st: &mut UiState) {
+    // Part of the desktop: clicking doesn't bring it forward; after typing in it, back down.
+    if ctx.input(|i| i.pointer.has_pointer()) {
+        st.hover_at.insert(fence.id, Instant::now());
+    }
+    let has_focus = ctx.input(|i| i.viewport().focused).unwrap_or(false);
+    if has_focus {
+        st.focused.insert(fence.id);
+    } else if st.focused.remove(&fence.id) {
+        if let Some(h) = st.hwnds.get(&fence.id) {
+            desktop::send_to_bottom(*h);
+        }
+    }
+    // After a size change, redraw a few frames so new areas are painted at once. (Moving needs
+    // no redraw: Windows moves the composed box as it is.)
+    if let Some(r) = ctx.input(|i| i.viewport().inner_rect) {
+        let resized = st.sizes.get(&fence.id).map(|o| (o.size() - r.size()).length() > 0.5).unwrap_or(true);
+        st.sizes.insert(fence.id, r);
+        if resized {
+            st.burst.insert(fence.id, 12);
+        }
+    }
+    if let Some(b) = st.burst.get_mut(&fence.id) {
+        if *b > 0 {
+            *b -= 1;
+            ctx.request_repaint_after(Duration::from_millis(16));
+        }
+    }
+    // The box draws its own rounded corners (with the glass behind them), so Windows must not
+    // re-round or outline the window: then the box looks exactly the same at rest as its
+    // see-through copy does while being dragged.
+    // (done by handle in show_fences, right after the box's frame)
+}
+
+/// Remember where the person moved or resized the box. Returns true when the saved rectangle changed.
+fn remember_box_rect(ctx: &egui::Context, fence: &mut Fence, st: &mut UiState, any_down: bool) -> bool {
+    let mut dirty = false;
+    if !any_down {
+        if let Some(r) = ctx.input(|i| i.viewport().outer_rect) {
+            if let Some(nr) = fence_logic::remembered_rect(fence.rect, (r.min.x, r.min.y), (r.width(), r.height()), fence.expanded) {
+                fence.rect = nr;
+                dirty = true;
+                if st.moved_by_person.remove(&fence.id) {
+                    st.rebind.insert(fence.id);
+                }
+            }
+        }
+    }
+    dirty
+}
+
+/// Files dragged in from another program (Explorer, 7-Zip...) join the current tab; ones not on
+/// the desktop yet are moved or copied there first (`Act::DropFiles`). Returns true when the
+/// desktop should be re-read.
+fn take_ole_drops(ctx: &egui::Context, fence: &Fence, actions: &mut Vec<Act>) -> bool {
+    let dropped: Vec<String> = ctx.input(|i| {
+        i.raw.dropped_files.iter().filter_map(|f| f.path.as_ref().map(|p| p.to_string_lossy().to_string())).collect()
+    });
+    if !dropped.is_empty() && fence.widget.is_none() {
+        // What to do and where (a folder icon, or a folder box's folder), as the pointer showed.
+        #[cfg(windows)]
+        let (op, spot) = crate::droptarget::take_last_drop(fence.id).map(|(o, s)| (drop_op_code(o), s)).unwrap_or((0, None));
+        #[cfg(not(windows))]
+        let (op, spot): (u8, Option<Spot>) = (0, None);
+        match spot {
+            Some(Spot::Program(program)) => actions.push(Act::OpenWith { program, paths: dropped }),
+            Some(Spot::RecycleBin) => actions.push(Act::RecycleFiles(dropped)),
+            Some(Spot::Folder(dir)) => actions.push(Act::DropFiles { paths: dropped, to: fence.id, tab: fence.sel_tab, op, folder: Some(dir) }),
+            None => actions.push(Act::DropFiles { paths: dropped, to: fence.id, tab: fence.sel_tab, op, folder: fence.shown_folder().cloned() }),
+        }
+        return true;
+    }
+    false
+}
+
+/// Files from another program over this box: tell the drop where they would go (the pointer
+/// then shows move / copy / shortcut for that place).
+fn report_drop_target(fence: &Fence, ole_hover: Option<Pos2>, drop_folder: Option<Spot>) {
     #[cfg(windows)]
     if ole_hover.is_some() {
         use crate::droptarget::Target;
@@ -951,7 +983,5 @@ pub(super) fn fence_window(
         crate::droptarget::set_target(fence.id, target);
     }
     #[cfg(not(windows))]
-    let _ = drop_folder;
-
-    (dirty, wake)
+    let _ = (fence, ole_hover, drop_folder);
 }
