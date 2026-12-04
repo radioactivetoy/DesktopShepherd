@@ -132,14 +132,14 @@ smaller, so the debug build, which is opt-level 3, is fine for daily use.)
   Personalize window's "Widget settings" tab, opened from the box menu): **no buttons or edit
   views on the widgets themselves**, and no right-click menus inside them (the box menu takes the
   right-click). Widgets that need the desktop's items (search box) are
-  drawn in `src/app/mod.rs` (`search_widget`).
+  drawn in `src/app/search_ui.rs` (`search_widget`).
 - Box look (tint/blur/corners) → `host.rs` `Look` + `HostSystem::apply`; settings UI in
   `src/app/personalize.rs` (Personalize window, `show_personalize`).
 - Box look options (colour, border, fonts, text, icon size/spacing) → `Fence` fields in
   `model.rs`, drawing in `fence_view.rs`, Personalize window in `src/app/personalize.rs` (`show_personalize`, columns `look_left` / `look_right`).
 - Tabs by kind (auto-sort boxes and folder boxes with `kind_tabs`) → rules `CategoryRule` in
   `model.rs` (`Fence.categories` per box, None = `Settings.categories`; `Fence::rule_tabs()`),
-  grouping in `fence_view::visible_tabs`, editor `rules_editor` in `src/app/mod.rs`; built-in tab names are
+  grouping in `fence_view::visible_tabs`, editor `rules_editor` in `src/app/settings_pages.rs`; built-in tab names are
   translated only when drawn (`i18n::tab_name`), never in saved data.
 - Details view (`Fence.view`: 0 icons, 1 details) and Group by (`Fence.group_by`: 0 none, 1 type, 2 date, 3 name, 4 size) →
   `src/fence_layout.rs`: `layout_grid` gives every item's rectangle for both views (icons grid or one full-width row per
@@ -158,7 +158,7 @@ smaller, so the debug build, which is opt-level 3, is fine for daily use.)
   paused; drawn by `fence_layout::paint_box_picture` (rounded mesh, cover, dimmed by vertex colour); its average brightness (dim
   applied, `picture_brightness`) replaces the wallpaper reading for the box's adaptive text (`ink_pic` in `src/app/mod.rs`). Chooser:
   `picture_options` in `look_left` (file picker on its own thread, `boxpic::start_choose`).
-- Quick search → `src/search.rs` (ranking, unit tests) + `show_search` in `src/app/mod.rs`; the shortcut
+- Quick search → `src/search.rs` (ranking, unit tests) + `show_search` in `src/app/search_ui.rs`; the shortcut
   is in `runloop.rs` (`SEARCH_HOTKEYS`, `take_search_request`).
 - Drop shadow -> `src/shadow.rs`: separate click-through layered window under each box, only exists when `Fence.shadow` is on (synced from the box pass in `src/app/mod.rs`, restacked in `desktop::send_to_bottom`). Per-box size and intensity: `Fence.shadow_size` /
   `shadow_strength` (percent, default 100); Personalize "Depth" section shows them as 0..100 sliders
@@ -172,7 +172,7 @@ smaller, so the debug build, which is opt-level 3, is fine for daily use.)
   started 20 s after start, ~20 MB) keeps other programs' menu add-ons loaded; requests go by WM_COPYDATA,
   the menu is built ahead (`PrepareMenu`: mouse rests 0.4 s on an icon or right button down) so it opens at
   once; a new right-click closes an open menu first. The one-off `--shell-menu` helper is only a fallback.
-- Typing on the desktop → `runloop.rs` `set_typing_keys` + `src/app/mod.rs` `type_ahead`.
+- Typing on the desktop → `runloop.rs` `set_typing_keys` + `src/app/search_ui.rs` `type_ahead`.
 - Icon selection/drag/drop → `src/app/mod.rs` `fence_window`, `ghost::begin_icon_drag`; drag and drop with other
   programs (both ways, OLE) → `src/droptarget.rs`.
 - Monitor handling → `src/app/layout_plan.rs` (bind/relayout, `plan_monitor_boxes`; box menus are in `src/app/menus.rs`, e.g. `fence_menu`), `desktop::monitors`.
@@ -203,4 +203,5 @@ smaller, so the debug build, which is opt-level 3, is fine for daily use.)
 - App icon → `assets/icon` (ico built from the icon-1024 cut-out + `icon-small.svg` for ≤24 px), embedded by
   `build.rs` on MSVC (rc.exe); runtime HICONs from the PNGs (`src/appicon.rs`), tray icon from icon-32.png.
 - Pausing for full-screen apps / maximized windows / screen off or lock -> `desktop::poll_fullscreen`, `runloop::set_hotkeys_paused`, `runloop::display_asleep`, per-box check in `src/app/mod.rs` (`occ_rect`, `occluded`).
+- Files of `src/app/` beyond mod.rs: `toasts.rs` (undo / update / updates-ask / note toasts), `style.rs` (`setup_style`, accent colour, `make_tray`, `TrayCmd`, the `icon` glyph consts), `rename.rs` (F2 rename: `start_rename`, `finish_rename`, `show_rename`, `rename_in_place`), `file_actions.rs` (paste, delete, create new, undo, `selected_paths`, `item_menu_parts`, `item_homes`), `search_ui.rs` (quick search window, search / Recent widgets, type to jump), `settings_pages.rs` (Settings window pages, `rules_editor`), `fence_logic.rs` (small pure decision rules of the box window with unit tests: click selection, drop key mapping, icon size steps, paging, reorder, resize, page count).
 - Next suggested work: see "Improvement ideas" in `docs/STATUS.md`.

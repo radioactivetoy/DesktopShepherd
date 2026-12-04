@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 
 mod layout_plan;
 mod menus;
+mod fence_logic;
 mod file_actions;
 mod personalize;
 mod rename;
@@ -1531,10 +1532,9 @@ impl DeskApp {
                 self.page_hotkeys_set = true;
             }
             let step = crate::runloop::take_page_step() + std::mem::take(&mut self.ui.page_step);
-            let count = self.layout.fences.iter().map(|f| f.page.saturating_add(1)).max().unwrap_or(1).max(self.layout.current_page.saturating_add(1));
+            let count = fence_logic::page_count(self.layout.fences.iter().map(|f| f.page), self.layout.current_page);
             if step != 0 && count > 1 {
-                let cur = self.layout.current_page as i64;
-                self.layout.current_page = (cur + step as i64).rem_euclid(count as i64) as u32;
+                self.layout.current_page = fence_logic::next_page(self.layout.current_page, step, count);
                 self.mark_dirty();
             }
             self.ui.page_count = count;
@@ -2353,14 +2353,7 @@ fn fence_window(
     // Remember where the person moved or resized the box.
     if !any_down {
         if let Some(r) = ctx.input(|i| i.viewport().outer_rect) {
-            let mut nr = fence.rect;
-            nr[0] = r.min.x;
-            nr[1] = r.min.y;
-            nr[2] = r.width();
-            if fence.expanded {
-                nr[3] = r.height();
-            }
-            if nr.iter().zip(fence.rect.iter()).any(|(a, b)| (a - b).abs() > 0.5) && r.width() > 10.0 {
+            if let Some(nr) = fence_logic::remembered_rect(fence.rect, (r.min.x, r.min.y), (r.width(), r.height()), fence.expanded) {
                 fence.rect = nr;
                 dirty = true;
                 if st.moved_by_person.remove(&fence.id) {
@@ -2711,12 +2704,11 @@ fn fence_window(
             });
             if notches != 0.0 && ui.rect_contains_pointer(ui.max_rect()) {
                 st.zoom_wheel += notches;
-                const SIZES: [u32; 10] = [16, 24, 32, 40, 48, 56, 64, 80, 96, 128];
                 while st.zoom_wheel.abs() >= 1.0 {
                     let up = st.zoom_wheel > 0.0;
                     st.zoom_wheel -= if up { 1.0 } else { -1.0 };
                     let now = fence.icon_size;
-                    let next = if up { SIZES.iter().copied().find(|s| *s > now) } else { SIZES.iter().rev().copied().find(|s| *s < now) };
+                    let next = fence_logic::next_icon_size(now, up);
                     if let Some(s) = next {
                         fence.icon_size = s;
                         fence.icon_spacing = 0.0;
@@ -2748,8 +2740,7 @@ fn fence_window(
                 let back = ui.put(row, egui::Button::new(egui::RichText::new(label).size(12.5).color(crate::ink::text())).frame(false)).on_hover_text(t("Back (up one folder)"));
                 let side_back = ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Extra1)) && ui.rect_contains_pointer(a.content);
                 if back.clicked() || side_back {
-                    let up = std::path::Path::new(&now).parent().map(|p| p.to_string_lossy().to_string());
-                    let to = up.filter(|u| u.len() > root.trim_end_matches(['\\', '/']).len());
+                    let to = fence_logic::back_target(&root, &now);
                     actions.push(Act::Browse { id: fence.id, to });
                 }
             }
@@ -2775,11 +2766,10 @@ fn fence_window(
             let mut page_h = 0.0f32;
             let mut pages = 1usize;
             if paged {
-                let cols = ((content.width() / cell.x).floor() as usize).max(1);
-                let rows_fit = (((content.height() - 16.0) / cell.y).floor() as usize).max(1);
-                let per_page = rows_fit * cols;
-                pages = items.len().div_ceil(per_page).max(1);
-                page_h = rows_fit as f32 * cell.y;
+                let m = fence_logic::page_metrics(content.width(), content.height(), cell.x, cell.y, items.len());
+                let per_page = m.per_page;
+                pages = m.pages;
+                page_h = m.page_h;
                 if pages > 1 {
                     content.max.y = content.min.y + page_h;
                 }
@@ -2794,13 +2784,7 @@ fn fence_window(
                     let dy = ui.input(|i| i.raw_scroll_delta.y);
                     if dy != 0.0 {
                         let mut acc = ctx.data(|d| d.get_temp::<f32>(pid.with("acc"))).unwrap_or(0.0) + dy;
-                        if acc <= -30.0 {
-                            page_n += 1;
-                            acc = 0.0;
-                        } else if acc >= 30.0 {
-                            page_n = page_n.saturating_sub(1);
-                            acc = 0.0;
-                        }
+                        (page_n, acc) = fence_logic::wheel_page_step(page_n, acc);
                         ctx.data_mut(|d| d.insert_temp(pid.with("acc"), acc));
                     }
                 }
@@ -2952,14 +2936,8 @@ fn fence_window(
                         }
                         if resp.clicked() {
                             // Click: just this icon; Ctrl+click: add or remove it.
-                            if ui.input(|i| i.modifiers.ctrl) {
-                                if !st.selection.remove(key) {
-                                    st.selection.insert(key.clone());
-                                }
-                            } else {
-                                st.selection.clear();
-                                st.selection.insert(key.clone());
-                            }
+                            let ctrl = ui.input(|i| i.modifiers.ctrl);
+                            fence_logic::apply_click(&mut st.selection, key, ctrl);
                             st.selected = Some(it.path.clone());
                         }
                         // Drag icons into another box (or onto the desktop to take them out).
@@ -3021,7 +2999,7 @@ fn fence_window(
                                         // the desktop (Ctrl copies, Shift moves, Alt makes shortcuts).
                                         Spot::Folder(dir) => {
                                             let m = ui.input(|i| i.modifiers);
-                                            let op = if m.alt || (m.ctrl && m.shift) { 3 } else if m.ctrl { 2 } else if m.shift { 1 } else { 0 };
+                                            let op = fence_logic::drop_op_from_modifiers(m.alt, m.ctrl, m.shift);
                                             actions.push(Act::DropFiles { paths, to: from, tab: fence.sel_tab, op, folder: Some(dir) });
                                         }
                                         // Onto a program: it opens them.
@@ -3125,12 +3103,8 @@ fn fence_window(
                     }
                     if let Some(moving) = to_end {
                         if let Some(tab) = fence.tabs.get_mut(sel) {
-                            if let Some(pos) = tab.items.iter().position(|p| p.eq_ignore_ascii_case(&moving)) {
-                                if pos + 1 != tab.items.len() {
-                                    let p = tab.items.remove(pos);
-                                    tab.items.push(p);
-                                    dirty = true;
-                                }
+                            if fence_logic::move_to_end(&mut tab.items, &moving) {
+                                dirty = true;
                             }
                         }
                     }
@@ -3150,10 +3124,7 @@ fn fence_window(
                         if let (Some(from), Some(to)) = (from, to) {
                             if from != to {
                                 if let Some(tab) = fence.tabs.get_mut(sel) {
-                                    tab.items.retain(|p| !p.eq_ignore_ascii_case(&moving));
-                                    let pos = tab.items.iter().position(|p| p.eq_ignore_ascii_case(&target)).unwrap_or(tab.items.len());
-                                    let pos = if from < to { (pos + 1).min(tab.items.len()) } else { pos };
-                                    tab.items.insert(pos, moving);
+                                    fence_logic::apply_reorder(&mut tab.items, moving, &target, from < to);
                                     dirty = true;
                                 }
                             }
@@ -3194,8 +3165,7 @@ fn fence_window(
                     if let (Some((id, k, grab, start)), Some(c)) = (st.drag, desktop::cursor_points(ppp)) {
                         if id == fence.id && k == kind {
                             let d = c - grab;
-                            let mut w = if k & 1 != 0 { start.width() + d.x } else { start.width() };
-                            let mut h = if k & 2 != 0 { start.height() + d.y } else { start.height() };
+                            let (mut w, mut h) = fence_logic::grip_size(k, (start.width(), start.height()), (d.x, d.y));
                             // The moving edges snap to other boxes and the screen edges (Alt: freely).
                             if !ui.input(|i| i.modifiers.alt) {
                                 if let Some(s) = snap_targets(st, fence.id, ppp) {
@@ -3207,7 +3177,8 @@ fn fence_window(
                                     }
                                 }
                             }
-                            ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(w.max(120.0), h.max(60.0))));
+                            let (w, h) = fence_logic::resized_size(w, h);
+                            ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(w, h)));
                             st.burst.insert(fence.id, 6);
                             ctx.request_repaint();
                         }

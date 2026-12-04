@@ -1,7 +1,9 @@
 # Plan: split the very long functions in `src/app/mod.rs`
 
-*Written 2026-12-04. Not started. Line numbers are from that day (mod.rs = 5,580 lines) and will
+*Written 2026-12-04. Line numbers are from that day (mod.rs = 5,580 lines) and will
 drift: use the comment text in the code as the anchor, not the number.*
+
+**Progress: steps 1-4 of section 8 are done (mod.rs is now about 3,540 lines). Step 4 added `src/app/fence_logic.rs`; skipped from section 7: items 5 (`tab_drop_target`), 10 (ink/fade/look), 11 (`drop_items_decision`, `Layout::move_item`), 12 (`typed_command`) and the `parse_new_request`, `sync_step`, `desk_revision` parts of 13: each needs a bigger extraction.**
 
 ## Summary (for the owner)
 
