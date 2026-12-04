@@ -18,7 +18,7 @@ In the code a box is called a "fence" (type `Fence`) – the UI says "box".
    repaints; repaint only on input, data changes or a widget's `repaint_after`. Measure memory
    and CPU before/after big changes (see "Measuring"). Never start a new thread or create a new
    COM/WinRT object for every periodic reading (that leaked ~4.6 MB/h in Now playing); use one
-   long-lived helper: the shared `Poller` in `widgets.rs` or the media helper thread.
+   long-lived helper: the shared `Poller` in `widgets/poller.rs` or the media helper thread.
 3. **No web engine, no telemetry.** Online features are allowed since 2026-11-22 (owner's
    decision), on these terms: only for a feature the person turns on or adds (e.g. agenda links),
    with Windows' own WinHTTP (no extra network crates), on a background thread, never blocking the
@@ -126,9 +126,9 @@ smaller, so the debug build, which is opt-level 3, is fine for daily use.)
   loop sets it per box with `ink::set_accent` (the wallpaper's intense shade when the box takes its
   colours from the wallpaper).
 - Every visible text goes through `crate::i18n::t("English")` / `tf("… {} …", &[&x])` with
-  entries in all six tables of `src/i18n.rs` (ES, CA, FR, DE, IT, PT; a test checks every table has the same keys as ES). Dates:
+  entries in all six files `src/i18n/{es,ca,fr,de,it,pt}.rs` (ES, CA, FR, DE, IT, PT; a test checks every table has the same keys as ES). Dates:
   `i18n::long_date`, `month_year`, `weekday_short`…
-- New widget → `src/widgets.rs` (`REGISTRY`). Widget options go in `DeskWidget::settings` (shown in the
+- New widget → a new file `src/widgets/<name>.rs` plus one line in `REGISTRY` in `src/widgets/mod.rs`. Widget options go in `DeskWidget::settings` (shown in the
   Personalize window's "Widget settings" tab, opened from the box menu): **no buttons or edit
   views on the widgets themselves**, and no right-click menus inside them (the box menu takes the
   right-click). Widgets that need the desktop's items (search box) are
@@ -193,7 +193,7 @@ smaller, so the debug build, which is opt-level 3, is fine for daily use.)
   task instead of the Run entry, no desktop right-click entry, no built-in updater). Privacy policy: `docs/PRIVACY.md`.
 - Installer / uninstaller → `src/install.rs` (`--silent`, `--uninstall --silent`); build the setup file with `scripts\make-setup.ps1`.
 - Now playing volume, mute, sound output → `src/audio.rs` (Core Audio objects live on the media
-  helper thread in `widgets.rs`; the UI only reads `audio::current()` and sends commands).
+  helper thread in `widgets/media.rs`; the UI only reads `audio::current()` and sends commands).
 - Pages of boxes → `Fence.page`, `Layout.current_page`, page block in `update_inner` (`app.rs`).
 - Light or dark menus and settings → `src/theme.rs` (`Settings.theme`: 0 like Windows, 1 dark,
   2 light; use its palette functions in panel UI, not fixed colours; the panel pass in `host.rs`

@@ -5,7 +5,7 @@ v0.2.0-beta.1..5, v1.0.0-rc.1..3 before it).
 
 Unreleased: new widgets Recent files (`recent.rs`, face in `recent_widget` in `app.rs`) and Countdown
 (`countdown.rs`); the picture frame can show a folder as a slideshow (interval 1/5/15/60 min, random
-order; `slide_current` in `widgets.rs`); the clock has an analog face with an optional second hand.
+order; `slide_current` in `widgets/picture.rs`); the clock has an analog face with an optional second hand.
 All written without being able to see them live: build and unit tests pass, but the faces have not
 been looked at on screen yet, and the Choose button for the slideshow folder reuses the folder
 picker whose title says "Choose a folder for the box".
@@ -188,7 +188,7 @@ game paused the boxes; supervisor ~2 MB.
 
 Leak story: Now playing created a new thread and a new WinRT media manager every 2 s, which grew
 memory by ~4.6 MB/h (+26 MB in under 5 h). Fix: one long-lived helper thread with one manager.
-The same pattern is applied through the shared `Poller` in `widgets.rs` (laptop Wi-Fi/Bluetooth
+The same pattern is applied through the shared `Poller` in `widgets/poller.rs` (laptop Wi-Fi/Bluetooth
 every 30 s, drive space every 60 s): it runs only while a widget asks and sleeps otherwise. Rule
 for new code: never a new thread or new COM/WinRT object per periodic reading. Tools:
 `tools\profile_over_time.ps1` (memory, CPU, handles, GDI/USER objects, threads every N s to
@@ -353,7 +353,7 @@ egui font atlases, and the icon textures.
   fade_idle/opacity/delay). Virtual desktops (`src/vdesk.rs`: registry change notification;
   IVirtualDesktopManager moves our windows to the desktop shown; setting `link_vdesks` = page per
   desktop) — checked live with a temporary second desktop. Box title Off / Left / Top / Bottom.
-  Border drawn on the window edge (glass no longer shows outside it). Translations (`src/i18n.rs`,
+  Border drawn on the window edge (glass no longer shows outside it). Translations (`src/i18n/`,
   setting `language`, default automatic from GetUserDefaultUILanguage). GitHub Actions release
   workflow + portable mode.
 - New (2026-11-22): creating boxes anywhere. (1) Draw: `src/drawbox.rs`, a layered GDI window over

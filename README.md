@@ -287,13 +287,13 @@ or the workflow stops. The release holds the Setup, the Portable zip, `SHA256SUM
 | `src/app.rs` | application state, boxes UI, menus, settings, drag and drop |
 | `src/host.rs`, `src/d3d.rs` | DirectX / Windows composition box windows and the renderer |
 | `src/desktop.rs` | Win32 helpers: desktop scan, hide/show icons, monitors, z-order |
-| `src/widgets.rs` | widget registry (add new widgets here) |
+| `src/widgets/` | widget registry (`mod.rs`) and one file per widget (add new widgets here) |
 | `src/search.rs`, `src/snap.rs` | quick-search ranking and snapping |
 | `src/shellmenu.rs` | Windows' own context menu in a helper process |
 | `src/model.rs`, `src/storage.rs` | saved layout and settings, backups |
 | `src/install.rs` | built-in installer and uninstaller |
 | `src/audio.rs` | volume, mute and sound output for Now playing |
-| `src/i18n.rs` | English, Spanish, Catalan, French, German, Italian and Portuguese texts |
+| `src/i18n/` | English, Spanish, Catalan, French, German, Italian and Portuguese texts |
 
 More in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (processes, threads, rendering, every
 source file) and [docs/STATUS.md](docs/STATUS.md) (measurements, known issues, ideas).

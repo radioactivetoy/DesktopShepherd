@@ -1,0 +1,247 @@
+//! Desktop widgets: a box can show a widget instead of icons.
+//!
+//! Adding a new widget later = write one struct implementing `DeskWidget` and add one line to
+//! `REGISTRY`. Each widget keeps its own saved state in a free-form JSON value, so the layout
+//! file never needs a format change, and a widget only repaints when it asks to (`repaint_after`),
+//! so idle widgets cost nothing.
+
+use crate::i18n::{t, tf};
+use egui::{self, Color32, Pos2, Sense, Stroke, Ui};
+use serde_json::{json, Value};
+use std::time::Duration;
+mod agenda_widget;
+mod calendar;
+mod clock;
+mod computer;
+mod media;
+mod netinfo;
+mod note;
+mod picture;
+mod poller;
+mod sketch;
+mod sysmon;
+mod todo;
+
+pub(crate) use media::media_wake;
+pub(crate) use poller::Poller;
+
+use agenda_widget::Agenda;
+use calendar::Calendar;
+use clock::Clock;
+use computer::Laptop;
+use media::Media;
+use note::Note;
+use picture::Picture;
+use sketch::Sketch;
+use sysmon::SysMon;
+use todo::Todo;
+
+#[derive(Default)]
+pub struct WidgetOutput {
+    /// The widget's saved data changed: save the layout.
+    pub changed: bool,
+    /// Ask to be drawn again after this long (a clock); `None` = only on input.
+    pub repaint_after: Option<Duration>,
+}
+
+pub trait DeskWidget {
+    fn ui(&self, ui: &mut Ui, data: &mut Value) -> WidgetOutput;
+    /// Whether the widget has options for the settings window (Personalize > Widget settings).
+    fn has_settings(&self) -> bool {
+        false
+    }
+    /// The widget's options, drawn in the settings window. Returns true if `data` changed.
+    fn settings(&self, _ui: &mut Ui, _data: &mut Value) -> bool {
+        false
+    }
+}
+
+pub struct WidgetKind {
+    pub id: &'static str,
+    pub label: &'static str,
+    /// A Segoe Fluent Icons glyph shown in menus.
+    pub icon: char,
+    pub default_size: [f32; 2],
+    pub make: fn() -> Box<dyn DeskWidget>,
+}
+
+pub const REGISTRY: &[WidgetKind] = &[
+    WidgetKind { id: "clock", label: "Clock", icon: '\u{E823}', default_size: [260.0, 130.0], make: || Box::new(Clock) },
+    WidgetKind { id: "note", label: "Sticky note", icon: '\u{E70B}', default_size: [280.0, 220.0], make: || Box::new(Note) },
+    WidgetKind { id: "sketch", label: "Drawing pad", icon: '\u{E70F}', default_size: [360.0, 280.0], make: || Box::new(Sketch) },
+    WidgetKind { id: "sysmon", label: "System monitor", icon: '\u{E9D9}', default_size: [310.0, 270.0], make: || Box::new(SysMon) },
+    // (Saved as "laptop": it began as "Laptop status".)
+    WidgetKind { id: "laptop", label: "Computer", icon: '\u{E7F8}', default_size: [300.0, 210.0], make: || Box::new(Laptop) },
+    WidgetKind { id: "media", label: "Now playing", icon: '\u{E8D6}', default_size: [360.0, 140.0], make: || Box::new(Media) },
+    WidgetKind { id: "weather", label: "Weather", icon: '\u{E706}', default_size: [340.0, 330.0], make: || Box::new(crate::weather::Weather) },
+    WidgetKind { id: "timer", label: "Timer", icon: '\u{E916}', default_size: [260.0, 190.0], make: || Box::new(crate::timer::Timer) },
+    WidgetKind { id: "calendar", label: "Calendar", icon: '\u{E787}', default_size: [290.0, 270.0], make: || Box::new(Calendar) },
+    WidgetKind { id: "todo", label: "To-do list", icon: '\u{E73A}', default_size: [290.0, 280.0], make: || Box::new(Todo) },
+    WidgetKind { id: "agenda", label: "Agenda (online calendars)", icon: '\u{E8BF}', default_size: [320.0, 300.0], make: || Box::new(Agenda) },
+    WidgetKind { id: "picture", label: "Picture frame", icon: '\u{EB9F}', default_size: [320.0, 240.0], make: || Box::new(Picture) },
+    // Drawn by the box itself (it needs the icon cache): see `recent_widget` in app.rs.
+    WidgetKind { id: "recent", label: "Recent files", icon: '\u{E81C}', default_size: [300.0, 300.0], make: || Box::new(crate::recent::Recent) },
+    WidgetKind { id: "countdown", label: "Countdown", icon: '\u{E7C1}', default_size: [260.0, 200.0], make: || Box::new(crate::countdown::Countdown) },
+    WidgetKind { id: "quotes", label: "Stocks & currency", icon: '\u{E9D2}', default_size: [300.0, 240.0], make: || Box::new(crate::quotes::Quotes) },
+    // Drawn by the box itself (it needs the desktop's icons): see `search_widget` in app.rs.
+    WidgetKind { id: "search", label: "Search box", icon: '\u{E721}', default_size: [380.0, 280.0], make: || Box::new(Nothing) },
+];
+
+
+pub fn find(id: &str) -> Option<&'static WidgetKind> {
+    REGISTRY.iter().find(|k| k.id == id)
+}
+
+
+fn data_bool(data: &Value, key: &str, default: bool) -> bool {
+    data.get(key).and_then(|v| v.as_bool()).unwrap_or(default)
+}
+
+// ---- Shared look options (accent colour, text size) ----------------------------------------------
+
+/// "#RRGGBB" to a colour.
+fn parse_hex(s: &str) -> Option<Color32> {
+    let h = s.strip_prefix('#')?;
+    if h.len() != 6 {
+        return None;
+    }
+    let v = u32::from_str_radix(h, 16).ok()?;
+    Some(Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8))
+}
+
+/// The widget's accent colour (`data["accent"]`, "#RRGGBB"), or `default` when none is chosen.
+/// The widget's accent: the one picked for it, else the box's wallpaper shade (when the box takes
+/// its colours from the wallpaper), else `default`.
+pub fn widget_accent(data: &Value, default: Color32) -> Color32 {
+    data.get("accent").and_then(|v| v.as_str()).and_then(parse_hex).unwrap_or_else(|| crate::ink::accent_or(default))
+}
+
+/// Whether the person picked an accent colour for this widget.
+pub fn has_accent(data: &Value) -> bool {
+    data.get("accent").and_then(|v| v.as_str()).and_then(parse_hex).is_some()
+}
+
+/// The widget's text scale (`data["text_scale"]`: 0.85, 1.0, 1.15 or 1.3; missing = 1.0).
+pub fn text_scale(data: &Value) -> f32 {
+    data.get("text_scale").and_then(|v| v.as_f64()).map(|v| (v as f32).clamp(0.5, 2.0)).unwrap_or(1.0)
+}
+
+/// Text on an accent-coloured fill: `normal` unless the accent is light, then dark.
+fn on_accent(accent: Color32, normal: Color32) -> Color32 {
+    let lum = 0.2126 * accent.r() as f32 + 0.7152 * accent.g() as f32 + 0.0722 * accent.b() as f32;
+    if lum > 150.0 {
+        Color32::from_gray(20)
+    } else {
+        normal
+    }
+}
+
+const ACCENT_SWATCHES: [[u8; 3]; 10] = [
+    [70, 140, 230],  // blue
+    [40, 190, 190],  // teal
+    [90, 200, 110],  // green
+    [170, 215, 70],  // lime
+    [255, 205, 60],  // yellow
+    [255, 150, 60],  // orange
+    [235, 80, 80],   // red
+    [240, 110, 170], // pink
+    [160, 110, 235], // purple
+    [245, 245, 245], // white
+];
+
+/// "Accent colour": Default, ten swatches and a colour picker. Returns true if `data` changed.
+pub fn accent_setting(ui: &mut Ui, data: &mut Value) -> bool {
+    let mut changed = false;
+    let current = data.get("accent").and_then(|v| v.as_str()).and_then(parse_hex);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(t("Accent colour"));
+        if ui.selectable_label(current.is_none(), t("Default")).clicked() && current.is_some() {
+            if let Some(o) = data.as_object_mut() {
+                o.remove("accent");
+            }
+            changed = true;
+        }
+        for [r, g, b] in ACCENT_SWATCHES {
+            let c = Color32::from_rgb(r, g, b);
+            let (rect, resp) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), Sense::click());
+            ui.painter().circle_filled(rect.center(), 7.5, c);
+            if current == Some(c) {
+                ui.painter().circle_stroke(rect.center(), 9.0, Stroke::new(1.5_f32, ui.visuals().text_color()));
+            }
+            if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                data["accent"] = json!(format!("#{r:02X}{g:02X}{b:02X}"));
+                changed = true;
+            }
+        }
+        let mut rgb = current.map(|c| [c.r(), c.g(), c.b()]).unwrap_or([70, 140, 230]);
+        if egui::color_picker::color_edit_button_srgb(ui, &mut rgb).changed() {
+            data["accent"] = json!(format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2]));
+            changed = true;
+        }
+    });
+    changed
+}
+
+/// "Text size": Small / Normal / Large / Extra large. Returns true if `data` changed.
+pub fn text_size_setting(ui: &mut Ui, data: &mut Value) -> bool {
+    let mut changed = false;
+    let cur = text_scale(data);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(t("Text size"));
+        for (v, label) in [(0.85_f32, t("Small")), (1.0, t("Normal")), (1.15, t("Large")), (1.3, t("Extra large"))] {
+            if ui.selectable_label((cur - v).abs() < 0.01, label).clicked() && (cur - v).abs() >= 0.01 {
+                if (v - 1.0).abs() < 0.01 {
+                    if let Some(o) = data.as_object_mut() {
+                        o.remove("text_scale");
+                    }
+                } else {
+                    data["text_scale"] = json!(v);
+                }
+                changed = true;
+            }
+        }
+    });
+    changed
+}
+
+/// The "Look" block at the top of a widget's settings: accent colour (when the widget has
+/// highlight colours) and text size.
+pub fn look_settings(ui: &mut Ui, data: &mut Value, with_accent: bool) -> bool {
+    let mut changed = false;
+    ui.label(egui::RichText::new(t("Look")).strong());
+    if with_accent {
+        changed |= accent_setting(ui, data);
+    }
+    changed |= text_size_setting(ui, data);
+    ui.separator();
+    changed
+}
+
+
+// ---- (search box placeholder) -------------------------------------------------------------
+
+struct Nothing;
+
+impl DeskWidget for Nothing {
+    fn ui(&self, _ui: &mut Ui, _data: &mut Value) -> WidgetOutput {
+        WidgetOutput::default()
+    }
+}
+
+
+fn arrow_button(ui: &mut Ui, glyph: &str, sc: f32) -> bool {
+    ui.add(egui::Button::new(egui::RichText::new(glyph).size(20.0 * sc).color(crate::ink::strong())).frame(false)).clicked()
+}
+
+#[cfg(test)]
+mod netinfo_probe {
+    /// Prints this PC's connection as the widgets would show it. Run by hand.
+    #[test]
+    #[ignore]
+    fn show_local_connection() {
+        println!("connection: {:?}", super::netinfo::read_local_address());
+        println!("name: {} | windows: {} | running for: {}", super::computer::computer_name(), super::computer::windows_version(), super::computer::uptime_text());
+        println!("bluetooth devices: {:?}", super::computer::read_bt_devices());
+        println!("addresses: {:?}", super::netinfo::read_addresses());
+    }
+}
