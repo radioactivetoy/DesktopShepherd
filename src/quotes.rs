@@ -1,0 +1,361 @@
+//! The "Stocks & currency" widget. Prices come from Yahoo Finance's chart address (works without
+//! an account; unofficial, may be delayed or stop working). Opt-in: nothing is asked until the
+//! person has added the widget and typed symbols. Only the symbols they chose are sent, nothing
+//! about the person. All downloads go through `net` on the shared `Poller` thread (never the UI
+//! thread), only while a widget shows, every 15/30/60 minutes (setting), the symbols one after the
+//! other with a short pause, at most 10. After a failed round the next try waits longer.
+
+use crate::i18n::{t, tf};
+use crate::widgets::{look_settings, text_scale, DeskWidget, Poller, WidgetOutput};
+use egui::{Color32, Pos2, Sense, Ui};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+pub const MAX_SYMBOLS: usize = 10;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Quote {
+    pub symbol: String,
+    pub name: String,
+    pub price: f64,
+    pub prev_close: Option<f64>,
+    pub currency: String,
+}
+
+#[derive(Default)]
+struct State {
+    quotes: HashMap<String, Quote>,
+    /// The symbols the last round asked for, and the ones the widgets want now.
+    fetched_for: Vec<String>,
+    wanted: Vec<String>,
+    interval: Duration,
+    next_due: Option<Instant>,
+    fails: u32,
+    /// The last round got nothing at all.
+    unavailable: bool,
+    updated: Option<chrono::DateTime<chrono::Local>>,
+}
+
+static STATE: Mutex<Option<State>> = Mutex::new(None);
+static POLL: Poller = Poller::new();
+
+/// A symbol as Yahoo wants it: letters, digits and . - ^ = only (stocks "SAN.MC", currencies
+/// "EURUSD=X", indexes "^GSPC"); None for anything else.
+pub fn clean_symbol(s: &str) -> Option<String> {
+    let s = s.trim().to_uppercase();
+    let ok = !s.is_empty() && s.chars().count() <= 20 && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '^' | '='));
+    ok.then_some(s)
+}
+
+/// The quote in a chart answer (`chart.result[0].meta`); None if it isn't one.
+pub fn parse_chart(body: &str) -> Option<Quote> {
+    let v: Value = serde_json::from_str(body).ok()?;
+    let meta = v.get("chart")?.get("result")?.get(0)?.get("meta")?;
+    let price = meta.get("regularMarketPrice")?.as_f64()?;
+    let prev = meta.get("chartPreviousClose").and_then(|v| v.as_f64()).or_else(|| meta.get("previousClose").and_then(|v| v.as_f64()));
+    let text = |k: &str| meta.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let name = [text("shortName"), text("longName")].into_iter().find(|n| !n.is_empty()).unwrap_or_default();
+    Some(Quote { symbol: text("symbol"), name, price, prev_close: prev.filter(|p| *p > 0.0), currency: text("currency") })
+}
+
+/// The change since the previous close, in percent.
+pub fn change_pct(price: f64, prev: Option<f64>) -> Option<f64> {
+    prev.filter(|p| *p > 0.0).map(|p| (price - p) / p * 100.0)
+}
+
+/// Decimals for a price: 4 for currency pairs ("…=X"), 2 otherwise.
+pub fn decimals(symbol: &str) -> usize {
+    if symbol.to_uppercase().ends_with("=X") {
+        4
+    } else {
+        2
+    }
+}
+
+/// "+1.23 %" / "−0.40 %" (a real minus sign).
+pub fn change_text(pct: f64) -> String {
+    let r = (pct * 100.0).round() / 100.0;
+    if r == 0.0 {
+        "0.00 %".to_string()
+    } else if r > 0.0 {
+        format!("+{r:.2} %")
+    } else {
+        format!("\u{2212}{:.2} %", -r)
+    }
+}
+
+fn price_text(q: &Quote, symbol: &str) -> String {
+    let p = format!("{:.*}", decimals(symbol), q.price);
+    if q.currency.is_empty() {
+        p
+    } else {
+        format!("{p} {}", q.currency)
+    }
+}
+
+/// One reading round (called by the poller thread about once a minute; it only does something
+/// when a round is due).
+fn job() {
+    let (symbols, interval) = {
+        let Ok(g) = STATE.lock() else { return };
+        let Some(s) = g.as_ref() else { return };
+        let due = s.next_due.map(|d| Instant::now() >= d).unwrap_or(true);
+        if s.wanted.is_empty() || (!due && s.fetched_for == s.wanted) {
+            return;
+        }
+        (s.wanted.clone(), s.interval)
+    };
+    let mut got: Vec<(String, Option<Quote>)> = Vec::new();
+    for (i, sym) in symbols.iter().enumerate() {
+        if i > 0 {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        let url = format!("https://query1.finance.yahoo.com/v8/finance/chart/{}?range=1d&interval=1d", crate::net::url_encode(sym));
+        let q = crate::net::fetch(&url, 200 * 1024, Duration::from_secs(20), false).ok().and_then(|b| parse_chart(&String::from_utf8_lossy(&b)));
+        got.push((sym.clone(), q));
+    }
+    let any = got.iter().any(|(_, q)| q.is_some());
+    if let Ok(mut g) = STATE.lock() {
+        if let Some(s) = g.as_mut() {
+            for (sym, q) in got {
+                if let Some(q) = q {
+                    s.quotes.insert(sym, q);
+                }
+            }
+            s.fetched_for = symbols;
+            if any {
+                s.fails = 0;
+                s.unavailable = false;
+                s.updated = Some(chrono::Local::now());
+                s.next_due = Some(Instant::now() + interval);
+            } else {
+                // Nothing came: try again after 2, 4, 8 ... minutes (at most the interval or an hour).
+                s.fails = s.fails.saturating_add(1);
+                s.unavailable = true;
+                let wait = Duration::from_secs(120u64.saturating_mul(1 << s.fails.min(5))).min(interval.max(Duration::from_secs(120))).min(Duration::from_secs(3600));
+                s.next_due = Some(Instant::now() + wait);
+            }
+        }
+    }
+}
+
+fn symbols_of(data: &Value) -> Vec<(String, String)> {
+    data.get("symbols")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|e| {
+                    let sym = clean_symbol(e.get("symbol")?.as_str()?)?;
+                    Some((sym, e.get("name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string()))
+                })
+                .take(MAX_SYMBOLS)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn interval_minutes(data: &Value) -> u64 {
+    match data.get("interval").and_then(|v| v.as_u64()) {
+        Some(30) => 30,
+        Some(60) => 60,
+        _ => 15,
+    }
+}
+
+pub struct Quotes;
+
+impl DeskWidget for Quotes {
+    fn ui(&self, ui: &mut Ui, data: &mut Value) -> WidgetOutput {
+        let sc = text_scale(data);
+        let syms = symbols_of(data);
+        let show_pct = data.get("pct").and_then(|v| v.as_bool()).unwrap_or(true);
+        let rect = ui.max_rect();
+        let out = WidgetOutput { changed: false, repaint_after: Some(Duration::from_secs(60)) };
+        if syms.is_empty() {
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new(t("Right-click here and choose \"Widget settings…\" to add symbols.")).size(13.0 * sc).color(crate::ink::gray(220)));
+            return out;
+        }
+        // Tell the helper what to read (it starts reading only now, while the widget shows).
+        let (quotes, unavailable, updated) = {
+            let Ok(mut g) = STATE.lock() else { return out };
+            let s = g.get_or_insert_with(Default::default);
+            s.wanted = syms.iter().map(|x| x.0.clone()).collect();
+            s.interval = Duration::from_secs(interval_minutes(data) * 60);
+            (s.quotes.clone(), s.unavailable, s.updated)
+        };
+        POLL.ask("quotes", Duration::from_secs(60), job);
+        let green = crate::ink::adapt(Color32::from_rgb(100, 210, 120));
+        let red = crate::ink::adapt(Color32::from_rgb(240, 100, 95));
+        let p = ui.painter_at(rect);
+        let row_h = 24.0 * sc;
+        let footer_h = 16.0 * sc;
+        let mut y = rect.min.y + 2.0;
+        for (sym, label) in &syms {
+            if y + row_h + footer_h > rect.max.y + 1.0 {
+                break;
+            }
+            let row = egui::Rect::from_min_size(Pos2::new(rect.min.x, y), egui::vec2(rect.width(), row_h));
+            y += row_h;
+            let q = quotes.get(sym);
+            let dim = unavailable;
+            let text_col = if dim { crate::ink::faint() } else { crate::ink::text() };
+            let mut x = row.max.x - 6.0;
+            if let Some(q) = q {
+                if show_pct {
+                    if let Some(pct) = change_pct(q.price, q.prev_close) {
+                        let col = if dim { crate::ink::faint() } else if pct >= 0.0 { green } else { red };
+                        let r = p.text(Pos2::new(x, row.center().y), egui::Align2::RIGHT_CENTER, change_text(pct), egui::FontId::proportional(12.5 * sc), col);
+                        x = r.min.x - 10.0;
+                    }
+                }
+                let r = p.text(Pos2::new(x, row.center().y), egui::Align2::RIGHT_CENTER, price_text(q, sym), egui::FontId::proportional(13.5 * sc), text_col);
+                x = r.min.x - 10.0;
+            } else {
+                let r = p.text(Pos2::new(x, row.center().y), egui::Align2::RIGHT_CENTER, "–", egui::FontId::proportional(13.5 * sc), crate::ink::faint());
+                x = r.min.x - 10.0;
+            }
+            let name = if !label.is_empty() {
+                label.clone()
+            } else {
+                q.map(|q| q.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| sym.clone())
+            };
+            let mut job = egui::text::LayoutJob::simple_singleline(name, egui::FontId::proportional(13.5 * sc), text_col);
+            job.wrap.max_width = (x - row.min.x - 8.0).max(20.0);
+            job.wrap.max_rows = 1;
+            job.wrap.break_anywhere = true;
+            job.wrap.overflow_character = Some('…');
+            let g = p.layout_job(job);
+            p.galley(Pos2::new(row.min.x + 6.0, row.center().y - g.size().y / 2.0), g, text_col);
+        }
+        let footer = if unavailable {
+            t("prices unavailable right now").to_string()
+        } else if let Some(u) = updated {
+            tf("updated {}", &[&u.format("%H:%M")])
+        } else {
+            t("Loading prices…").to_string()
+        };
+        p.text(Pos2::new(rect.min.x + 6.0, (y + 4.0).min(rect.max.y - footer_h / 2.0)), egui::Align2::LEFT_TOP, footer, egui::FontId::proportional(11.0 * sc), crate::ink::faint());
+        ui.allocate_rect(rect, Sense::hover());
+        out
+    }
+
+    fn has_settings(&self) -> bool {
+        true
+    }
+
+    fn settings(&self, ui: &mut Ui, data: &mut Value) -> bool {
+        let mut changed = false;
+        changed |= look_settings(ui, data, false);
+        ui.label(egui::RichText::new(t("Symbols (stocks like MSFT or SAN.MC, currencies like EURUSD=X, indexes like ^GSPC)")).strong());
+        let mut remove: Option<usize> = None;
+        for (i, (sym, name)) in symbols_of(data).iter().enumerate() {
+            ui.horizontal(|ui| {
+                if ui.small_button(t("Remove")).clicked() {
+                    remove = Some(i);
+                }
+                ui.label(if name.is_empty() { sym.clone() } else { format!("{name}  ({sym})") });
+            });
+        }
+        if let Some(i) = remove {
+            if let Some(arr) = data.get_mut("symbols").and_then(|v| v.as_array_mut()) {
+                if i < arr.len() {
+                    arr.remove(i);
+                    changed = true;
+                }
+            }
+        }
+        let count = symbols_of(data).len();
+        if count < MAX_SYMBOLS {
+            let sid = ui.make_persistent_id("quotes-add");
+            let mut sym: String = ui.ctx().data(|d| d.get_temp(sid)).unwrap_or_default();
+            let mut name: String = ui.ctx().data(|d| d.get_temp(sid.with("name"))).unwrap_or_default();
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut sym).hint_text(t("Symbol")).desired_width(110.0));
+                ui.add(egui::TextEdit::singleline(&mut name).hint_text(t("Name (optional)")).desired_width(150.0));
+                name.truncate(name.char_indices().nth(24).map(|x| x.0).unwrap_or(name.len()));
+                if ui.add_enabled(clean_symbol(&sym).is_some(), egui::Button::new(t("Add"))).clicked() {
+                    if let Some(s) = clean_symbol(&sym) {
+                        let entry = json!({ "symbol": s, "name": name.trim() });
+                        match data.get_mut("symbols").and_then(|v| v.as_array_mut()) {
+                            Some(a) => a.push(entry),
+                            None => data["symbols"] = json!([entry]),
+                        }
+                        changed = true;
+                        sym.clear();
+                        name.clear();
+                    }
+                }
+            });
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(sid, sym);
+                d.insert_temp(sid.with("name"), name);
+            });
+        }
+        ui.add_space(6.0);
+        let cur = interval_minutes(data);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(t("Update prices every"));
+            for m in [15u64, 30, 60] {
+                if ui.selectable_label(cur == m, tf("{} min", &[&m])).clicked() && cur != m {
+                    data["interval"] = json!(m);
+                    changed = true;
+                }
+            }
+        });
+        let mut pct = data.get("pct").and_then(|v| v.as_bool()).unwrap_or(true);
+        if ui.checkbox(&mut pct, t("Show change in %")).changed() {
+            data["pct"] = json!(pct);
+            changed = true;
+        }
+        ui.add_space(4.0);
+        ui.label(egui::RichText::new(t("Prices come from Yahoo Finance (unofficial, may be delayed or stop working). For information only.")).weak());
+        changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = r#"{"chart":{"result":[{"meta":{"currency":"USD","symbol":"EURUSD=X","regularMarketPrice":1.0832,"regularMarketTime":1796417129,"longName":"EUR/USD","shortName":"EUR/USD","chartPreviousClose":1.0821}}],"error":null}}"#;
+
+    #[test]
+    fn parses_a_chart_answer() {
+        let q = parse_chart(SAMPLE).unwrap();
+        assert_eq!(q.symbol, "EURUSD=X");
+        assert_eq!(q.name, "EUR/USD");
+        assert_eq!(q.currency, "USD");
+        assert!((q.price - 1.0832).abs() < 1e-9);
+        assert_eq!(q.prev_close, Some(1.0821));
+        // previousClose is used when chartPreviousClose is missing.
+        let q = parse_chart(r#"{"chart":{"result":[{"meta":{"regularMarketPrice":10.0,"previousClose":8.0}}]}}"#).unwrap();
+        assert_eq!(q.prev_close, Some(8.0));
+        assert!(parse_chart(r#"{"chart":{"result":null,"error":{"code":"Not Found"}}}"#).is_none());
+        assert!(parse_chart("not json").is_none());
+    }
+
+    #[test]
+    fn change_and_decimals() {
+        assert_eq!(decimals("EURUSD=X"), 4);
+        assert_eq!(decimals("MSFT"), 2);
+        let pct = change_pct(110.0, Some(100.0)).unwrap();
+        assert_eq!(change_text(pct), "+10.00 %");
+        assert_eq!(change_text(change_pct(99.6, Some(100.0)).unwrap()), "\u{2212}0.40 %");
+        assert_eq!(change_text(0.0), "0.00 %");
+        assert!(change_pct(1.0, None).is_none());
+        assert!(change_pct(1.0, Some(0.0)).is_none());
+    }
+
+    #[test]
+    fn symbols_are_cleaned() {
+        assert_eq!(clean_symbol(" san.mc "), Some("SAN.MC".to_string()));
+        assert_eq!(clean_symbol("^gspc"), Some("^GSPC".to_string()));
+        assert_eq!(clean_symbol("EURUSD=X"), Some("EURUSD=X".to_string()));
+        assert!(clean_symbol("a/b").is_none());
+        assert!(clean_symbol("").is_none());
+        assert!(clean_symbol("A B").is_none());
+    }
+}

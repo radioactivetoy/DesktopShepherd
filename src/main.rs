@@ -4,6 +4,7 @@
 mod agenda;
 mod countdown;
 mod recent;
+mod quotes;
 mod audio;
 mod apps;
 mod i18n;

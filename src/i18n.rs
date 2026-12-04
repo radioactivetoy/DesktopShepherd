@@ -864,6 +864,17 @@ pub static ES: &[(&str, &str)] = &[
     ("Nothing opened recently", "Nada abierto recientemente"),
     ("Recent files", "Archivos recientes"),
     ("Countdown", "Cuenta atrás"),
+    ("Stocks & currency", "Bolsa y divisas"),
+    ("Right-click here and choose \"Widget settings…\" to add symbols.", "Haz clic derecho aquí y elige «Ajustes del widget…» para añadir símbolos."),
+    ("prices unavailable right now", "precios no disponibles ahora mismo"),
+    ("updated {}", "actualizado {}"),
+    ("Loading prices…", "Cargando precios…"),
+    ("Symbols (stocks like MSFT or SAN.MC, currencies like EURUSD=X, indexes like ^GSPC)", "Símbolos (acciones como MSFT o SAN.MC, divisas como EURUSD=X, índices como ^GSPC)"),
+    ("Symbol", "Símbolo"),
+    ("Name (optional)", "Nombre (opcional)"),
+    ("Update prices every", "Actualizar precios cada"),
+    ("Show change in %", "Mostrar el cambio en %"),
+    ("Prices come from Yahoo Finance (unofficial, may be delayed or stop working). For information only.", "Los precios vienen de Yahoo Finance (no oficial; pueden llegar con retraso o dejar de funcionar). Solo a título informativo."),
 ];
 
 pub static CA: &[(&str, &str)] = &[
@@ -1437,6 +1448,17 @@ pub static CA: &[(&str, &str)] = &[
     ("Nothing opened recently", "Res obert recentment"),
     ("Recent files", "Fitxers recents"),
     ("Countdown", "Compte enrere"),
+    ("Stocks & currency", "Borsa i divises"),
+    ("Right-click here and choose \"Widget settings…\" to add symbols.", "Fes clic dret aquí i tria «Paràmetres del giny…» per afegir símbols."),
+    ("prices unavailable right now", "preus no disponibles ara mateix"),
+    ("updated {}", "actualitzat {}"),
+    ("Loading prices…", "Carregant preus…"),
+    ("Symbols (stocks like MSFT or SAN.MC, currencies like EURUSD=X, indexes like ^GSPC)", "Símbols (accions com MSFT o SAN.MC, divises com EURUSD=X, índexs com ^GSPC)"),
+    ("Symbol", "Símbol"),
+    ("Name (optional)", "Nom (opcional)"),
+    ("Update prices every", "Actualitza els preus cada"),
+    ("Show change in %", "Mostra el canvi en %"),
+    ("Prices come from Yahoo Finance (unofficial, may be delayed or stop working). For information only.", "Els preus vénen de Yahoo Finance (no oficial; poden arribar amb retard o deixar de funcionar). Només a títol informatiu."),
 ];
 
 pub static FR: &[(&str, &str)] = &[
@@ -2010,6 +2032,17 @@ pub static FR: &[(&str, &str)] = &[
     ("Nothing opened recently", "Rien d'ouvert récemment"),
     ("Recent files", "Fichiers récents"),
     ("Countdown", "Compte à rebours"),
+    ("Stocks & currency", "Bourse et devises"),
+    ("Right-click here and choose \"Widget settings…\" to add symbols.", "Faites un clic droit ici et choisissez « Réglages du widget… » pour ajouter des symboles."),
+    ("prices unavailable right now", "cours indisponibles pour le moment"),
+    ("updated {}", "mis à jour {}"),
+    ("Loading prices…", "Chargement des cours…"),
+    ("Symbols (stocks like MSFT or SAN.MC, currencies like EURUSD=X, indexes like ^GSPC)", "Symboles (actions comme MSFT ou SAN.MC, devises comme EURUSD=X, indices comme ^GSPC)"),
+    ("Symbol", "Symbole"),
+    ("Name (optional)", "Nom (facultatif)"),
+    ("Update prices every", "Actualiser les cours toutes les"),
+    ("Show change in %", "Afficher la variation en %"),
+    ("Prices come from Yahoo Finance (unofficial, may be delayed or stop working). For information only.", "Les cours viennent de Yahoo Finance (non officiel ; ils peuvent être différés ou cesser de fonctionner). À titre indicatif uniquement."),
 ];
 
 pub static DE: &[(&str, &str)] = &[
@@ -2583,6 +2616,17 @@ pub static DE: &[(&str, &str)] = &[
     ("Nothing opened recently", "Zuletzt nichts geöffnet"),
     ("Recent files", "Zuletzt verwendete Dateien"),
     ("Countdown", "Countdown"),
+    ("Stocks & currency", "Aktien und Währungen"),
+    ("Right-click here and choose \"Widget settings…\" to add symbols.", "Hier rechts klicken und „Widget-Einstellungen…“ wählen, um Symbole hinzuzufügen."),
+    ("prices unavailable right now", "Kurse derzeit nicht verfügbar"),
+    ("updated {}", "aktualisiert {}"),
+    ("Loading prices…", "Kurse werden geladen…"),
+    ("Symbols (stocks like MSFT or SAN.MC, currencies like EURUSD=X, indexes like ^GSPC)", "Symbole (Aktien wie MSFT oder SAN.MC, Währungen wie EURUSD=X, Indizes wie ^GSPC)"),
+    ("Symbol", "Symbol"),
+    ("Name (optional)", "Name (optional)"),
+    ("Update prices every", "Kurse aktualisieren alle"),
+    ("Show change in %", "Änderung in % anzeigen"),
+    ("Prices come from Yahoo Finance (unofficial, may be delayed or stop working). For information only.", "Die Kurse stammen von Yahoo Finance (inoffiziell, evtl. verzögert oder irgendwann nicht mehr verfügbar). Nur zur Information."),
 ];
 
 pub static IT: &[(&str, &str)] = &[
@@ -3156,6 +3200,17 @@ pub static IT: &[(&str, &str)] = &[
     ("Nothing opened recently", "Nulla aperto di recente"),
     ("Recent files", "File recenti"),
     ("Countdown", "Conto alla rovescia"),
+    ("Stocks & currency", "Borsa e valute"),
+    ("Right-click here and choose \"Widget settings…\" to add symbols.", "Fai clic destro qui e scegli «Impostazioni del widget…» per aggiungere simboli."),
+    ("prices unavailable right now", "prezzi non disponibili al momento"),
+    ("updated {}", "aggiornato {}"),
+    ("Loading prices…", "Caricamento dei prezzi…"),
+    ("Symbols (stocks like MSFT or SAN.MC, currencies like EURUSD=X, indexes like ^GSPC)", "Simboli (azioni come MSFT o SAN.MC, valute come EURUSD=X, indici come ^GSPC)"),
+    ("Symbol", "Simbolo"),
+    ("Name (optional)", "Nome (facoltativo)"),
+    ("Update prices every", "Aggiorna i prezzi ogni"),
+    ("Show change in %", "Mostra la variazione in %"),
+    ("Prices come from Yahoo Finance (unofficial, may be delayed or stop working). For information only.", "I prezzi provengono da Yahoo Finance (non ufficiale; possono essere in ritardo o smettere di funzionare). Solo a scopo informativo."),
 ];
 
 pub static PT: &[(&str, &str)] = &[
@@ -3729,6 +3784,17 @@ pub static PT: &[(&str, &str)] = &[
     ("Nothing opened recently", "Nada aberto recentemente"),
     ("Recent files", "Ficheiros recentes"),
     ("Countdown", "Contagem decrescente"),
+    ("Stocks & currency", "Bolsa e moedas"),
+    ("Right-click here and choose \"Widget settings…\" to add symbols.", "Clique com o botão direito aqui e escolha «Definições do widget…» para adicionar símbolos."),
+    ("prices unavailable right now", "preços indisponíveis neste momento"),
+    ("updated {}", "atualizado {}"),
+    ("Loading prices…", "A carregar preços…"),
+    ("Symbols (stocks like MSFT or SAN.MC, currencies like EURUSD=X, indexes like ^GSPC)", "Símbolos (ações como MSFT ou SAN.MC, moedas como EURUSD=X, índices como ^GSPC)"),
+    ("Symbol", "Símbolo"),
+    ("Name (optional)", "Nome (opcional)"),
+    ("Update prices every", "Atualizar preços a cada"),
+    ("Show change in %", "Mostrar a variação em %"),
+    ("Prices come from Yahoo Finance (unofficial, may be delayed or stop working). For information only.", "Os preços vêm do Yahoo Finance (não oficial; podem chegar com atraso ou deixar de funcionar). Apenas a título informativo."),
 ];
 
 #[cfg(test)]

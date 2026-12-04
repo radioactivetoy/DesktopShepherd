@@ -150,6 +150,7 @@ Create a widget from a box's "New" menu, or draw one anywhere.
 | Picture frame | PNG or JPEG, fit or fill; or a slideshow of all the pictures in a folder (changes every 1, 5, 15 or 60 minutes, optional random order) |
 | Recent files | The files and folders you opened lately (Windows' own recent list), newest first, with how long ago; click to open. Read locally, nothing leaves the PC |
 | Countdown | Up to five dates with a title ("12 days", "Tomorrow", "Today"); optional hours. Set in the widget settings |
+| Stocks & currency | Prices and the change since yesterday for the stocks, currencies and indexes you type in (for example MSFT, EURUSD=X, ^GSPC), from Yahoo Finance every 15, 30 or 60 minutes. Off until you add the widget and symbols; only the symbols are sent. Unofficial source, for information only |
 | Search box | A quick search of your desktop, right in a box |
 
 Widgets stay clean: no buttons or menus on them. Their options are in the box's right-click

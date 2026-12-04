@@ -56,6 +56,7 @@ pub const REGISTRY: &[WidgetKind] = &[
     // Drawn by the box itself (it needs the icon cache): see `recent_widget` in app.rs.
     WidgetKind { id: "recent", label: "Recent files", icon: '\u{E81C}', default_size: [300.0, 300.0], make: || Box::new(crate::recent::Recent) },
     WidgetKind { id: "countdown", label: "Countdown", icon: '\u{E7C1}', default_size: [260.0, 200.0], make: || Box::new(crate::countdown::Countdown) },
+    WidgetKind { id: "quotes", label: "Stocks & currency", icon: '\u{E9D2}', default_size: [300.0, 240.0], make: || Box::new(crate::quotes::Quotes) },
     // Drawn by the box itself (it needs the desktop's icons): see `search_widget` in app.rs.
     WidgetKind { id: "search", label: "Search box", icon: '\u{E721}', default_size: [380.0, 280.0], make: || Box::new(Nothing) },
 ];
@@ -2295,7 +2296,7 @@ static LAPTOP_POLL: Poller = Poller::new();
 /// widget keeps asking (`ask`, called when the widget draws) and sleeps without waking once no
 /// widget has asked for a while. (A new thread for every reading — what the media widget used to
 /// do every 2 s — slowly grew memory inside Windows' services.)
-struct Poller {
+pub(crate) struct Poller {
     asked: std::sync::Mutex<Option<std::time::Instant>>,
     wake: std::sync::Mutex<bool>,
     cv: std::sync::Condvar,
@@ -2303,12 +2304,12 @@ struct Poller {
 }
 
 impl Poller {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Poller { asked: std::sync::Mutex::new(None), wake: std::sync::Mutex::new(false), cv: std::sync::Condvar::new(), started: std::sync::atomic::AtomicBool::new(false) }
     }
 
     /// A widget wants fresh readings: start the thread the first time, wake it if it was asleep.
-    fn ask(&'static self, name: &'static str, every: Duration, job: fn()) {
+    pub(crate) fn ask(&'static self, name: &'static str, every: Duration, job: fn()) {
         use std::sync::atomic::Ordering;
         // Leak test: read 100 times as often.
         let every = if crate::leak_test("poller") { every / 100 } else { every };

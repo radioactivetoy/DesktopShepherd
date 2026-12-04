@@ -9,6 +9,9 @@ order; `slide_current` in `widgets.rs`); the clock has an analog face with an op
 All written without being able to see them live: build and unit tests pass, but the faces have not
 been looked at on screen yet, and the Choose button for the slideshow folder reuses the folder
 picker whose title says "Choose a folder for the box".
+Stocks & currency (`quotes.rs`): Yahoo chart address (v8, no account) through `net` on the shared `Poller`;
+the live answer format was checked by hand (200, no special User-Agent needed) but the widget face has
+not been seen on screen.
 
 Release process in short: the workflow (`.github/workflows/release.yml`: read-only build job +
 separate publish job, actions pinned to SHAs, Rust 1.100.0) stops if the tag does not equal the

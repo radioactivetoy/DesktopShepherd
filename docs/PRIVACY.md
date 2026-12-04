@@ -26,6 +26,7 @@ service needs to answer:
 | Feature | Connects to | What is sent |
 |---|---|---|
 | **Weather widget** | Open-Meteo (open-meteo.com) | The place you chose for the forecast (its coordinates), and the place name you type when searching for it. |
+| **Stocks & currency widget** (only once you add it and type symbols) | Yahoo Finance (query1.finance.yahoo.com), every 15, 30 or 60 minutes while the widget is shown | The symbols you chose (for example MSFT or EURUSD=X). Nothing else about you; like any website, Yahoo sees your internet address. |
 | **Agenda widget** | The calendar links you add (for example a Google or Outlook calendar link) | A normal request for that calendar. The link must be https. |
 | **Internet address** (System monitor, off by default) | api.ipify.org, at most every 30 minutes | A plain request. Like any website, the service sees your internet address in order to reply with it. |
 | **Update checks** (off by default; not in the Microsoft Store version, which the Store updates) | GitHub (github.com) | A request for the latest release. When you choose to install it, the setup file, its checksum list and the list's signature are downloaded from GitHub and checked on your PC. |
