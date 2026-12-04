@@ -172,7 +172,7 @@ impl DeskWidget for Quotes {
         let syms = symbols_of(data);
         let show_pct = data.get("pct").and_then(|v| v.as_bool()).unwrap_or(true);
         let rect = ui.max_rect();
-        let out = WidgetOutput { changed: false, repaint_after: Some(Duration::from_secs(60)) };
+        let mut out = WidgetOutput { changed: false, repaint_after: Some(Duration::from_secs(60)) };
         if syms.is_empty() {
             ui.add_space(6.0);
             ui.label(egui::RichText::new(t("Right-click here and choose \"Widget settings…\" to add symbols.")).size(13.0 * sc).color(crate::ink::gray(220)));
@@ -187,6 +187,10 @@ impl DeskWidget for Quotes {
             (s.quotes.clone(), s.unavailable, s.updated)
         };
         POLL.ask("quotes", Duration::from_secs(60), job);
+        // Still waiting for the first answer: look again soon, so the prices show as soon as they come.
+        if quotes.is_empty() && !unavailable {
+            out.repaint_after = Some(Duration::from_secs(2));
+        }
         let green = crate::ink::adapt(Color32::from_rgb(100, 210, 120));
         let red = crate::ink::adapt(Color32::from_rgb(240, 100, 95));
         let p = ui.painter_at(rect);

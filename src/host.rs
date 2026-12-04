@@ -669,6 +669,10 @@ pub struct Host {
     applied: Option<([u8; 4], [u32; 4], u32, [u32; 2])>,
     /// The whole box's opacity last asked for (fading when the mouse is away).
     opacity: f32,
+    /// Where the box last was while shown normally (pixels), and until when it is being put back
+    /// there after another program minimized it (Windows may restore it to its parked bar).
+    last_rect: Option<RECT>,
+    unmin_until: Option<std::time::Instant>,
 }
 
 impl Drop for Host {
@@ -954,7 +958,7 @@ impl HostSystem {
                 size: [rect_px[2].max(1) as u32, rect_px[3].max(1) as u32],
                 glass,
                 next: None,
-                applied: None, opacity: 1.0,
+                applied: None, opacity: 1.0, last_rect: None, unmin_until: None,
             })
         }
     }
@@ -1253,11 +1257,33 @@ impl HostSystem {
                 // without taking the focus, and don't read the parked size and place as if the
                 // person had moved it (that would save it there).
                 let _ = ShowWindow(h.hwnd, SW_SHOWNOACTIVATE);
+                // Windows (or the program that minimized it) may still restore it to the parked
+                // bar: put it back where it last was, and keep doing so for a few seconds.
+                if let Some(r) = h.last_rect {
+                    let _ = SetWindowPos(h.hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+                h.unmin_until = Some(std::time::Instant::now() + std::time::Duration::from_secs(3));
+                crate::runloop::wake_after(std::time::Duration::from_millis(250));
                 crate::desktop::send_to_bottom(h.hwnd.0 as isize);
                 crate::storage::log_line(&format!("box {id} was minimized by another program: shown again"));
                 return false;
             }
             let _ = GetWindowRect(h.hwnd, &mut wr);
+            if let Some(until) = h.unmin_until {
+                if std::time::Instant::now() < until {
+                    if let Some(r) = h.last_rect {
+                        if (r.left, r.top, r.right, r.bottom) != (wr.left, wr.top, wr.right, wr.bottom) {
+                            let _ = SetWindowPos(h.hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                            crate::runloop::wake_after(std::time::Duration::from_millis(250));
+                            return false;
+                        }
+                    }
+                    crate::runloop::wake_after(std::time::Duration::from_millis(500));
+                } else {
+                    h.unmin_until = None;
+                }
+            }
+            h.last_rect = Some(wr);
             let (w, ht) = ((wr.right - wr.left).max(1) as u32, (wr.bottom - wr.top).max(1) as u32);
             let now = std::time::Instant::now();
             let applied = (look.tint, look.radii.map(|r| (r * ppp).to_bits()), look.blur.to_bits(), [w, ht]);
