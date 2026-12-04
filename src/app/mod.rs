@@ -253,6 +253,32 @@ struct TabsData {
     runs: Vec<Vec<(usize, String)>>,
 }
 
+/// Adaptive text: what was decided per box (by box id) and what it was decided for.
+#[derive(Default)]
+struct InkCache {
+    /// Does the box draw dark ink now.
+    dark: HashMap<u64, bool>,
+    /// The rectangle (pixels) the decision was made for.
+    rects: HashMap<u64, [i32; 4]>,
+    /// The wallpaper reading (backdrop generation) its text colour was chosen for. A box that
+    /// was hidden (other page, covered, screen off) when the wallpaper changed is re-checked when shown.
+    gen: HashMap<u64, u64>,
+    /// The picture brightness (thousandths, None = no picture) its text colour was chosen for.
+    pic: HashMap<u64, Option<i32>>,
+    /// The night-look darkening (percent) its text colour was chosen for.
+    night: HashMap<u64, u8>,
+}
+
+impl InkCache {
+    /// Forget the dark/rect/generation decisions (adaptive text switched off). The picture and
+    /// night readings are kept, as they always were.
+    fn clear_decisions(&mut self) {
+        self.dark.clear();
+        self.rects.clear();
+        self.gen.clear();
+    }
+}
+
 
 pub struct DeskApp {
     layout: Layout,
@@ -373,17 +399,9 @@ pub struct DeskApp {
     started_at: Instant,
     /// The accent setting last applied.
     accent_applied: Option<bool>,
-    /// Adaptive text: per box, does it draw dark ink now; the rectangle (pixels) and wallpaper
-    /// generation the decision was made for; the setting last applied.
-    ink_dark: HashMap<u64, bool>,
-    ink_rects: HashMap<u64, [i32; 4]>,
-    /// Per box: the wallpaper reading (backdrop generation) its text colour was chosen for. A box that
-    /// was hidden (other page, covered, screen off) when the wallpaper changed is re-checked when shown.
-    ink_gen: HashMap<u64, u64>,
-    /// Per box: the picture brightness (thousandths, None = no picture) its text colour was chosen for.
-    ink_pic: HashMap<u64, Option<i32>>,
-    /// Per box: the night-look darkening (percent) its text colour was chosen for.
-    ink_night: HashMap<u64, u8>,
+    /// Adaptive text decisions per box (see `InkCache`).
+    ink: InkCache,
+    /// The adaptive-text setting last applied.
     ink_applied: Option<bool>,
     /// OneDrive sync: the shared file's time we last wrote or loaded, and when it was checked.
     sync_seen: Option<std::time::SystemTime>,
@@ -681,11 +699,7 @@ impl DeskApp {
             pending_checked: false,
             started_at: Instant::now(),
             accent_applied: None,
-            ink_dark: HashMap::new(),
-            ink_rects: HashMap::new(),
-            ink_gen: HashMap::new(),
-            ink_pic: HashMap::new(),
-            ink_night: HashMap::new(),
+            ink: InkCache::default(),
             ink_applied: None,
             sync_seen: None,
             sync_check_at: Instant::now() - Duration::from_secs(60),
@@ -1107,7 +1121,7 @@ impl DeskApp {
                         let c = match (fence.wallpaper_tint, fence.wall_rgb) {
                             // White text on the box: a deeper shade of the wallpaper's colour keeps it
                             // readable (a light colour under white text washes it out).
-                            (true, Some([r, g, b])) if !(self.layout.settings.auto_ink && self.ink_dark.get(&fence.id).copied().unwrap_or(false)) => {
+                            (true, Some([r, g, b])) if !(self.layout.settings.auto_ink && self.ink.dark.get(&fence.id).copied().unwrap_or(false)) => {
                                 [(r as f32 * 0.5) as u8, (g as f32 * 0.5) as u8, (b as f32 * 0.5) as u8]
                             }
                             (true, Some(rgb)) => rgb,
@@ -1143,11 +1157,11 @@ impl DeskApp {
                 let pic_sig = pic_bright.map(|b| (b * 1000.0).round() as i32);
                 if self.layout.settings.auto_ink && (hosts.has_glass() || pic_bright.is_some()) {
                     let px = [(rect[0] * sc).round() as i32, (rect[1] * sc).round() as i32, ((rect[0] + rect[2]) * sc).round() as i32, ((rect[1] + rect[3]) * sc).round() as i32];
-                    let was = self.ink_dark.get(&id).copied();
-                    if was.is_none() || self.ink_gen.get(&id) != Some(&ink_gen_now) || self.ink_rects.get(&id) != Some(&px) || self.ink_pic.get(&id) != Some(&pic_sig) || self.ink_night.get(&id) != Some(&night_dim) {
+                    let was = self.ink.dark.get(&id).copied();
+                    if was.is_none() || self.ink.gen.get(&id) != Some(&ink_gen_now) || self.ink.rects.get(&id) != Some(&px) || self.ink.pic.get(&id) != Some(&pic_sig) || self.ink.night.get(&id) != Some(&night_dim) {
                         let prev = was.unwrap_or(false);
-                        self.ink_pic.insert(id, pic_sig);
-                        self.ink_night.insert(id, night_dim);
+                        self.ink.pic.insert(id, pic_sig);
+                        self.ink.night.insert(id, night_dim);
                         // At night the darker, stronger tint sits between the wallpaper and the text:
                         // the brightness the text sits on is the wallpaper's seen through that tint.
                         let under_tint = |b: f32| {
@@ -1171,12 +1185,12 @@ impl DeskApp {
                         if debug_flag(1) {
                             storage::log_line(&format!("ink: box {id} {px:?} brightness {:?} dark {now}", crate::backdrop::brightness(px)));
                         }
-                        self.ink_rects.insert(id, px);
-                        self.ink_dark.insert(id, now);
-                        self.ink_gen.insert(id, ink_gen_now);
+                        self.ink.rects.insert(id, px);
+                        self.ink.dark.insert(id, now);
+                        self.ink.gen.insert(id, ink_gen_now);
                         ink_force = was.is_some() && was != Some(now);
                     }
-                    dark = self.ink_dark.get(&id).copied().unwrap_or(false);
+                    dark = self.ink.dark.get(&id).copied().unwrap_or(false);
                 }
                 crate::ink::set(dark);
                 // Widgets in a box coloured from the wallpaper use the same intense shade as its highlight.

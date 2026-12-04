@@ -473,9 +473,7 @@ impl DeskApp {
             if self.ink_applied != Some(on) {
                 crate::backdrop::set_enabled(on);
                 if !on {
-                    self.ink_dark.clear();
-                    self.ink_rects.clear();
-                    self.ink_gen.clear();
+                    self.ink.clear_decisions();
                 }
                 self.redraw_all = true;
                 self.ink_applied = Some(on);
