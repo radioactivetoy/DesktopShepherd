@@ -1280,15 +1280,14 @@ pub fn poll_fullscreen() -> bool {
         changed |= *c != mon;
         *c = mon;
     }
-    let wins = other_window_rects();    if let Ok(mut w) = WINDOWS.lock() {
+    // While a window is being dragged or resized every box draws as usual, so whatever the drag
+    // uncovers is already up to date (a paused clock would jump); covered boxes pause again when
+    // it ends. (Never more than a minute, in case the end of the drag never comes.)
+    let dragging = WINDOW_DRAG.lock().ok().and_then(|d| *d).is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(60));
+    let wins = if dragging { Vec::new() } else { other_window_rects() };
+    if let Ok(mut w) = WINDOWS.lock() {
         changed |= *w != wins;
         *w = wins;
-    }
-    // A window is being dragged: look again shortly (only while the drag lasts).
-    // (Never more than a minute, in case the end of the drag never comes.)
-    let dragging = WINDOW_DRAG.lock().ok().and_then(|d| *d).is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(60));
-    if dragging {
-        recheck_windows_after(std::time::Duration::from_millis(80));
     }
     changed
 }
