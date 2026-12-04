@@ -495,7 +495,6 @@ pub struct Monitor {
 /// (then top to bottom). Index = role (0 main, 1 second, ...).
 pub fn monitors() -> Vec<Monitor> {
     use egui::{Pos2, Rect};
-    #[allow(unused_mut)]
     let mut out: Vec<Monitor> = Vec::new();
     #[cfg(windows)]
     unsafe {
@@ -1123,7 +1122,6 @@ pub fn window_rect_px(hwnd: isize) -> Option<[i32; 4]> {
 
 /// The usable area (without the taskbar) of every monitor, in pixels: left, top, right, bottom.
 pub fn work_areas_px() -> Vec<[i32; 4]> {
-    #[allow(unused_mut)]
     let mut out: Vec<[i32; 4]> = Vec::new();
     #[cfg(windows)]
     unsafe {
@@ -1853,7 +1851,6 @@ fn shell_name(name: &str) -> String {
     if let Some(n) = NAMES.lock().ok().and_then(|m| m.as_ref().and_then(|m| m.get(name).cloned())) {
         return n;
     }
-    #[allow(unused_mut)]
     let mut shown = String::new();
     #[cfg(windows)]
     unsafe {

@@ -627,7 +627,7 @@ fn create_menu(ui: &mut egui::Ui, actions: &mut Vec<Act>) -> bool {
     close
 }
 
-fn tab_menu(ui: &mut egui::Ui, fence: &mut Fence, tab: usize, st: &mut UiState, _ctx_for_box: &egui::Context) -> (bool, bool) {
+fn tab_menu(ui: &mut egui::Ui, fence: &mut Fence, tab: usize, st: &mut UiState) -> (bool, bool) {
     let mut dirty = false;
     let mut close = false;
     if row(ui, icon::RENAME, t("Rename tab"), None, true).clicked() {
@@ -763,7 +763,7 @@ impl DeskApp {
         }
     }
 
-    /// The menu's contents (same for the DirectX and the GL window).
+    /// The menu's contents (same for the DirectX windows).
     #[allow(clippy::too_many_arguments)]
     fn menu_body(
         &mut self,
@@ -813,7 +813,7 @@ impl DeskApp {
                     }
                     MenuTarget::Tab(id, t) => {
                         if let Some(f) = self.layout.fences.iter_mut().find(|f| f.id == id) {
-                            let (d, c) = tab_menu(ui, f, t, &mut self.ui, root_ctx);
+                            let (d, c) = tab_menu(ui, f, t, &mut self.ui);
                             *dirty |= d;
                             *close |= c;
                         } else {

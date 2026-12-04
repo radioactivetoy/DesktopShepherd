@@ -96,13 +96,7 @@ fn read_session(s: &windows::Media::Control::GlobalSystemMediaTransportControlsS
             reader.LoadAsync(size).ok()?.get().ok()?;
             let mut buf = vec![0u8; size as usize];
             reader.ReadBytes(&mut buf).ok()?;
-            let mut reader = image::ImageReader::new(std::io::Cursor::new(&buf[..])).with_guessed_format().ok()?;
-            let mut limits = image::Limits::default();
-            limits.max_image_width = Some(16384);
-            limits.max_image_height = Some(16384);
-            limits.max_alloc = Some(512 * 1024 * 1024);
-            reader.limits(limits);
-            let img = reader.decode().ok()?.thumbnail(256, 256).to_rgba8();
+            let img = crate::imaging::decode_bytes_limited(&buf).ok()?.thumbnail(256, 256).to_rgba8();
             let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
             Some((key, std::sync::Arc::new(ci)))
         })(),

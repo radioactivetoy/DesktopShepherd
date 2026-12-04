@@ -26,6 +26,7 @@ mod desktop;
 mod fence_view;
 mod fence_layout;
 mod boxpic;
+mod imaging;
 mod ghost;
 mod icons;
 mod import_original;

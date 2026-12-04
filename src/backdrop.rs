@@ -306,14 +306,7 @@ struct Thumb {
 
 fn load_thumb(path: &std::path::Path) -> Option<Thumb> {
     let bytes = std::fs::read(path).ok()?;
-    // Size limits stop a tiny file that claims a gigantic picture from eating the memory.
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(&bytes[..])).with_guessed_format().ok()?;
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(16384);
-    limits.max_image_height = Some(16384);
-    limits.max_alloc = Some(512 * 1024 * 1024);
-    reader.limits(limits);
-    let img = reader.decode().ok()?;
+    let img = crate::imaging::decode_bytes_limited(&bytes).ok()?;
     drop(bytes);
     let (iw, ih) = (img.width() as f32, img.height() as f32);
     // Keep only the small thumbnail: the full picture is dropped at once.

@@ -501,3 +501,103 @@ pub(super) fn sanitize(layout: &mut Layout) {
         }
     }
 }
+
+#[cfg(test)]
+mod sanitize_tests {
+    use super::*;
+
+    fn layout_with(f: Fence) -> Layout {
+        // Version 3 so the old-version migrations stay out of the way.
+        Layout { version: 3, next_id: 1, fences: vec![f], ..Default::default() }
+    }
+
+    fn fence(id: u64, tabs: Vec<Vec<&str>>) -> Fence {
+        let mut f = Fence { id, ..Fence::default() };
+        f.tabs = tabs.into_iter().enumerate().map(|(i, items)| Tab { name: format!("T{i}"), items: items.into_iter().map(String::from).collect() }).collect();
+        f
+    }
+
+    #[test]
+    fn sanitize_clamps_odd_values() {
+        let mut f = fence(1, vec![vec![]]);
+        f.page = 500;
+        f.shadow_size = 9000;
+        f.shadow_strength = 0;
+        f.icon_size = 1;
+        f.corner = 500.0;
+        f.border_style = 9;
+        f.bg_dim = 200;
+        f.rect = [10.0, 10.0, -50.0, 1.0e9];
+        f.sel_tab = 7;
+        let mut l = layout_with(f);
+        l.current_page = 1234;
+        sanitize(&mut l);
+        let f = &l.fences[0];
+        assert_eq!(f.page, 99);
+        assert_eq!(l.current_page, 99);
+        assert_eq!(f.shadow_size, 400);
+        assert_eq!(f.shadow_strength, 25);
+        assert_eq!(f.icon_size, 16);
+        assert_eq!(f.corner, 40.0);
+        assert_eq!(f.border_style, 3);
+        assert_eq!(f.bg_dim, 100);
+        assert_eq!(f.rect[2], 120.0);
+        assert_eq!(f.rect[3], 3000.0);
+        assert_eq!(f.sel_tab, 0);
+    }
+
+    #[test]
+    fn sanitize_replaces_nan_and_empty_values() {
+        let mut f = fence(1, vec![]);
+        f.rect = [f32::NAN, f32::NAN, f32::NAN, f32::NAN];
+        f.title_size = f32::NAN;
+        f.border_width = f32::INFINITY;
+        f.bg_image = Some("   ".into());
+        let mut l = layout_with(f);
+        sanitize(&mut l);
+        let f = &l.fences[0];
+        assert!(f.rect.iter().all(|v| v.is_finite()));
+        assert_eq!(f.rect[2], 400.0);
+        assert_eq!(f.rect[3], 260.0);
+        assert_eq!((f.rect[0], f.rect[1]), (60.0, 60.0));
+        assert_eq!(f.title_size, 13.0);
+        assert!(f.border_width.is_finite());
+        assert_eq!(f.tabs.len(), 1, "a box always keeps one tab");
+        assert!(f.bg_image.is_none());
+    }
+
+    #[test]
+    fn sanitize_makes_box_ids_unique_and_nonzero() {
+        let mut l = layout_with(fence(5, vec![vec![]]));
+        l.fences.push(fence(5, vec![vec![]]));
+        l.fences.push(fence(0, vec![vec![]]));
+        sanitize(&mut l);
+        let ids: HashSet<u64> = l.fences.iter().map(|f| f.id).collect();
+        assert_eq!(ids.len(), 3);
+        assert!(!ids.contains(&0));
+        assert!(l.next_id >= *ids.iter().max().unwrap());
+    }
+
+    #[test]
+    fn sanitize_drops_empty_and_repeated_items() {
+        let mut l = layout_with(fence(1, vec![vec!["C:\\a.txt", "c:\\A.TXT", "", "C:\\b.txt"]]));
+        sanitize(&mut l);
+        assert_eq!(l.fences[0].tabs[0].items, vec!["C:\\a.txt", "C:\\b.txt"]);
+    }
+
+    #[test]
+    fn dedupe_removes_copies_within_a_tab_keeping_the_first() {
+        let mut l = layout_with(fence(1, vec![vec!["C:\\a", "C:\\b", "c:\\A", "C:\\b"], vec!["C:\\a"]]));
+        dedupe_items(&mut l);
+        assert_eq!(l.fences[0].tabs[0].items, vec!["C:\\a", "C:\\b"]);
+        // Another tab is a separate list: the same file may stay there.
+        assert_eq!(l.fences[0].tabs[1].items, vec!["C:\\a"]);
+    }
+
+    #[test]
+    fn dedupe_leaves_clean_layout_unchanged() {
+        let mut l = layout_with(fence(1, vec![vec!["C:\\a", "C:\\b"]]));
+        dedupe_items(&mut l);
+        assert_eq!(l.fences[0].tabs[0].items, vec!["C:\\a", "C:\\b"]);
+    }
+}

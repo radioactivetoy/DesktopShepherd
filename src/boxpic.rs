@@ -112,14 +112,7 @@ fn average_brightness(rgba: &[u8]) -> f32 {
 }
 
 fn load(key: &Key) -> Result<(egui::ColorImage, f32), String> {
-    // Size limits stop a tiny file that claims a gigantic picture from eating the memory.
-    let mut reader = image::ImageReader::open(&key.path).map_err(|e| e.to_string())?.with_guessed_format().map_err(|e| e.to_string())?;
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(16384);
-    limits.max_image_height = Some(16384);
-    limits.max_alloc = Some(512 * 1024 * 1024);
-    reader.limits(limits);
-    let img = reader.decode().map_err(|e| e.to_string())?;
+    let img = crate::imaging::decode_file_limited(&key.path)?;
     let (tw, th) = target_size(img.width(), img.height(), key.w, key.h, key.blur);
     let small = if (tw, th) != (img.width(), img.height()) { img.resize_exact(tw, th, image::imageops::FilterType::Triangle) } else { img };
     let mut rgba = small.to_rgba8();

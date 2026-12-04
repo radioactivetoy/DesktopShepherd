@@ -754,26 +754,7 @@ pub enum Category {
     Other,
 }
 
-#[allow(dead_code)]
 impl Category {
-    pub const ALL: [Category; 6] = [
-        Category::Apps,
-        Category::Folders,
-        Category::Files,
-        Category::Archives,
-        Category::Pictures,
-        Category::Other,
-    ];
-    pub fn label(self) -> &'static str {
-        match self {
-            Category::Apps => "Apps",
-            Category::Folders => "Folders",
-            Category::Files => "Files",
-            Category::Archives => "Archives",
-            Category::Pictures => "Pictures",
-            Category::Other => "Other",
-        }
-    }
     pub fn of(ext: &str, is_dir: bool) -> Category {
         if is_dir {
             return Category::Folders;

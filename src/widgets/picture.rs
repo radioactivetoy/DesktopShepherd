@@ -13,16 +13,7 @@ fn start_picture_load(path: String) {
     let p = path.clone();
     let spawned = std::thread::Builder::new().name("picture".into()).spawn(move || {
         let result = std::panic::catch_unwind(|| -> Result<egui::ColorImage, String> {
-            // Size limits stop a tiny file that claims a gigantic picture from eating the memory.
-            let img = (|| -> Result<image::DynamicImage, String> {
-                let mut reader = image::ImageReader::open(&p).map_err(|e| e.to_string())?.with_guessed_format().map_err(|e| e.to_string())?;
-                let mut limits = image::Limits::default();
-                limits.max_image_width = Some(16384);
-                limits.max_image_height = Some(16384);
-                limits.max_alloc = Some(512 * 1024 * 1024);
-                reader.limits(limits);
-                reader.decode().map_err(|e| e.to_string())
-            })()
+            let img = crate::imaging::decode_file_limited(&p)
             .map_err(|e| tf("can't open the picture ({})", &[&e]))?;
             // Only the small copy is kept: the full photo is dropped before the texture data is built.
             let small = if img.width().max(img.height()) > 1280 { img.thumbnail(1280, 1280) } else { img };

@@ -510,8 +510,6 @@ fn look_right(ui: &mut egui::Ui, fence: &mut Fence, actions: &mut Vec<Act>) -> b
     dirty
 }
 
-pub(super) const PERSONALIZE_PANEL: u64 = u64::MAX - 5;
-
 impl DeskApp {
     /// The Personalize window of one box: two columns, changes show on the box at once.
     pub(super) fn show_personalize(&mut self) {

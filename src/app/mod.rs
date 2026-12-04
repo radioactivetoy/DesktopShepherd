@@ -27,9 +27,43 @@ mod layout_plan;
 mod menus;
 mod personalize;
 
+/// Ids of the program's own panel windows (box ids are small numbers, so these count down from the top).
+#[allow(dead_code)]
+pub(crate) mod panel_ids {
+    /// The box / item right-click menu.
+    pub const MENU_PANEL: u64 = u64::MAX - 1;
+    /// The settings window.
+    pub const SETTINGS_PANEL: u64 = u64::MAX - 2;
+    /// The quick search window.
+    pub const SEARCH_PANEL: u64 = u64::MAX - 3;
+    /// The rename-an-icon window.
+    pub const RENAME_PANEL: u64 = u64::MAX - 4;
+    /// The Personalize window of a box.
+    pub const PERSONALIZE_PANEL: u64 = u64::MAX - 5;
+    /// The "undo delete" toast.
+    pub const UNDO_PANEL: u64 = u64::MAX - 6;
+    /// The "new version available" toast.
+    pub const UPDATE_PANEL: u64 = u64::MAX - 7;
+    /// The one-time "check for updates?" question toast.
+    pub const UPDATES_ASK_PANEL: u64 = u64::MAX - 8;
+    /// The note toast.
+    pub const NOTE_PANEL: u64 = u64::MAX - 9;
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn ids_are_distinct() {
+            use super::*;
+            let ids = [MENU_PANEL, SETTINGS_PANEL, SEARCH_PANEL, RENAME_PANEL, PERSONALIZE_PANEL, UNDO_PANEL, UPDATE_PANEL, UPDATES_ASK_PANEL, NOTE_PANEL];
+            let set: std::collections::HashSet<u64> = ids.iter().copied().collect();
+            assert_eq!(set.len(), ids.len());
+        }
+    }
+}
+
 use layout_plan::{bind_to_monitor, dedupe_items, default_layout, sanitize};
 use menus::{check_row, color_row, corner_toggles, effect_options, group, header_options, heading, icon_options, pick_row, row, sep, slider_row};
-use personalize::PERSONALIZE_PANEL;
+pub(crate) use panel_ids::*;
 
 const SAVE_DELAY: Duration = Duration::from_millis(1500);
 
@@ -2184,7 +2218,7 @@ impl DeskApp {
             let offer = crate::update::status().0.filter(|r| r.version != self.layout.settings.skipped_version && self.layout.settings.check_updates && self.layout.settings.updates_asked);
             // The one-time question (nothing is checked until the person answered).
             if self.persist && !crate::store::is_packaged() && !self.layout.settings.updates_asked && self.started_at.elapsed() >= Duration::from_secs(10) {
-                self.show_updates_ask_toast(ctx);
+                self.show_updates_ask_toast();
             } else if self.persist && !crate::store::is_packaged() && !self.layout.settings.updates_asked {
                 crate::runloop::wake_after(Duration::from_secs(11) - self.started_at.elapsed().min(Duration::from_secs(10)));
             } else if let Some(h) = self.hosts.as_mut() {
@@ -2200,7 +2234,7 @@ impl DeskApp {
                 }
             }
             if let Some(rel) = offer {
-                self.show_update_toast(ctx, rel);
+                self.show_update_toast(rel);
             } else if let Some(h) = self.hosts.as_mut() {
                 h.close_panel(UPDATE_PANEL);
             }
@@ -3412,11 +3446,6 @@ fn rename_in_place(ui: &mut egui::Ui, st: &mut UiState, actions: &mut Vec<Act>, 
     }
 }
 
-/// Panel ids for the menu and the settings window (box ids are small numbers).
-#[cfg(windows)]
-const MENU_PANEL: u64 = u64::MAX - 1;
-#[cfg(windows)]
-const SETTINGS_PANEL: u64 = u64::MAX - 2;
 
 // ============================================================================================
 // Settings window
@@ -4312,12 +4341,6 @@ fn setup_style(ctx: &egui::Context, extra_fonts: &[String]) {
     });
 }
 
-/// A menu label with a Windows 11 line icon in front, like system menus.
-#[allow(dead_code)]
-fn ic(icon: char, text: &str) -> String {
-    format!("{icon}    {text}")
-}
-
 /// Drag payload of one tab-rule row (which rule, and which editor it belongs to).
 struct RuleDrag(usize, egui::Id);
 
@@ -4529,8 +4552,6 @@ struct SearchState {
     height: f32,
 }
 
-#[cfg(windows)]
-const SEARCH_PANEL: u64 = u64::MAX - 3;
 
 impl DeskApp {
     /// The box an item is shown in, by lower-case path (items in no box: the auto-sort box).
@@ -4794,8 +4815,6 @@ struct RenameState {
     select_chars: usize,
 }
 
-#[cfg(windows)]
-const RENAME_PANEL: u64 = u64::MAX - 4;
 
 impl DeskApp {
     /// Paths of the selected icons (the clicked one first).
@@ -5407,8 +5426,6 @@ fn recent_widget(ui: &mut egui::Ui, data: &serde_json::Value, icons: &mut IconCa
     ui.ctx().request_repaint_after(Duration::from_secs(60));
 }
 
-#[cfg(windows)]
-const UNDO_PANEL: u64 = u64::MAX - 6;
 
 impl DeskApp {
     /// A small note at the bottom of the main monitor after a box was deleted, with "Undo".
@@ -5450,13 +5467,11 @@ impl DeskApp {
     }
 }
 
-#[cfg(windows)]
-const UPDATE_PANEL: u64 = u64::MAX - 7;
 
 impl DeskApp {
     /// A small note at the bottom right of the main monitor: a new version is available.
     #[cfg(windows)]
-    fn show_update_toast(&mut self, _ctx: &egui::Context, rel: crate::update::Release) {
+    fn show_update_toast(&mut self, rel: crate::update::Release) {
         let scale = desktop::system_scale();
         let work = desktop::work_area_at(Pos2::new(10.0, 10.0), scale);
         let (w, h) = (420.0_f32, 56.0_f32);
@@ -5494,15 +5509,11 @@ impl DeskApp {
     }
 }
 
-#[cfg(windows)]
-const UPDATES_ASK_PANEL: u64 = u64::MAX - 8;
-#[cfg(windows)]
-const NOTE_PANEL: u64 = u64::MAX - 9;
 
 impl DeskApp {
     /// Asked once, before anything goes online: look for new versions once a day?
     #[cfg(windows)]
-    fn show_updates_ask_toast(&mut self, _ctx: &egui::Context) {
+    fn show_updates_ask_toast(&mut self) {
         let scale = desktop::system_scale();
         let work = desktop::work_area_at(Pos2::new(10.0, 10.0), scale);
         let (w, h) = (440.0_f32, 100.0_f32);
