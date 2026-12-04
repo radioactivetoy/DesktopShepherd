@@ -3797,53 +3797,113 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
         ui.label(egui::RichText::new(t("Presets")).size(14.0).color(crate::theme::text()));
         let shown = sel.map(|i| entry_name(presets, i)).unwrap_or_else(|| t("Choose a look…").to_string());
         let mut picked: Option<usize> = None;
-        egui::ComboBox::from_id_salt("look-presets").selected_text(shown).width(170.0).show_ui(ui, |ui| {
-            for i in 0..builtin.len() + presets.len() {
-                if i == builtin.len() && !presets.is_empty() {
-                    ui.separator();
+        // One button; the looks (built-in, then the person's own) open in a pop-up of small
+        // pictures, which stays open to try several and closes on a click outside it.
+        let pop_id = egui::Id::new("look-presets-popup");
+        let btn = ui.add(egui::Button::new(format!("{shown}      ")).min_size(Vec2::new(170.0, 0.0)));
+        // The drop-down arrow, drawn (the font has no arrow character).
+        {
+            let c = Pos2::new(btn.rect.max.x - 14.0, btn.rect.center().y);
+            let col = crate::theme::soft();
+            ui.painter().add(egui::Shape::convex_polygon(
+                vec![Pos2::new(c.x - 4.5, c.y - 2.0), Pos2::new(c.x + 4.5, c.y - 2.0), Pos2::new(c.x, c.y + 3.0)],
+                col,
+                egui::Stroke::NONE,
+            ));
+        }
+        if btn.clicked() {
+            ui.memory_mut(|m| m.toggle_popup(pop_id));
+        }
+        let mut renaming: bool = ui.data(|d| d.get_temp(egui::Id::new("preset-renaming"))).unwrap_or(false);
+        let mut new_name: String = ui.data(|d| d.get_temp(egui::Id::new("preset-new-name"))).unwrap_or_default();
+        let mut delete_own: Option<usize> = None;
+        let mut rename_own: Option<(usize, String)> = None;
+        egui::popup_below_widget(ui, pop_id, &btn, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
+            ui.set_width(5.0 * 86.0);
+            ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+            ui.label(egui::RichText::new(t("Looks that come with the program")).size(12.0).color(crate::theme::soft()));
+            ui.horizontal_wrapped(|ui| {
+                for (i, preset) in builtin.iter().enumerate() {
+                    let label = t(crate::model::BUILTIN_LOOK_NAMES.get(i).copied().unwrap_or(""));
+                    if look_swatch(ui, &preset.look, label, sel == Some(i)).clicked() {
+                        picked = Some(i);
+                    }
                 }
-                if ui.selectable_label(sel == Some(i), entry_name(presets, i)).clicked() {
-                    picked = Some(i);
+            });
+            if !presets.is_empty() {
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new(t("Your looks")).size(12.0).color(crate::theme::soft()));
+                ui.horizontal_wrapped(|ui| {
+                    for (k, preset) in presets.iter().enumerate() {
+                        let i = builtin.len() + k;
+                        if look_swatch(ui, &preset.look, &preset.name, sel == Some(i)).clicked() {
+                            picked = Some(i);
+                            renaming = false;
+                            confirm_del = false;
+                        }
+                    }
+                });
+                // Rename or delete the one of the person's own looks that is chosen.
+                if let Some(k) = sel.filter(|s| *s >= builtin.len()).map(|s| s - builtin.len()).filter(|k| *k < presets.len()) {
+                    ui.add_space(2.0);
+                    ui.horizontal(|ui| {
+                        if renaming {
+                            let r = ui.add(egui::TextEdit::singleline(&mut new_name).desired_width(200.0).hint_text(t("Name of the preset")));
+                            let clean = new_name.trim().to_string();
+                            let taken = presets.iter().enumerate().any(|(j, p)| j != k && p.name.eq_ignore_ascii_case(&clean));
+                            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            if ui.add_enabled(!clean.is_empty() && !taken, egui::Button::new(t("OK"))).clicked() || (enter && !clean.is_empty() && !taken) {
+                                rename_own = Some((k, clean));
+                                renaming = false;
+                            }
+                            if ui.button(t("Cancel")).clicked() {
+                                renaming = false;
+                            }
+                        } else {
+                            ui.label(egui::RichText::new(&presets[k].name).color(crate::theme::text()));
+                            if ui.button(t("Rename")).clicked() {
+                                renaming = true;
+                                confirm_del = false;
+                                new_name = presets[k].name.clone();
+                            }
+                            if ui.button(if confirm_del { t("Really delete?") } else { t("Delete") }).clicked() {
+                                if confirm_del {
+                                    delete_own = Some(k);
+                                    confirm_del = false;
+                                } else {
+                                    confirm_del = true;
+                                }
+                            }
+                        }
+                    });
                 }
             }
         });
         if let Some(i) = picked {
             apply_look_entry(fence, &builtin, presets, i);
             sel = Some(i);
-            confirm_del = false;
             dirty = true;
         }
+        if let Some((k, n)) = rename_own {
+            if let Some(p) = presets.get_mut(k) {
+                p.name = n;
+                dirty = true;
+            }
+        }
+        if let Some(k) = delete_own {
+            if k < presets.len() {
+                presets.remove(k);
+                sel = None;
+                dirty = true;
+            }
+        }
+        ui.data_mut(|d| {
+            d.insert_temp(egui::Id::new("preset-renaming"), renaming);
+            d.insert_temp(egui::Id::new("preset-new-name"), new_name);
+        });
         if ui.button(t("Save as preset…")).clicked() {
             saving = true;
             confirm_del = false;
-        }
-        let own = sel.filter(|s| *s >= builtin.len());
-        if ui.add_enabled(own.is_some(), egui::Button::new(if confirm_del { t("Really delete?") } else { t("Delete") })).clicked() {
-            if confirm_del {
-                if let Some(s) = own {
-                    presets.remove(s - builtin.len());
-                    sel = None;
-                    dirty = true;
-                }
-                confirm_del = false;
-            } else {
-                confirm_del = true;
-            }
-        }
-    });
-    // The gallery: the looks that come with the program, as small pictures of a box.
-    ui.add_space(2.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.add_space(12.0);
-        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-        for (i, preset) in builtin.iter().enumerate() {
-            let label = t(crate::model::BUILTIN_LOOK_NAMES.get(i).copied().unwrap_or(""));
-            if look_swatch(ui, &preset.look, label, sel == Some(i)).clicked() {
-                apply_look_entry(fence, &builtin, presets, i);
-                sel = Some(i);
-                confirm_del = false;
-                dirty = true;
-            }
         }
     });
     if saving {
@@ -3853,7 +3913,8 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
             let clean = name.trim().to_string();
             let known = presets.iter().any(|p| p.name.eq_ignore_ascii_case(&clean));
             let room = known || presets.len() < MAX_LOOK_PRESETS;
-            if ui.add_enabled(!clean.is_empty() && room, egui::Button::new(t("Save"))).clicked() {
+            // Typing the name of one of the person's looks replaces it with this box's look.
+            if ui.add_enabled(!clean.is_empty() && room, egui::Button::new(if known { t("Replace") } else { t("Save") })).clicked() {
                 let p = LookPreset::from_fence(&clean, fence);
                 let at = match presets.iter().position(|q| q.name.eq_ignore_ascii_case(&clean)) {
                     Some(i) => {
