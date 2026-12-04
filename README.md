@@ -174,7 +174,15 @@ menu under **"Widget settings..."**.
   the Windows menu work exactly as with icons.
 - **Group by** (right-click a box > Group by): type, date modified, name or size. Each group gets
   a heading with a thin line, in both views. It only changes what you see, never the saved order.
-- **Look gallery:** nine ready-made looks (Glass, Solid dark, Paper, Neon outline, Soft shadow,
+- **Border styles:** solid, dashed, dotted or double line, following the rounded corners.
+- **Square or round corners, one by one:** tick which of the four corners are round; the glass,
+  the drop shadow, the raised look and the picture follow.
+- **Glow on hover:** a soft glow along the border (in the accent colour) while the mouse is over
+  the box, fading in and out.
+- **Darker in the evening:** each box can get darker (and slightly more solid) between evening
+  hours you choose once in Settings; the text colour adapts and the switch happens on time
+  without anything running in between.
+- **Look gallery:** eleven ready-made looks (Glass, Solid dark, Paper, Neon outline, Soft shadow,
   Wallpaper colours...) shown as small pictures at the top of Personalize; one click applies it.
 - **Picture behind the icons:** Personalize > Background picture. Choose a PNG or JPEG, say how
   dark it should be and whether to soften it; the text turns dark or light to stay readable.

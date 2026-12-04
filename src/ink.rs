@@ -33,6 +33,26 @@ pub fn accent_or(default: Color32) -> Color32 {
     }
 }
 
+/// How dark the box that draws next is made by the night look, in percent (0 = not at night or
+/// not asked for). Set per box by the box pass, like `set`.
+static NIGHT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub fn set_night(percent: u8) {
+    NIGHT.store(percent.min(100), Ordering::Relaxed);
+}
+
+/// A box background colour darkened toward black by the night look.
+pub fn night_rgb([r, g, b]: [u8; 3]) -> [u8; 3] {
+    let k = 1.0 - NIGHT.load(Ordering::Relaxed) as f32 / 100.0;
+    [(r as f32 * k).round() as u8, (g as f32 * k).round() as u8, (b as f32 * k).round() as u8]
+}
+
+/// A box tint opacity made a bit stronger by the night look (up to 30 % of what is missing).
+pub fn night_alpha(a: u8) -> u8 {
+    let n = NIGHT.load(Ordering::Relaxed) as f32 / 100.0;
+    (a as f32 + (255.0 - a as f32) * 0.3 * n).round().clamp(0.0, 255.0) as u8
+}
+
 fn pick(light: Color32, dark: Color32) -> Color32 {
     if is_dark() {
         dark

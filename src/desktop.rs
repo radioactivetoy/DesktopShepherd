@@ -1143,8 +1143,9 @@ pub fn work_areas_px() -> Vec<[i32; 4]> {
     out
 }
 
-/// Windows' folder picker (modal; call on its own thread). Returns the chosen folder's path.
-pub fn pick_folder() -> Option<String> {
+/// Windows' folder picker (modal; call on its own thread) with `title` (English text, translated here).
+/// Returns the chosen folder's path.
+pub fn pick_folder(title: &'static str) -> Option<String> {
     #[cfg(windows)]
     unsafe {
         use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
@@ -1152,7 +1153,7 @@ pub fn pick_folder() -> Option<String> {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
         let _ = dlg.SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
-        let _ = dlg.SetTitle(&windows::core::HSTRING::from(crate::i18n::t("Choose a folder for the box")));
+        let _ = dlg.SetTitle(&windows::core::HSTRING::from(crate::i18n::t(title)));
         dlg.Show(None).ok()?;
         let item = dlg.GetResult().ok()?;
         let name = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;

@@ -25,7 +25,7 @@ mod imp {
     struct Entry {
         hwnd: isize,
         margin: i32,
-        /// (box width, box height, corner radius bits, scale bits) of the picture on screen.
+        /// (box width, box height, corner radii bits, scale bits, ...) of the picture on screen.
         drawn: Option<Key>,
         /// Box position the window was last placed for.
         at: (i32, i32),
@@ -46,8 +46,8 @@ mod imp {
         alpha: u8,
     }
 
-    /// (box width, box height, corner radius bits, scale bits, size percent, strength percent).
-    type Key = (i32, i32, u32, u32, u32, u32);
+    /// (box width, box height, the four corner radii bits, scale bits, size percent, strength percent).
+    type Key = (i32, i32, [u32; 4], u32, u32, u32);
 
     static SHADOWS: Mutex<Vec<(isize, Entry)>> = Mutex::new(Vec::new());
     /// Boxes that are faded out. Kept apart from SHADOWS: the fade can be set before the shadow exists.
@@ -161,7 +161,14 @@ mod imp {
     }
 
     /// Coverage (0..1) of a rounded rectangle at a pixel centre.
-    fn rr_cover(px: f32, py: f32, cx: f32, cy: f32, hx: f32, hy: f32, r: f32) -> f32 {
+    fn rr_cover(px: f32, py: f32, cx: f32, cy: f32, hx: f32, hy: f32, radii: [f32; 4]) -> f32 {
+        // Each corner has its own radius (top left, top right, bottom right, bottom left).
+        let r = match (px >= cx, py >= cy) {
+            (false, false) => radii[0],
+            (true, false) => radii[1],
+            (true, true) => radii[2],
+            (false, true) => radii[3],
+        };
         let qx = (px - cx).abs() - (hx - r);
         let qy = (py - cy).abs() - (hy - r);
         // hypot only matters in the corner zone; elsewhere the distance is a simple difference.
@@ -174,7 +181,7 @@ mod imp {
     #[allow(clippy::too_many_arguments)]
     /// `w` x `h` is the (possibly reduced) picture size; `cx`, `cy`, `hx`, `hy`, `r`, `dy` are
     /// already in the same (reduced) units.
-    fn layer(w: usize, h: usize, cx: f32, cy: f32, hx: f32, hy: f32, r: f32, dy: f32, blur_r: usize, peak: f32) -> Vec<f32> {
+    fn layer(w: usize, h: usize, cx: f32, cy: f32, hx: f32, hy: f32, r: [f32; 4], dy: f32, blur_r: usize, peak: f32) -> Vec<f32> {
         let mut a = vec![0.0f32; w * h];
         let cy = cy + dy;
         for y in 0..h {
@@ -204,12 +211,13 @@ mod imp {
     /// Draws the shadow picture and gives it to the layered window. The bitmap and DCs are freed
     /// right away (Windows keeps its own copy).
     #[allow(clippy::too_many_arguments)]
-    fn render(hwnd: isize, bw: i32, bh: i32, m: i32, corner_px: f32, scale: f32, strength: f32, at: (i32, i32), alpha: u8) -> bool {
+    fn render(hwnd: isize, bw: i32, bh: i32, m: i32, corner_px: [f32; 4], scale: f32, strength: f32, at: (i32, i32), alpha: u8) -> bool {
         let (w, h) = (bw + 2 * m, bh + 2 * m);
         if w <= 0 || h <= 0 {
             return false;
         }
-        let r = corner_px.min(bw.min(bh) as f32 / 2.0).max(0.0);
+        let half = bw.min(bh) as f32 / 2.0;
+        let r = corner_px.map(|v| v.min(half).max(0.0));
         // Contact shadow (tight, strong) + ambient shadow (wide, soft).
         // Big boxes are blurred at a reduced size (at most ~1.5 million pixels) and scaled up
         // again; boxes up to ~1200x900 use factor 1, i.e. the exact full-size picture.
@@ -219,7 +227,7 @@ mod imp {
         let f = fi as f32;
         let (lw, lh) = ((w as usize).div_ceil(fi), (h as usize).div_ceil(fi));
         let (lcx, lcy) = ((m as f32 + bw as f32 / 2.0) / f, (m as f32 + bh as f32 / 2.0) / f);
-        let (lhx, lhy, lr) = (bw as f32 / 2.0 / f, bh as f32 / 2.0 / f, r / f);
+        let (lhx, lhy, lr) = (bw as f32 / 2.0 / f, bh as f32 / 2.0 / f, r.map(|v| v / f));
         let br = |v: f32| -> usize { if fi == 1 { (v * scale).round().max(1.0) as usize } else { (v * scale / f).round().max(1.0) as usize } };
         let mut ab = layer(lw, lh, lcx, lcy, lhx, lhy, lr, 2.0 * scale / f, br(3.0), (0.28 * strength).min(1.0));
         {
@@ -252,7 +260,7 @@ mod imp {
                 // The cut-out under the box stops 1.5 px inside its edge: the shadow runs on under the
                 // box's soft border, so no light line shows between the two.
                 let inset = 1.5f32;
-                let (ihx, ihy, ir) = ((bw as f32 / 2.0 - inset).max(0.0), (bh as f32 / 2.0 - inset).max(0.0), (r - inset).max(0.0));
+                let (ihx, ihy, ir) = ((bw as f32 / 2.0 - inset).max(0.0), (bh as f32 / 2.0 - inset).max(0.0), r.map(|v| (v - inset).max(0.0)));
                 for y in 0..h as usize {
                     for x in 0..w as usize {
                         let i = y * w as usize + x;
@@ -308,8 +316,8 @@ mod imp {
     }
 
     /// Brings the shadow of `b` in line with the box: creates / redraws / moves / removes it.
-    /// UI thread only. `corner_pts` is the box's corner radius in points.
-    pub fn sync(b: isize, on: bool, corner_pts: f32, size_pct: u16, strength_pct: u16) {
+    /// UI thread only. `radii_pts` are the box corners' radii in points (top left, top right, bottom right, bottom left).
+    pub fn sync(b: isize, on: bool, radii_pts: [f32; 4], size_pct: u16, strength_pct: u16) {
         if !on {
             let Ok(mut all) = SHADOWS.lock() else { return };
             if let Some(i) = all.iter().position(|(k, _)| *k == b) {
@@ -333,8 +341,8 @@ mod imp {
             // Size scales the margin, blur radii and offsets (all derived from `eff`); at 100 it is `scale`.
             let eff = if size_pct == 100 { scale } else { scale * size_pct as f32 / 100.0 };
             let m = margin_for(eff);
-            let corner_px = corner_pts * scale;
-            let key: Key = (bw, bht, corner_px.to_bits(), scale.to_bits(), size_pct, strength_pct);
+            let corner_px = radii_pts.map(|v| v * scale);
+            let key: Key = (bw, bht, corner_px.map(f32::to_bits), scale.to_bits(), size_pct, strength_pct);
             // Step 1 (locked, quick): look the entry up, move it, or decide that a redraw is due.
             let hwnd = {
                 let Ok(mut all) = SHADOWS.lock() else { return };
@@ -506,7 +514,7 @@ mod imp {
         if let Ok(mut f) = FADED.lock() {
             f.retain(|k| *k != b);
         }
-        sync(b, false, 0.0, 100, 100);
+        sync(b, false, [0.0; 4], 100, 100);
     }
 
     pub fn window_of(b: isize) -> Option<isize> {
@@ -520,7 +528,7 @@ pub use imp::{destroy, follow, restack, set_faded, set_lift, set_visible, sync, 
 
 #[cfg(not(windows))]
 mod stub {
-    pub fn sync(_b: isize, _on: bool, _corner_pts: f32, _size_pct: u16, _strength_pct: u16) {}
+    pub fn sync(_b: isize, _on: bool, _radii_pts: [f32; 4], _size_pct: u16, _strength_pct: u16) {}
     pub fn set_lift(_b: isize, _on: bool, _hot: bool) {}
     pub fn follow(_b: isize, _x: i32, _y: i32) {}
     pub fn restack(_b: isize) {}

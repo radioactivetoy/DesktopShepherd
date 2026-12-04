@@ -171,9 +171,9 @@ struct UiState {
     page_step: i32,
     /// Scroll this icon (lower-case path) into view in its box (type to jump).
     scroll_to: Option<String>,
-    /// Each box's icons as last drawn (paths, in order) and how many fit in a row, for the arrow
+    /// Each box's icons as last drawn (paths, in order), how many fit in a row and where each one sits, for the arrow
     /// keys and Ctrl+A.
-    grid_order: HashMap<u64, (Vec<String>, usize)>,
+    grid_order: HashMap<u64, (Vec<String>, usize, Vec<Rect>)>,
     /// Commands for box windows from elsewhere (menus, monitor changes): box id, command.
     box_cmds: Vec<(u64, ViewportCommand)>,
     /// Boxes whose next position update comes from a move or resize by the person.
@@ -343,6 +343,8 @@ pub struct DeskApp {
     ink_gen: HashMap<u64, u64>,
     /// Per box: the picture brightness (thousandths, None = no picture) its text colour was chosen for.
     ink_pic: HashMap<u64, Option<i32>>,
+    /// Per box: the night-look darkening (percent) its text colour was chosen for.
+    ink_night: HashMap<u64, u8>,
     ink_applied: Option<bool>,
     /// OneDrive sync: the shared file's time we last wrote or loaded, and when it was checked.
     sync_seen: Option<std::time::SystemTime>,
@@ -644,6 +646,7 @@ impl DeskApp {
             ink_rects: HashMap::new(),
             ink_gen: HashMap::new(),
             ink_pic: HashMap::new(),
+            ink_night: HashMap::new(),
             ink_applied: None,
             sync_seen: None,
             sync_check_at: Instant::now() - Duration::from_secs(60),
@@ -1137,7 +1140,7 @@ impl DeskApp {
                         let wake = self.scan_wake.clone();
                         let picked = self.picked_folder.clone();
                         let _ = std::thread::Builder::new().name("folder-picker".into()).spawn(move || {
-                            if let Some(dir) = desktop::pick_folder() {
+                            if let Some(dir) = desktop::pick_folder("Choose a folder for the box") {
                                 if let Ok(mut p) = picked.lock() {
                                     *p = Some(dir);
                                 }
@@ -1952,6 +1955,19 @@ impl DeskApp {
             hosts.retain(&ids);
             self.ui.box_pics.retain(|id, _| ids.contains(id));
             let ink_gen_now = crate::backdrop::generation();
+            // The night look (Settings > Appearance): on between the two times. Nothing polls: when a box
+            // uses it, the next switch is asked for (one wake-up), and the boxes redraw then because their
+            // tint changes; after sleep or a clock change the next normal pass catches up.
+            let night_on = {
+                use chrono::Timelike;
+                let s = &self.layout.settings;
+                let secs = chrono::Local::now().num_seconds_from_midnight();
+                if self.layout.fences.iter().any(|f| f.night_dim > 0) {
+                    let wait = crate::model::night_next_switch(s.night_from, s.night_to, secs) as u64;
+                    crate::runloop::wake_after(Duration::from_secs(wait) + Duration::from_millis(300));
+                }
+                crate::model::night_active(s.night_from, s.night_to, secs)
+            };
             for fence in self.layout.fences.iter_mut() {
                 if self.boxes_hidden || fence.page != self.layout.current_page || self.away.contains(&fence.id) {
                     crate::boxpic::release(&mut self.ui.box_pics, fence.id); // its picture's memory goes too
@@ -1973,6 +1989,9 @@ impl DeskApp {
                     continue;
                 }
                 let was_occluded = self.occluded.remove(&fence.id);
+                // The night look: this box's darkening now (0 by day or when the box doesn't use it).
+                let night_dim = if night_on { fence.night_dim.min(100) } else { 0 };
+                crate::ink::set_night(night_dim);
                 let look = crate::host::Look {
                     tint: {
                         // Tinted from the wallpaper's main colour, when chosen (and known).
@@ -1985,9 +2004,10 @@ impl DeskApp {
                             (true, Some(rgb)) => rgb,
                             _ => fence.color,
                         };
-                        [c[0], c[1], c[2], fence.alpha]
+                        let c = crate::ink::night_rgb(c);
+                        [c[0], c[1], c[2], crate::ink::night_alpha(fence.alpha)]
                     },
-                    corner_points: fence.corner,
+                    radii: fence.corner_radii(),
                     blur: fence.blur as f32 / 40.0,
                     no_activate: fence.widget.is_none(),
                 };
@@ -2015,10 +2035,21 @@ impl DeskApp {
                 if self.layout.settings.auto_ink && (hosts.has_glass() || pic_bright.is_some()) {
                     let px = [(rect[0] * sc).round() as i32, (rect[1] * sc).round() as i32, ((rect[0] + rect[2]) * sc).round() as i32, ((rect[1] + rect[3]) * sc).round() as i32];
                     let was = self.ink_dark.get(&id).copied();
-                    if was.is_none() || self.ink_gen.get(&id) != Some(&ink_gen_now) || self.ink_rects.get(&id) != Some(&px) || self.ink_pic.get(&id) != Some(&pic_sig) {
+                    if was.is_none() || self.ink_gen.get(&id) != Some(&ink_gen_now) || self.ink_rects.get(&id) != Some(&px) || self.ink_pic.get(&id) != Some(&pic_sig) || self.ink_night.get(&id) != Some(&night_dim) {
                         let prev = was.unwrap_or(false);
                         self.ink_pic.insert(id, pic_sig);
-                        let now = match pic_bright.or_else(|| crate::backdrop::brightness(px)) {
+                        self.ink_night.insert(id, night_dim);
+                        // At night the darker, stronger tint sits between the wallpaper and the text:
+                        // the brightness the text sits on is the wallpaper's seen through that tint.
+                        let under_tint = |b: f32| {
+                            if night_dim == 0 {
+                                return b;
+                            }
+                            let a = look.tint[3] as f32 / 255.0;
+                            let lum = (0.2126 * look.tint[0] as f32 + 0.7152 * look.tint[1] as f32 + 0.0722 * look.tint[2] as f32) / 255.0;
+                            b * (1.0 - a) + lum * a
+                        };
+                        let now = match pic_bright.or_else(|| crate::backdrop::brightness(px)).map(under_tint) {
                             Some(b) => {
                                 if prev {
                                     b > 0.50
@@ -2080,7 +2111,7 @@ impl DeskApp {
                         self.ui.rounded.insert(id, 0);
                     }
                     // Optional drop shadow: its own window below the box (only exists while on).
-                    crate::shadow::sync(hw, fence.shadow, fence.corner, fence.shadow_size, fence.shadow_strength);
+                    crate::shadow::sync(hw, fence.shadow, fence.corner_radii(), fence.shadow_size, fence.shadow_strength);
                     if fence.shadow {
                         crate::shadow::set_lift(hw, fence.hover_lift, self.ui.hot_boxes.contains(&id));
                     }
@@ -2092,6 +2123,7 @@ impl DeskApp {
             }
             crate::ink::set(false);
             crate::ink::set_accent(None);
+            crate::ink::set_night(0);
             // Wake up again when the earliest box timer is due (see HostSystem::next_due).
             if let Some(t) = hosts.next_due() {
                 ctx.request_repaint_after(t.saturating_duration_since(Instant::now()).max(crate::host::MIN_PASS_GAP));
@@ -2352,14 +2384,9 @@ fn fence_window(
                 fv_layout::paint_box_picture(&painter, fence, rect, tex, 1.0);
             }
             fv::paint_body_overlays(&painter, fence, rect, 1.0);
-            painter.rect_stroke(
-                rect,
-                egui::CornerRadius::same(fence.corner.round().clamp(0.0, 40.0) as u8),
-                fv::border_stroke_h(fence, 1.0, pointer_inside),
-                egui::StrokeKind::Inside,
-            );
+            fv::paint_border(&painter, fence, rect, 1.0, pointer_inside);
             if fence.raised {
-                fv::paint_raised(&painter, rect.shrink(0.5), fence.corner.clamp(0.0, 40.0), 1.0);
+                fv::paint_raised(&painter, rect.shrink(0.5), fv::scaled_radii(fence, 1.0), 1.0);
             }
         } else {
             // No glass available: a solid dark background with the box's tint and border.
@@ -2406,7 +2433,7 @@ fn fence_window(
             if accepts && desktop::cursor_points(ppp).map(|c| current.contains(c)).unwrap_or(false) {
                 painter.rect_stroke(
                     rect.shrink(1.5),
-                    egui::CornerRadius::same(fence.corner.round().clamp(0.0, 40.0) as u8),
+                    fv::corner_cr(fence, 1.0, 1.5),
                     egui::Stroke::new(2.5_f32, accent()),
                     egui::StrokeKind::Inside,
                 );
@@ -2806,9 +2833,9 @@ fn fence_window(
                         st.band = None;
                     }
                     // Only rebuilt when the order or the column count changed.
-                    let same = st.grid_order.get(&fence.id).map(|(old, c)| *c == cols && old.len() == items.len() && old.iter().zip(items.iter()).all(|(a, b)| *a == b.path)).unwrap_or(false);
+                    let same = st.grid_order.get(&fence.id).map(|(old, c, slots)| *c == cols && *slots == lay.slots && old.len() == items.len() && old.iter().zip(items.iter()).all(|(a, b)| *a == b.path)).unwrap_or(false);
                     if !same {
-                        st.grid_order.insert(fence.id, (items.iter().map(|i| i.path.clone()).collect(), cols));
+                        st.grid_order.insert(fence.id, (items.iter().map(|i| i.path.clone()).collect(), cols, lay.slots.clone()));
                     }
                     let mut reorder: Option<(String, String)> = None;
                     // Icons dragged inside this box: the folder (or folder shortcut) under them,
@@ -3587,7 +3614,67 @@ fn effect_options(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
         dirty = true;
     }
     dirty |= check_row(ui, &mut fence.hover_lift, t("Lift on hover (border and drop shadow)"));
+    // Night look: how much darker this box gets in the evening hours chosen in Settings.
+    ui.horizontal(|ui| {
+        ui.add_space(14.0);
+        ui.label(egui::RichText::new(t("Darker in the evening")).size(14.0).color(crate::theme::text()));
+    });
+    let night = format!("{}", fence.night_dim);
+    dirty |= slider_row(ui, t("Strength"), night, &mut |ui| ui.add(egui::Slider::new(&mut fence.night_dim, 0..=100).show_value(false)).changed());
+    if fence.night_dim > 0 {
+        ui.horizontal(|ui| {
+            ui.add_space(14.0);
+            ui.label(egui::RichText::new(t("The evening hours are set in Settings.")).size(11.5).color(crate::theme::faint()));
+        });
+    }
     dirty
+}
+
+/// Personalize > Corners: which of the four corners are round (a ticked corner is round, an
+/// unticked one square). Returns true if one was toggled.
+fn corner_toggles(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
+    let mut dirty = false;
+    ui.horizontal(|ui| {
+        ui.add_space(14.0);
+        ui.label(egui::RichText::new(t("Round corners")).size(12.0).color(crate::theme::faint()));
+    });
+    // Bit i of `square_corners`: 0 top left, 1 top right, 2 bottom right, 3 bottom left. Shown as two
+    // rows (top, bottom), left before right.
+    for row in [[(0u8, t("Top left")), (1, t("Top right"))], [(3, t("Bottom left")), (2, t("Bottom right"))]] {
+        ui.horizontal(|ui| {
+            ui.add_space(14.0);
+            for (bit, label) in row {
+                let mut round = fence.square_corners >> bit & 1 == 0;
+                if ui.checkbox(&mut round, label).changed() {
+                    fence.square_corners = (fence.square_corners & !(1 << bit)) | if round { 0 } else { 1 << bit };
+                    dirty = true;
+                }
+            }
+        });
+    }
+    dirty
+}
+
+/// "HH:MM" (or "HH") typed in a time box, as minutes after midnight.
+fn parse_clock(s: &str) -> Option<f64> {
+    let s = s.trim();
+    let (h, m) = match s.split_once([':', '.']) {
+        Some((h, m)) => (h.trim().parse::<u32>().ok()?, m.trim().parse::<u32>().ok()?),
+        None => (s.parse::<u32>().ok()?, 0),
+    };
+    (h < 24 && m < 60).then_some((h * 60 + m) as f64)
+}
+
+/// A time of day (minutes after midnight) as an editable "HH:MM" drag box.
+fn clock_box(ui: &mut egui::Ui, minutes: &mut u16) -> bool {
+    ui.add(
+        egui::DragValue::new(minutes)
+            .range(0..=24 * 60 - 1)
+            .speed(1.0)
+            .custom_formatter(|v, _| format!("{:02}:{:02}", v as u32 / 60, v as u32 % 60))
+            .custom_parser(parse_clock),
+    )
+    .changed()
 }
 
 /// Personalize > Icons: density presets and the caption / hover options.
@@ -3631,7 +3718,8 @@ fn look_swatch(ui: &mut egui::Ui, look: &Fence, name: &str, selected: bool) -> e
     p.rect_filled(pic, egui::CornerRadius::same(5), Color32::from_rgb(72, 86, 112));
     p.rect_filled(Rect::from_min_max(Pos2::new(pic.min.x, pic.center().y), pic.max), egui::CornerRadius { sw: 5, se: 5, nw: 0, ne: 0 }, Color32::from_rgb(52, 60, 80));
     let bx = pic.shrink2(Vec2::new(9.0, 7.0));
-    let corner = egui::CornerRadius::same((look.corner * 0.45).round().clamp(0.0, 8.0) as u8);
+    let [nw, ne, se, sw] = look.corner_radii().map(|r| (r * 0.45).round().clamp(0.0, 8.0) as u8);
+    let corner = egui::CornerRadius { nw, ne, se, sw };
     // The wallpaper-coloured looks show a sample colour.
     let rgb = if look.wallpaper_tint { [84, 150, 190] } else { look.color };
     if look.shadow {
@@ -3852,12 +3940,17 @@ fn look_left(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
                 dirty |= slider_row(ui, t("Opacity"), alpha_pct, &mut |ui| ui.add(egui::Slider::new(&mut fence.alpha, 0..=255).show_value(false)).changed());
                 let corner_txt = format!("{}", fence.corner.round());
                 dirty |= slider_row(ui, t("Corners"), corner_txt, &mut |ui| ui.add(egui::Slider::new(&mut fence.corner, 0.0..=16.0).step_by(1.0).show_value(false)).changed());
+                dirty |= corner_toggles(ui, fence);
                 let blur_txt = format!("{}", fence.blur);
                 dirty |= slider_row(ui, t("Blur"), blur_txt, &mut |ui| ui.add(egui::Slider::new(&mut fence.blur, 0..=40).show_value(false)).changed());
                 sep(ui);
                 heading(ui, t("Border"));
                 let bw = format!("{}", fence.border_width);
                 dirty |= slider_row(ui, t("Thickness"), bw, &mut |ui| ui.add(egui::Slider::new(&mut fence.border_width, 0.0..=6.0).step_by(0.5).show_value(false)).changed());
+                if let Some(i) = pick_row(ui, t("Style"), &[t("Solid"), t("Dashed"), t("Dotted"), t("Double")], fence.border_style as usize, 58.0) {
+                    fence.border_style = i as u8;
+                    dirty = true;
+                }
                 let [r, g, b, a] = fence.border_color;
                 let mut border = Color32::from_rgba_unmultiplied(r, g, b, a);
                 if color_row(ui, "border-colour", t("Border colour…"), &mut border, true) {
@@ -3880,6 +3973,7 @@ fn look_left(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
                     }
                 }
                 dirty |= check_row(ui, &mut fence.raised, t("Raised look"));
+                dirty |= check_row(ui, &mut fence.hover_glow, t("Glow on hover"));
                 sep(ui);
                 dirty |= picture_options(ui, fence);
                 sep(ui);
@@ -5128,6 +5222,13 @@ impl DeskApp {
         dirty |= ui.checkbox(&mut s.follow_accent, t("Use Windows' accent colour for highlights")).changed();
         dirty |= ui.checkbox(&mut s.auto_ink, t("Darker text on bright wallpapers")).changed();
         ui.horizontal_wrapped(|ui| {
+            ui.label(t("Evening hours (for boxes that get darker):"));
+            ui.label(t("from"));
+            dirty |= clock_box(ui, &mut s.night_from);
+            ui.label(t("to"));
+            dirty |= clock_box(ui, &mut s.night_to);
+        });
+        ui.horizontal_wrapped(|ui| {
             ui.label(t("Menus and settings:"));
             for (i, label) in [t("Like Windows"), t("Dark"), t("Light")].into_iter().enumerate() {
                 if ui.selectable_label(s.theme as usize == i, label).clicked() && s.theme as usize != i {
@@ -5783,6 +5884,8 @@ fn sanitize(layout: &mut Layout) {
         f.page = f.page.min(99);
     }
     layout.current_page = layout.current_page.min(99);
+    layout.settings.night_from = layout.settings.night_from.min(24 * 60 - 1);
+    layout.settings.night_to = layout.settings.night_to.min(24 * 60 - 1);
     // Version 2: boxes still on the first build's guessed look (opacity 170, 6 px corners)
     // move to the defaults read from the original (opacity 50, see model.rs).
     if layout.version < 2 {
@@ -5842,6 +5945,9 @@ fn sanitize(layout: &mut Layout) {
         }
         f.icon_size = f.icon_size.clamp(16, 256);
         f.corner = f.corner.clamp(0.0, 40.0);
+        f.border_style = f.border_style.min(3);
+        f.square_corners &= 0x0F;
+        f.night_dim = f.night_dim.min(100);
         let fix = |v: f32, lo: f32, hi: f32, def: f32| if v.is_finite() { v.clamp(lo, hi) } else { def };
         f.border_width = fix(f.border_width, 0.0, 6.0, 1.0);
         f.title_size = fix(f.title_size, 8.0, 32.0, 13.0);
@@ -6494,8 +6600,8 @@ impl DeskApp {
         self.ui
             .grid_order
             .iter()
-            .find(|(_, (paths, _))| paths.iter().any(|p| p.eq_ignore_ascii_case(sel)))
-            .map(|(id, (paths, cols))| (*id, paths.clone(), *cols))
+            .find(|(_, (paths, _, _))| paths.iter().any(|p| p.eq_ignore_ascii_case(sel)))
+            .map(|(id, (paths, cols, _))| (*id, paths.clone(), *cols))
     }
 
     fn select_one(&mut self, path: String) {
@@ -6510,19 +6616,18 @@ impl DeskApp {
     /// Arrow keys: move the selection between icons of the same box (left/right one step,
     /// up/down one row).
     fn arrow_key(&mut self, vk: u32) {
-        let Some((_, paths, cols)) = self.active_box() else { return };
+        let Some((id, paths, _)) = self.active_box() else { return };
         let Some(sel) = self.ui.selected.clone() else { return };
         let Some(i) = paths.iter().position(|p| p.eq_ignore_ascii_case(&sel)) else { return };
-        let cols = cols.max(1) as isize;
-        let step = match vk {
-            0x25 => -1,
-            0x27 => 1,
-            0x26 => -cols,
-            _ => cols,
+        let j = match vk {
+            0x25 => i.checked_sub(1),
+            0x27 => Some(i + 1),
+            // Up and down use where the items really are (group headings start new rows, so a plain
+            // "one row = columns items" step would land off by one at the edges of a group).
+            _ => self.ui.grid_order.get(&id).and_then(|(_, _, slots)| fv_layout::vertical_neighbour(slots, i, vk != 0x26)),
         };
-        let j = i as isize + step;
-        if j >= 0 && (j as usize) < paths.len() {
-            self.select_one(paths[j as usize].clone());
+        if let Some(j) = j.filter(|j| *j < paths.len()) {
+            self.select_one(paths[j].clone());
         }
     }
 
@@ -6685,7 +6790,7 @@ impl DeskApp {
             return;
         }
         let key = path.to_lowercase();
-        let shown = self.items.contains_key(&key) && self.ui.grid_order.values().any(|(order, _)| order.iter().any(|p| p.eq_ignore_ascii_case(&path)));
+        let shown = self.items.contains_key(&key) && self.ui.grid_order.values().any(|(order, _, _)| order.iter().any(|p| p.eq_ignore_ascii_case(&path)));
         if shown {
             self.pending_rename = None;
             self.ui.selection.clear();

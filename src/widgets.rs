@@ -1858,7 +1858,7 @@ impl DeskWidget for Picture {
                 if ui.add_enabled(!picking, egui::Button::new(t("Choose…"))).clicked() {
                     PICKING.store(true, std::sync::atomic::Ordering::SeqCst);
                     let _ = std::thread::Builder::new().name("picture-picker".into()).spawn(|| {
-                        let picked = crate::desktop::pick_folder();
+                        let picked = crate::desktop::pick_folder("Choose a folder of pictures");
                         if let (Some(p), Ok(mut slot)) = (picked, PICKED_FOLDER.lock()) {
                             *slot = Some(p);
                         }

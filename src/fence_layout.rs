@@ -231,6 +231,33 @@ pub fn layout_grid(count: usize, runs: &[(usize, String)], width: f32, cell: Vec
     GridLayout { slots, headings, height: y, cols }
 }
 
+/// The item to select when the Up (`down` false) or Down arrow is pressed on item `from`: in the
+/// row above or below (as laid out by `layout_grid`, so groups and their headings are respected),
+/// the item whose centre is nearest to the current item's centre across. None at the first or last
+/// row. A partly filled last row of a group is fine: the nearest item is taken.
+pub fn vertical_neighbour(slots: &[Rect], from: usize, down: bool) -> Option<usize> {
+    let cur = *slots.get(from)?;
+    if !cur.is_finite() {
+        return None;
+    }
+    let (cx, cy) = (cur.center().x, cur.center().y);
+    let usable = |r: &Rect| r.is_finite() && r.width() > 0.0;
+    // The nearest row in that direction (rows differ by at least half an item's height).
+    let gap = (cur.height() * 0.5).max(1.0);
+    let row_y = slots
+        .iter()
+        .filter(|r| usable(r))
+        .map(|r| r.center().y)
+        .filter(|y| if down { *y > cy + gap } else { *y < cy - gap })
+        .min_by(|a, b| if down { a.total_cmp(b) } else { b.total_cmp(a) })?;
+    slots
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| usable(r) && (r.center().y - row_y).abs() <= gap)
+        .min_by(|(_, a), (_, b)| (a.center().x - cx).abs().total_cmp(&(b.center().x - cx).abs()))
+        .map(|(i, _)| i)
+}
+
 /// Height of a group heading in points.
 pub const GROUP_HEADING_H: f32 = 30.0;
 
@@ -474,7 +501,7 @@ pub fn paint_box_picture(painter: &egui::Painter, fence: &Fence, rect: Rect, tex
     let uv_of = |p: Pos2| Pos2::new(u0 + (p.x - rect.min.x) / rw * vw, v0 + (p.y - rect.min.y) / rh * vh);
     let k = 1.0 - (fence.bg_dim.min(100) as f32 / 100.0) * DIM_MAX;
     let tint = Color32::from_gray((255.0 * k).round() as u8);
-    let pts = crate::fence_view::rounded_points(rect, (fence.corner * scale).clamp(0.0, 40.0), 8);
+    let pts = crate::fence_view::rounded_points(rect, crate::fence_view::scaled_radii(fence, scale), 8);
     let mut mesh = egui::Mesh::with_texture(tex.id());
     let c = rect.center();
     mesh.vertices.push(egui::epaint::Vertex { pos: c, uv: uv_of(c), color: tint });
@@ -593,6 +620,34 @@ mod tests {
         assert_eq!(r.height, 78.0);
         // No groups, no items: nothing breaks.
         assert_eq!(layout_grid(0, &[], 300.0, cell, false, 30.0).height, 0.0);
+    }
+
+    #[test]
+    fn up_and_down_follow_the_real_rows_across_groups() {
+        let cell = Vec2::new(100.0, 80.0);
+        // Group A: 3 items (2 columns: a0 a1 / a2), group B: 3 items (b3 b4 / b5).
+        let runs = vec![(0, "A".to_string()), (3, "B".to_string())];
+        let l = layout_grid(6, &runs, 200.0, cell, false, 30.0);
+        // Down from a1 (right column, first row): the row below has only a2 (left): nearest = a2.
+        assert_eq!(vertical_neighbour(&l.slots, 1, true), Some(2));
+        // Down from a2 (last row of A) crosses the heading to B's first row: the left item.
+        assert_eq!(vertical_neighbour(&l.slots, 2, true), Some(3));
+        // Down from a1 is not b4: only a plain "+ columns" step would have landed there.
+        assert_ne!(vertical_neighbour(&l.slots, 1, true), Some(4));
+        // Up from b4 (right column) goes to a2, the only item in the row above; up from b3 too.
+        assert_eq!(vertical_neighbour(&l.slots, 4, false), Some(2));
+        assert_eq!(vertical_neighbour(&l.slots, 3, false), Some(2));
+        // Up from the first row, down from the last: nothing.
+        assert_eq!(vertical_neighbour(&l.slots, 0, false), None);
+        assert_eq!(vertical_neighbour(&l.slots, 5, true), None);
+        // Up from b5 (second row of B) lands on the right column's neighbour above only if it is nearer.
+        assert_eq!(vertical_neighbour(&l.slots, 5, false), Some(3));
+        // Details rows: one per row.
+        let r = layout_grid(3, &[], 300.0, Vec2::new(0.0, 26.0), true, 30.0);
+        assert_eq!(vertical_neighbour(&r.slots, 0, true), Some(1));
+        assert_eq!(vertical_neighbour(&r.slots, 2, false), Some(1));
+        // A missing item or empty list breaks nothing.
+        assert_eq!(vertical_neighbour(&[], 0, true), None);
     }
 
     #[test]

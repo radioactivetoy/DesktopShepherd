@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use windows::core::{w, Interface, Result, HSTRING};
-use windows::Foundation::Numerics::Vector2;
+use windows::Foundation::Numerics::{Vector2, Vector3};
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_HOSTBACKDROPBRUSH};
 use windows::Win32::Graphics::Dxgi::IDXGISwapChain1;
@@ -41,7 +41,8 @@ use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDR
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::UI::Color;
 use windows::UI::Composition::{
-    CompositionColorBrush, CompositionRoundedRectangleGeometry, Compositor, ContainerVisual, SpriteVisual,
+    CompositionClip, CompositionColorBrush, CompositionGeometricClip, CompositionRoundedRectangleGeometry, Compositor, ContainerVisual,
+    SpriteVisual,
 };
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 
@@ -543,6 +544,116 @@ struct Glass {
     tint_brush: CompositionColorBrush,
     content: SpriteVisual,
     geo: CompositionRoundedRectangleGeometry,
+    /// Boxes with square corners (a corner radius that differs between corners) have their glass
+    /// cut into four quadrants instead, each clipped with only its outer corner rounded: Windows'
+    /// rounded-rectangle clip has a single radius for all four corners. Made the first time it is
+    /// needed; `quad_mode` says which of the two ways the glass is drawn now.
+    quads: Option<[Quad; 4]>,
+    /// The clip of `container` for the one-radius way (put back when leaving quad mode).
+    clip: CompositionGeometricClip,
+    quad_mode: bool,
+}
+
+/// One quadrant of the glass of a box with different corner radii (see `Glass::quads`).
+struct Quad {
+    holder: ContainerVisual,
+    backdrop: SpriteVisual,
+    tint: SpriteVisual,
+    tint_brush: CompositionColorBrush,
+    geo: CompositionRoundedRectangleGeometry,
+}
+
+impl Quad {
+    unsafe fn new(c: &Compositor) -> Result<Quad> {
+        let holder = c.CreateContainerVisual()?;
+        let backdrop = c.CreateSpriteVisual()?;
+        backdrop.SetBrush(&c.CreateHostBackdropBrush()?)?;
+        let tint_brush = c.CreateColorBrushWithColor(Color { A: 0, R: 0, G: 0, B: 0 })?;
+        let tint = c.CreateSpriteVisual()?;
+        tint.SetBrush(&tint_brush)?;
+        let kids = holder.Children()?;
+        kids.InsertAtTop(&backdrop)?;
+        kids.InsertAtTop(&tint)?;
+        let geo = c.CreateRoundedRectangleGeometry()?;
+        holder.SetClip(&c.CreateGeometricClipWithGeometry(&geo)?)?;
+        Ok(Quad { holder, backdrop, tint, tint_brush, geo })
+    }
+}
+
+impl Glass {
+    /// Gives the glass the box's size, tint, blur and corner radii (`radii`: top left, top right,
+    /// bottom right, bottom left, in pixels). `compositor` is needed only the first time the radii
+    /// differ.
+    unsafe fn shape(&mut self, compositor: Option<&Compositor>, w: f32, h: f32, radii: [f32; 4], tint: Color, blur: f32) -> Result<()> {
+        let size = Vector2 { X: w, Y: h };
+        self.container.SetSize(size)?;
+        self.backdrop.SetSize(size)?;
+        self.tint.SetSize(size)?;
+        self.content.SetSize(size)?;
+        self.geo.SetSize(size)?;
+        let uniform = radii.iter().all(|r| (*r - radii[0]).abs() < 0.01);
+        let want_quads = !uniform && (self.quads.is_some() || compositor.is_some());
+        if want_quads && self.quads.is_none() {
+            if let Some(c) = compositor {
+                let q = [Quad::new(c)?, Quad::new(c)?, Quad::new(c)?, Quad::new(c)?];
+                let kids = self.container.Children()?;
+                for x in q.iter() {
+                    // Under the contents (the swap chain is the top layer).
+                    kids.InsertAtBottom(&x.holder)?;
+                }
+                self.quads = Some(q);
+            }
+        }
+        match (&self.quads, want_quads) {
+            (Some(q), true) => {
+                // Quadrants split at whole pixels, so no seam shows between them.
+                let (hw, hh) = ((w / 2.0).floor(), (h / 2.0).floor());
+                let limit = (w.min(h) / 2.0).max(0.0);
+                let cells = [(0.0, 0.0, hw, hh), (hw, 0.0, w - hw, hh), (hw, hh, w - hw, h - hh), (0.0, hh, hw, h - hh)];
+                for (i, ((ox, oy, qw, qh), x)) in cells.into_iter().zip(q.iter()).enumerate() {
+                    x.holder.SetOffset(Vector3 { X: ox, Y: oy, Z: 0.0 })?;
+                    x.holder.SetSize(Vector2 { X: qw, Y: qh })?;
+                    x.backdrop.SetSize(Vector2 { X: qw, Y: qh })?;
+                    x.tint.SetSize(Vector2 { X: qw, Y: qh })?;
+                    // The clip shape covers the whole box (in this quadrant's own coordinates); only
+                    // this quadrant's outer corner lies inside the quadrant.
+                    x.geo.SetSize(size)?;
+                    x.geo.SetOffset(Vector2 { X: -ox, Y: -oy })?;
+                    let r = radii[i].min(limit).max(0.0);
+                    x.geo.SetCornerRadius(Vector2 { X: r, Y: r })?;
+                    x.tint_brush.SetColor(tint)?;
+                    x.backdrop.SetOpacity(blur.clamp(0.0, 1.0))?;
+                    x.backdrop.SetIsVisible(blur > 0.0)?;
+                    x.holder.SetIsVisible(true)?;
+                }
+                if !self.quad_mode {
+                    self.backdrop.SetIsVisible(false)?;
+                    self.tint.SetIsVisible(false)?;
+                    // The contents are not clipped: the box paints its own corners.
+                    self.container.SetClip(None::<&CompositionClip>)?;
+                    self.quad_mode = true;
+                }
+            }
+            _ => {
+                if self.quad_mode {
+                    if let Some(q) = &self.quads {
+                        for x in q.iter() {
+                            x.holder.SetIsVisible(false)?;
+                        }
+                    }
+                    self.backdrop.SetIsVisible(true)?;
+                    self.tint.SetIsVisible(true)?;
+                    self.container.SetClip(&self.clip)?;
+                    self.quad_mode = false;
+                }
+                self.geo.SetCornerRadius(Vector2 { X: radii[0], Y: radii[0] })?;
+                self.tint_brush.SetColor(tint)?;
+                self.backdrop.SetOpacity(blur.clamp(0.0, 1.0))?;
+                self.backdrop.SetIsVisible(blur > 0.0)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 pub struct Host {
@@ -555,7 +666,7 @@ pub struct Host {
     /// When egui asked to draw this box again (a timer, an animation), if it did.
     next: Option<std::time::Instant>,
     /// The look and size last given to the composition layers (set again only on change).
-    applied: Option<([u8; 4], u32, u32, [u32; 2])>,
+    applied: Option<([u8; 4], [u32; 4], u32, [u32; 2])>,
     /// The whole box's opacity last asked for (fading when the mouse is away).
     opacity: f32,
 }
@@ -687,7 +798,8 @@ impl Drop for Panel {
 /// How a box should look this frame (glass layers).
 pub struct Look {
     pub tint: [u8; 4],
-    pub corner_points: f32,
+    /// Corner radii in points: top left, top right, bottom right, bottom left (0 = square).
+    pub radii: [f32; 4],
     pub blur: f32,
     pub no_activate: bool,
 }
@@ -874,9 +986,10 @@ impl HostSystem {
         kids.InsertAtTop(&content)?;
         let geo = c.CreateRoundedRectangleGeometry()?;
         geo.SetSize(size)?;
-        container.SetClip(&c.CreateGeometricClipWithGeometry(&geo)?)?;
+        let clip = c.CreateGeometricClipWithGeometry(&geo)?;
+        container.SetClip(&clip)?;
         target.SetRoot(&container)?;
-        Ok((swapchain, Glass { _target: target, container, backdrop, tint, tint_brush, content, geo }))
+        Ok((swapchain, Glass { _target: target, container, backdrop, tint, tint_brush, content, geo, quads: None, clip, quad_mode: false }))
     }
 
     /// Boxes have Windows' frosted glass (false = no-glass fallback: solid backgrounds).
@@ -1147,7 +1260,7 @@ impl HostSystem {
             let _ = GetWindowRect(h.hwnd, &mut wr);
             let (w, ht) = ((wr.right - wr.left).max(1) as u32, (wr.bottom - wr.top).max(1) as u32);
             let now = std::time::Instant::now();
-            let applied = (look.tint, (look.corner_points * ppp).to_bits(), look.blur.to_bits(), [w, ht]);
+            let applied = (look.tint, look.radii.map(|r| (r * ppp).to_bits()), look.blur.to_bits(), [w, ht]);
             let has_input = h.shared.lock().map(|s| s.dirty).unwrap_or(true);
             let due = h.next.map(|t| t <= now).unwrap_or(false);
             let changed = h.applied != Some(applied);
@@ -1161,18 +1274,14 @@ impl HostSystem {
             }
             if changed {
                 // Each change makes Windows recompose the box: only send what changed.
-                if let Some(g) = &h.glass {
-                    let size = Vector2 { X: w as f32, Y: ht as f32 };
-                    let _ = g.container.SetSize(size);
-                    let _ = g.backdrop.SetSize(size);
-                    let _ = g.tint.SetSize(size);
-                    let _ = g.content.SetSize(size);
-                    let _ = g.geo.SetSize(size);
-                    let r = look.corner_points * ppp;
-                    let _ = g.geo.SetCornerRadius(Vector2 { X: r, Y: r });
-                    let _ = g.tint_brush.SetColor(Color { A: look.tint[3], R: look.tint[0], G: look.tint[1], B: look.tint[2] });
-                    let _ = g.backdrop.SetOpacity(look.blur.clamp(0.0, 1.0));
-                    let _ = g.backdrop.SetIsVisible(look.blur > 0.0);
+                if let Some(g) = h.glass.as_mut() {
+                    let tint = Color { A: look.tint[3], R: look.tint[0], G: look.tint[1], B: look.tint[2] };
+                    if let Err(e) = g.shape(self.compositor.as_ref(), w as f32, ht as f32, look.radii.map(|r| r * ppp), tint, look.blur) {
+                        if !self.logged_error {
+                            self.logged_error = true;
+                            crate::storage::log_line(&format!("box glass shape could not be set: {e:?}"));
+                        }
+                    }
                 }
                 h.applied = Some(applied);
             }

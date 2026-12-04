@@ -26,12 +26,28 @@ Unreleased: box look features (not yet tried on a live desktop; built, unit-test
 (1) Details view: `Fence.view` 1, rows with icon / name / date modified / size and a column header whose click sets
 `Fence.sort` (`SortKind` has no direction, so a second click does nothing); rows and icons share `fence_layout::layout_grid` and
 the one item loop in `fence_window`. (2) Group by: `Fence.group_by` (type, date, name, size), headings with count and line,
-display order only (`visible_tabs` -> `group_order`); not drawn in pages-and-dots boxes; arrow keys in a grouped icons box still
-step by the plain column count. (3) Gallery: 9 built-in looks as clickable swatches in Personalize (the old combo still lists them);
+display order only (`visible_tabs` -> `group_order`); not drawn in pages-and-dots boxes; arrow keys use the real item
+rectangles (see (9) below). (3) Gallery: 9 built-in looks as clickable swatches in Personalize (the old combo still lists them);
 applying one keeps the box's picture. (4) Picture behind the icons: `src/boxpic.rs`, one texture per box, decoded once on a
 helper thread, freed when the box is hidden or on another page; its brightness drives the adaptive text. Still to check on the
 real desktop: drag and drop and selection in details view, the picture on glass and in the no-glass fallback, and memory / CPU
 with a picture on 2-3 boxes (see "Measuring" in CLAUDE.md).
+
+Unreleased, second batch of look options (also built and unit-tested only; never seen live): (5) hover glow
+`Fence.hover_glow` (inside the border, accent colour, `ctx.animate_bool_with_time` 150 ms, repaints only while fading);
+(6) border style `Fence.border_style` (0 solid, 1 dashed, 2 dotted, 3 double; `fence_view::paint_border`, shared by the
+glass and no-glass paths); (7) per-corner rounding `Fence.square_corners` (bitmask) through `Fence::corner_radii()`: egui
+painting (`fv::corner_cr`, `fv::scaled_radii`, `rounded_points` takes four radii), the raised look, gradient, header band,
+box picture, drop shadow (`shadow::rr_cover` picks the radius by quadrant) and the glass: Windows' rounded-rectangle clip has
+one radius, so a box with different radii cuts its glass into four quadrant visuals (`host.rs` `Glass::quads`, made on first
+use, each clipped with only its outer corner rounded, split at whole pixels); all-round boxes keep the single clip exactly as
+before. (8) night look: `Settings.night_from` / `night_to` (minutes) and `Fence.night_dim`; `ink::set_night` per box,
+`night_rgb` / `night_alpha` darken the tint, gradient and no-glass fill; the box pass asks `runloop::wake_after` for the next
+switch only while some box uses it, the tint change redraws the box, and the adaptive text is decided again (brightness seen
+through the darker tint). (9) Picture widget folder picker has its own title (`desktop::pick_folder(title)`); up/down arrows
+use the real item rectangles (`fence_layout::vertical_neighbour`, slots kept in `UiState.grid_order`), also in grouped boxes.
+Look gallery now has 11 looks (Blueprint, Glow edge). To check live: square corners on glass (seams between quadrants?),
+glass + shadow + raised with one square corner, the 150 ms glow, and the switch at the evening time.
 
 1.0.6: a box whose monitor is not connected (by role or fixed display; also with per-setup
 positions) is hidden, never moved (`DeskApp.away`, `home_monitor`, `update_away` in `relayout_monitors`;

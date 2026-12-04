@@ -281,21 +281,100 @@ pub fn paint_background(painter: &egui::Painter, fence: &Fence, rect: Rect, scal
 
 /// `paint_background` with the mouse-over state (for the accent border and the hover lift).
 pub fn paint_background_h(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f32, hover: bool) {
-    let [r, g, b] = fence.color;
-    let fill = Color32::from_rgba_unmultiplied(r, g, b, fence.alpha);
-    let radius = CornerRadius::same((fence.corner * scale).round().clamp(0.0, 40.0) as u8);
-    painter.rect_filled(rect, radius, fill);
+    let [r, g, b] = crate::ink::night_rgb(fence.color);
+    let fill = Color32::from_rgba_unmultiplied(r, g, b, crate::ink::night_alpha(fence.alpha));
+    painter.rect_filled(rect, corner_cr(fence, scale, 0.0), fill);
     paint_body_overlays(painter, fence, rect, scale);
-    painter.rect_stroke(rect, radius, border_stroke_h(fence, scale, hover), egui::StrokeKind::Inside);
+    paint_border(painter, fence, rect, scale, hover);
     if fence.raised {
-        paint_raised(painter, rect.shrink(0.5 * scale), (fence.corner * scale).clamp(0.0, 40.0), scale);
+        paint_raised(painter, rect.shrink(0.5 * scale), scaled_radii(fence, scale), scale);
+    }
+}
+
+/// The corner radii of a box in drawing units (points x `scale`), top left, top right, bottom
+/// right, bottom left; square corners are 0. The one place that turns the box's corner setting into
+/// what is painted.
+pub fn scaled_radii(fence: &Fence, scale: f32) -> [f32; 4] {
+    fence.corner_radii().map(|r| r * scale)
+}
+
+/// egui corner radii for the box's rectangle shrunk by `inset` (drawing units): each corner's
+/// radius less the inset, square corners staying square.
+pub fn corner_cr(fence: &Fence, scale: f32, inset: f32) -> CornerRadius {
+    let [nw, ne, se, sw] = scaled_radii(fence, scale).map(|r| (r - inset).round().clamp(0.0, 40.0) as u8);
+    CornerRadius { nw, ne, se, sw }
+}
+
+/// The box's border line in the chosen style (solid, dashed, dotted, double), following the
+/// rounded corners, preceded by the hover glow when it is on.
+pub fn paint_border(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f32, hover: bool) {
+    paint_hover_glow(painter, fence, rect, scale, hover);
+    let stroke = border_stroke_h(fence, scale, hover);
+    if stroke.width <= 0.0 {
+        return;
+    }
+    let w = stroke.width;
+    match fence.border_style {
+        1 | 2 => {
+            // A closed path along the middle of the line (the stroke sits inside the edge).
+            let path_rect = rect.shrink(w / 2.0);
+            let radii = scaled_radii(fence, scale).map(|r| if r > 0.0 { (r - w / 2.0).max(0.01) } else { 0.0 });
+            let mut pts = rounded_points(path_rect, radii, 10);
+            pts.dedup_by(|a, b| (*a - *b).length() < 0.01);
+            if let Some(first) = pts.first().copied() {
+                pts.push(first);
+            }
+            if fence.border_style == 1 {
+                let (dash, gap) = ((w * 3.0).max(5.0 * scale), (w * 2.0).max(3.5 * scale));
+                painter.extend(egui::Shape::dashed_line(&pts, stroke, dash, gap));
+            } else {
+                let (radius, spacing) = ((w / 2.0).max(0.8 * scale), (w * 2.6).max(3.2 * scale));
+                painter.extend(egui::Shape::dotted_line(&pts, stroke.color, spacing, radius));
+            }
+        }
+        3 => {
+            // Two thin lines with a little gap: the outer on the edge, the inner inside it.
+            let t = (w * 0.4).max(scale);
+            let gap = (t * 1.2).max(1.5 * scale);
+            let thin = Stroke::new(t, stroke.color);
+            painter.rect_stroke(rect, corner_cr(fence, scale, 0.0), thin, egui::StrokeKind::Inside);
+            let inset = t + gap;
+            painter.rect_stroke(rect.shrink(inset), corner_cr(fence, scale, inset), thin, egui::StrokeKind::Inside);
+        }
+        _ => {
+            painter.rect_stroke(rect, corner_cr(fence, scale, 0.0), stroke, egui::StrokeKind::Inside);
+        }
+    }
+}
+
+/// A soft glow just inside the border while the mouse is over the box (`Fence.hover_glow`), in
+/// the box's accent colour, fading in and out over about 150 ms. egui repaints the box only while
+/// the fade runs.
+pub fn paint_hover_glow(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f32, hover: bool) {
+    if !fence.hover_glow {
+        return;
+    }
+    let k = painter.ctx().animate_bool_with_time(egui::Id::new(("hover-glow", fence.id)), hover, 0.15);
+    if k <= 0.0 {
+        return;
+    }
+    let col = crate::ink::accent_or(crate::app::accent());
+    const STEPS: usize = 7;
+    let step = 1.6 * scale;
+    for i in 0..STEPS {
+        let fall = 1.0 - i as f32 / STEPS as f32;
+        let a = (120.0 * k * fall * fall).round().clamp(0.0, 255.0) as u8;
+        let inset = i as f32 * step;
+        let c = Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), a);
+        painter.rect_stroke(rect.shrink(inset), corner_cr(fence, scale, inset), Stroke::new(step, c), egui::StrokeKind::Inside);
     }
 }
 
 /// The optional colour fade and acrylic noise over the box body (on top of the glass tint).
 pub fn paint_body_overlays(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f32) {
     if let Some(g) = &fence.gradient {
-        let pts = rounded_points(rect, (fence.corner * scale).clamp(0.0, 40.0), 8);
+        let pts = rounded_points(rect, scaled_radii(fence, scale), 8);
+        let c2 = crate::ink::night_rgb(g.color2);
         let t_at = |p: Pos2| {
             let u = ((p.x - rect.min.x) / rect.width().max(1.0)).clamp(0.0, 1.0);
             let v = ((p.y - rect.min.y) / rect.height().max(1.0)).clamp(0.0, 1.0);
@@ -305,7 +384,7 @@ pub fn paint_body_overlays(painter: &egui::Painter, fence: &Fence, rect: Rect, s
                 _ => v,
             }
         };
-        let col = |p: Pos2| Color32::from_rgba_unmultiplied(g.color2[0], g.color2[1], g.color2[2], (g.alpha2 as f32 * t_at(p)).round().clamp(0.0, 255.0) as u8);
+        let col = |p: Pos2| Color32::from_rgba_unmultiplied(c2[0], c2[1], c2[2], (g.alpha2 as f32 * t_at(p)).round().clamp(0.0, 255.0) as u8);
         let mut mesh = egui::Mesh::default();
         let c = rect.center();
         mesh.colored_vertex(c, col(c));
@@ -375,31 +454,50 @@ fn paint_noise(painter: &egui::Painter, rect: Rect) {
     painter.add(egui::Shape::mesh(mesh));
 }
 
-/// The points of a rounded rectangle, clockwise from the start of the top-left corner; `n`
-/// points per corner.
-pub(crate) fn rounded_points(r: Rect, rad: f32, n: usize) -> Vec<Pos2> {
-    let rad = rad.min(r.width() / 2.0).min(r.height() / 2.0).max(0.0);
-    let corners = [
-        (Pos2::new(r.min.x + rad, r.min.y + rad), std::f32::consts::PI),
-        (Pos2::new(r.max.x - rad, r.min.y + rad), 1.5 * std::f32::consts::PI),
-        (Pos2::new(r.max.x - rad, r.max.y - rad), 0.0),
-        (Pos2::new(r.min.x + rad, r.max.y - rad), 0.5 * std::f32::consts::PI),
-    ];
+/// The points of a rounded rectangle, clockwise from the start of the top-left corner. `radii`:
+/// each corner's radius (top left, top right, bottom right, bottom left); a corner with radius 0 is
+/// one point, a round one `n` points.
+pub(crate) fn rounded_points(r: Rect, radii: [f32; 4], n: usize) -> Vec<Pos2> {
+    rounded_path(r, radii, n).0
+}
+
+/// `rounded_points` plus the index where each corner's points start.
+fn rounded_path(r: Rect, radii: [f32; 4], n: usize) -> (Vec<Pos2>, [usize; 4]) {
+    let lim = (r.width() / 2.0).min(r.height() / 2.0).max(0.0);
+    let pi = std::f32::consts::PI;
     let mut pts = Vec::with_capacity(4 * n);
-    for (c, start) in corners {
+    let mut starts = [0usize; 4];
+    for (k, start) in [pi, 1.5 * pi, 0.0, 0.5 * pi].into_iter().enumerate() {
+        let rad = radii[k].min(lim).max(0.0);
+        let c = match k {
+            0 => Pos2::new(r.min.x + rad, r.min.y + rad),
+            1 => Pos2::new(r.max.x - rad, r.min.y + rad),
+            2 => Pos2::new(r.max.x - rad, r.max.y - rad),
+            _ => Pos2::new(r.min.x + rad, r.max.y - rad),
+        };
+        starts[k] = pts.len();
+        if radii[k] <= 0.0 {
+            pts.push(match k {
+                0 => r.left_top(),
+                1 => r.right_top(),
+                2 => r.right_bottom(),
+                _ => r.left_bottom(),
+            });
+            continue;
+        }
         for i in 0..n {
             let a = start + (i as f32 / (n - 1).max(1) as f32) * std::f32::consts::FRAC_PI_2;
             pts.push(Pos2::new(c.x + rad * a.cos(), c.y + rad * a.sin()));
         }
     }
-    pts
+    (pts, starts)
 }
 
 /// "Raised look": a bevel all round the inside edge (top brightest, sides softly lit, bottom dark,
 /// blending through the corners), a soft sheen on the upper glass and a thin top highlight, so the
 /// box reads as a raised panel. Drawn with the box (no extra windows, nothing kept in memory).
-pub fn paint_raised(painter: &egui::Painter, rect: Rect, rad: f32, scale: f32) {
-    let pts = rounded_points(rect, rad, 8);
+pub fn paint_raised(painter: &egui::Painter, rect: Rect, radii: [f32; 4], scale: f32) {
+    let (pts, starts) = rounded_path(rect, radii, 8);
     // Sheen: a fan from the centre; each point's brightness fades from the top to 60 % height.
     let shade = |p: Pos2| {
         let t = ((p.y - rect.min.y) / (rect.height() * 0.6)).clamp(0.0, 1.0);
@@ -420,7 +518,8 @@ pub fn paint_raised(painter: &egui::Painter, rect: Rect, rad: f32, scale: f32) {
     // which way the edge faces (light where it faces the light, dark on the far side) and fades to
     // nothing towards the inside, like a raised button.
     let d = (10.0 * scale).max(4.0);
-    let inner = rounded_points(rect.shrink(d), (rad - d).max(0.0), 8);
+    // (a round corner keeps its points even when the inset eats its radius: same point count)
+    let inner = rounded_points(rect.shrink(d), radii.map(|r| if r > 0.0 { (r - d).max(0.01) } else { 0.0 }), 8);
     let mut bevel = egui::Mesh::default();
     for (o, i) in pts.iter().zip(inner.iter()) {
         let n = (*o - *i).normalized();
@@ -439,9 +538,10 @@ pub fn paint_raised(painter: &egui::Painter, rect: Rect, rad: f32, scale: f32) {
     }
     painter.add(egui::Shape::mesh(bevel));
     // A crisp highlight on the very top edge.
-    let q = pts.len() / 4;
     // (only the straight part and the start of each top corner, so it fades into the sides)
-    let top: Vec<Pos2> = pts[q - 3..q + 3].to_vec();
+    let q = starts[1];
+    let (before, after) = (q - starts[0], starts[2] - q);
+    let top: Vec<Pos2> = pts[q - before.min(3)..q + after.min(3)].to_vec();
     painter.add(egui::Shape::line(top, Stroke::new((1.5 * scale).max(1.0), Color32::from_white_alpha(170))));
 }
 
@@ -537,11 +637,11 @@ fn paint_header(painter: &egui::Painter, fence: &Fence, title: Rect, scale: f32)
             let dark_text = crate::ink::is_dark() || (tc[0] as u32 + tc[1] as u32 + tc[2] as u32) < 300;
             let fill = if dark_text { Color32::from_white_alpha(90) } else { Color32::from_black_alpha(70) };
             let bw = fence.border_width.max(0.0) * scale;
-            let rad = ((fence.corner * scale).round().clamp(0.0, 40.0) - bw).max(0.0) as u8;
+            let all = corner_cr(fence, scale, bw);
             let cr = match fence.title_pos {
-                TitlePos::Left => CornerRadius { nw: rad, sw: rad, ne: 0, se: 0 },
-                TitlePos::Top => CornerRadius { nw: rad, ne: rad, sw: 0, se: 0 },
-                TitlePos::Bottom => CornerRadius { sw: rad, se: rad, nw: 0, ne: 0 },
+                TitlePos::Left => CornerRadius { nw: all.nw, sw: all.sw, ne: 0, se: 0 },
+                TitlePos::Top => CornerRadius { nw: all.nw, ne: all.ne, sw: 0, se: 0 },
+                TitlePos::Bottom => CornerRadius { sw: all.sw, se: all.se, nw: 0, ne: 0 },
                 TitlePos::Hidden => return,
             };
             painter.rect_filled(title.shrink(bw), cr, fill);

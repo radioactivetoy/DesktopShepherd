@@ -162,6 +162,10 @@ smaller, so the debug build, which is opt-level 3, is fine for daily use.)
 - Drop shadow -> `src/shadow.rs`: separate click-through layered window under each box, only exists when `Fence.shadow` is on (synced from the box pass in `app.rs`, restacked in `desktop::send_to_bottom`). Per-box size and intensity: `Fence.shadow_size` /
   `shadow_strength` (percent, default 100); Personalize "Depth" section shows them as 0..100 sliders
   mapped to 50..400 % and 25..300 %.
+- Corner rounding: anything that rounds or clips to the box shape (egui painting, glass clip in `host.rs`, drop shadow, picture,
+  raised look, header band) must use `Fence::corner_radii()` (per corner; `square_corners` bitmask), never `fence.corner` alone.
+  Border style and hover glow: `fence_view::paint_border` / `paint_hover_glow`. Night look: `Settings.night_from/to` +
+  `Fence.night_dim`; tints go through `ink::night_rgb` / `night_alpha` (set per box by `ink::set_night` in the box pass).
 - Raised look (bevel round the inner edge plus sheen, `Fence.raised`) → `fence_view.rs` `paint_raised`, switch in the Personalize window (`show_personalize`); also drawn on glass boxes.
 - Windows' right-click menu → `src/shellmenu.rs`: one long-lived helper process (`--shell-menu-server`,
   started 20 s after start, ~20 MB) keeps other programs' menu add-ons loaded; requests go by WM_COPYDATA,

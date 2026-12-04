@@ -177,6 +177,15 @@ pub struct Fence {
     pub bg_dim: u8,
     /// Soften the picture (blur it once when it is loaded).
     pub bg_blur: bool,
+    /// A soft glow along the border while the mouse is over the box.
+    pub hover_glow: bool,
+    /// Border line: 0 solid, 1 dashed, 2 dotted, 3 double.
+    pub border_style: u8,
+    /// Corners drawn square instead of round (bits: 1 top left, 2 top right, 4 bottom right,
+    /// 8 bottom left; 0 = all round, the default).
+    pub square_corners: u8,
+    /// How much darker the box gets between the night times of Settings, 0..100 (0 = off).
+    pub night_dim: u8,
 }
 
 impl Fence {
@@ -204,6 +213,40 @@ impl Fence {
     pub fn rules<'a>(&'a self, default: &'a [CategoryRule]) -> &'a [CategoryRule] {
         self.categories.as_deref().unwrap_or(default)
     }
+}
+
+/// Radius of each corner (top left, top right, bottom right, bottom left) for a box with corner
+/// radius `corner` whose corners in the bitmask `square` are square.
+pub fn corner_radii(corner: f32, square: u8) -> [f32; 4] {
+    let r = if corner.is_finite() { corner.clamp(0.0, 40.0) } else { 0.0 };
+    std::array::from_fn(|i| if square >> i & 1 == 1 { 0.0 } else { r })
+}
+
+/// Whether the night look is on `secs` seconds after midnight (it runs from `from` to `to`
+/// minutes, over midnight when `from` > `to`; equal times = never).
+pub fn night_active(from: u16, to: u16, secs: u32) -> bool {
+    let (f, t) = (from as u32 * 60, to as u32 * 60);
+    if f == t {
+        false
+    } else if f < t {
+        secs >= f && secs < t
+    } else {
+        secs >= f || secs < t
+    }
+}
+
+/// Seconds from `secs` after midnight until the night look next switches on or off (always > 0).
+pub fn night_next_switch(from: u16, to: u16, secs: u32) -> u32 {
+    const DAY: u32 = 86_400;
+    let until = |b: u32| {
+        let d = (b % DAY + DAY - secs % DAY) % DAY;
+        if d == 0 {
+            DAY
+        } else {
+            d
+        }
+    };
+    until(from as u32 * 60).min(until(to as u32 * 60))
 }
 
 /// Moves the element at `from` so it ends up at index `to` (both indices of the list as it is now
@@ -307,6 +350,10 @@ impl Default for Fence {
             bg_image: None,
             bg_dim: 40,
             bg_blur: true,
+            hover_glow: false,
+            border_style: 0,
+            square_corners: 0,
+            night_dim: 0,
         }
     }
 }
@@ -356,6 +403,17 @@ impl Fence {
         self.bg_image = o.bg_image.clone();
         self.bg_dim = o.bg_dim;
         self.bg_blur = o.bg_blur;
+        self.hover_glow = o.hover_glow;
+        self.border_style = o.border_style;
+        self.square_corners = o.square_corners;
+        self.night_dim = o.night_dim;
+    }
+
+    /// The radius of each corner in points (top left, top right, bottom right, bottom left): the
+    /// box's corner radius, or 0 for the corners made square. Everything that rounds the box
+    /// (glass, painting, shadow, picture, raised look) must use this.
+    pub fn corner_radii(&self) -> [f32; 4] {
+        corner_radii(self.corner, self.square_corners)
     }
 
     pub fn remove_item(&mut self, path: &str) {
@@ -438,6 +496,10 @@ pub struct Settings {
     pub theme: u8,
     /// Keep the layout in OneDrive, shared by this user's PCs.
     pub sync_onedrive: bool,
+    /// The night look (a box's "Darker in the evening") runs from `night_from` to `night_to`,
+    /// in minutes after midnight.
+    pub night_from: u16,
+    pub night_to: u16,
 }
 
 impl Default for Settings {
@@ -477,6 +539,8 @@ impl Default for Settings {
             auto_ink: true,
             theme: 0,
             sync_onedrive: false,
+            night_from: 20 * 60,
+            night_to: 7 * 60,
         }
     }
 }
@@ -524,8 +588,19 @@ impl LookPreset {
 }
 
 /// The looks that come with the program (not saved in the layout, can't be deleted).
-pub const BUILTIN_LOOK_NAMES: [&str; 9] =
-    ["Glass", "Solid dark", "Minimal", "Light frost", "Accent", "Paper", "Neon outline", "Soft shadow", "Wallpaper colours"];
+pub const BUILTIN_LOOK_NAMES: [&str; 11] = [
+    "Glass",
+    "Solid dark",
+    "Minimal",
+    "Light frost",
+    "Accent",
+    "Paper",
+    "Neon outline",
+    "Soft shadow",
+    "Wallpaper colours",
+    "Blueprint",
+    "Glow edge",
+];
 
 pub fn builtin_look_presets() -> Vec<LookPreset> {
     let base = Fence::default();
@@ -588,8 +663,21 @@ pub fn builtin_look_presets() -> Vec<LookPreset> {
         ..base.clone()
     };
     let soft_shadow = Fence { alpha: 90, shadow: true, shadow_size: 200, shadow_strength: 120, hover_lift: true, ..base.clone() };
-    let wallpaper = Fence { wallpaper_tint: true, wallpaper_border: true, alpha: 110, blur: 20, ..base };
-    [glass, solid_dark, minimal, light_frost, accent, paper, neon, soft_shadow, wallpaper]
+    let wallpaper = Fence { wallpaper_tint: true, wallpaper_border: true, alpha: 110, blur: 20, ..base.clone() };
+    // Dark blue with a dashed light-blue outline and square corners, like a drawing.
+    let blueprint = Fence {
+        color: [14, 40, 92],
+        alpha: 200,
+        blur: 0,
+        border_color: [150, 200, 255, 220],
+        border_width: 1.5,
+        border_style: 1,
+        corner: 0.0,
+        ..base.clone()
+    };
+    // Clear glass whose edge lights up while the mouse is over it.
+    let glow_edge = Fence { hover_glow: true, accent_border: 2, alpha: 70, ..base };
+    [glass, solid_dark, minimal, light_frost, accent, paper, neon, soft_shadow, wallpaper, blueprint, glow_edge]
         .into_iter()
         .zip(BUILTIN_LOOK_NAMES)
         .map(|(f, n)| LookPreset::from_fence(n, &f))
@@ -904,6 +992,10 @@ mod move_tests {
         // Layout options (not part of a look) are taken over below like the other non-look fields.
         src.view = 1;
         src.group_by = 2;
+        src.hover_glow = !src.hover_glow;
+        src.border_style = 3;
+        src.square_corners = 0b0110;
+        src.night_dim = 55;
 
         let saved = serde_json::to_string(&LookPreset::from_fence("Mine", &src)).expect("save");
         let preset: LookPreset = serde_json::from_str(&saved).expect("load");
@@ -999,5 +1091,51 @@ mod default_box_tests {
         l.settings.default_box = Some(99);
         assert_eq!(l.default_box_id(), Some(3), "a deleted choice falls back to the first box");
         assert!(!l.has_auto_box());
+    }
+}
+
+#[cfg(test)]
+mod look_option_tests {
+    use super::*;
+
+    #[test]
+    fn square_corners_are_zero_radius() {
+        assert_eq!(corner_radii(8.0, 0), [8.0; 4]);
+        assert_eq!(corner_radii(8.0, 0b0001), [0.0, 8.0, 8.0, 8.0]);
+        assert_eq!(corner_radii(8.0, 0b1010), [8.0, 0.0, 8.0, 0.0]);
+        assert_eq!(corner_radii(99.0, 0b1111), [0.0; 4]);
+        assert_eq!(corner_radii(f32::NAN, 0), [0.0; 4]);
+    }
+
+    #[test]
+    fn night_runs_over_midnight() {
+        let h = |x: u32| x * 3600;
+        assert!(night_active(20 * 60, 7 * 60, h(23)));
+        assert!(night_active(20 * 60, 7 * 60, h(3)));
+        assert!(!night_active(20 * 60, 7 * 60, h(12)));
+        assert!(night_active(20 * 60, 7 * 60, h(20)));
+        assert!(!night_active(20 * 60, 7 * 60, h(7)));
+        // A window inside one day, and equal times = never.
+        assert!(night_active(60, 5 * 60, h(2)) && !night_active(60, 5 * 60, h(6)));
+        assert!(!night_active(600, 600, h(10)));
+    }
+
+    #[test]
+    fn next_switch_is_the_nearest_boundary() {
+        let h = |x: u32| x * 3600;
+        assert_eq!(night_next_switch(20 * 60, 7 * 60, h(12)), h(8));
+        assert_eq!(night_next_switch(20 * 60, 7 * 60, h(23)), h(8));
+        assert_eq!(night_next_switch(20 * 60, 7 * 60, h(6)), h(1));
+        // Exactly on a boundary: the next one, never 0.
+        assert_eq!(night_next_switch(20 * 60, 7 * 60, h(20)), h(11));
+        assert!(night_next_switch(600, 600, h(10)) > 0);
+    }
+
+    #[test]
+    fn old_layout_gets_default_looks() {
+        let f: Fence = serde_json::from_str(r#"{"id": 3}"#).unwrap();
+        assert!(!f.hover_glow && f.border_style == 0 && f.square_corners == 0 && f.night_dim == 0);
+        let s: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!((s.night_from, s.night_to), (1200, 420));
     }
 }
