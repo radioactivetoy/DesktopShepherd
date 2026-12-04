@@ -61,6 +61,10 @@ fn backup_dir() -> PathBuf {
 }
 
 pub fn log_line(msg: &str) {
+    // Tests must never write to the person's real log.
+    if cfg!(test) {
+        return;
+    }
     let dir = data_dir();
     let _ = fs::create_dir_all(&dir);
     let path = dir.join("log.txt");
