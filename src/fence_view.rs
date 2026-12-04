@@ -359,15 +359,55 @@ pub fn paint_hover_glow(painter: &egui::Painter, fence: &Fence, rect: Rect, scal
         return;
     }
     let col = crate::ink::accent_or(crate::app::accent());
-    const STEPS: usize = 7;
-    let step = 1.6 * scale;
-    for i in 0..STEPS {
-        let fall = 1.0 - i as f32 / STEPS as f32;
-        let a = (120.0 * k * fall * fall).round().clamp(0.0, 255.0) as u8;
-        let inset = i as f32 * step;
+    // One smooth fade from the border inwards: rings of the same outline at growing insets, each
+    // with its own opacity, joined into one mesh so the GPU blends between them (no visible steps).
+    let width = 12.0 * scale;
+    let radii = scaled_radii(fence, scale);
+    const RINGS: [(f32, f32); 6] = [(0.0, 1.0), (0.1, 0.72), (0.25, 0.42), (0.45, 0.18), (0.7, 0.05), (1.0, 0.0)];
+    const N: usize = 10;
+    let mut mesh = egui::Mesh::default();
+    let mut per_ring = 0u32;
+    for (t, strength) in RINGS {
+        let a = (150.0 * k * strength).round().clamp(0.0, 255.0) as u8;
         let c = Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), a);
-        painter.rect_stroke(rect.shrink(inset), corner_cr(fence, scale, inset), Stroke::new(step, c), egui::StrokeKind::Inside);
+        let pts = glow_ring(rect, radii, t * width, N);
+        per_ring = pts.len() as u32;
+        for p in pts {
+            mesh.colored_vertex(p, c);
+        }
     }
+    for ring in 0..RINGS.len() as u32 - 1 {
+        let (o, i) = (ring * per_ring, (ring + 1) * per_ring);
+        for j in 0..per_ring {
+            let jn = (j + 1) % per_ring;
+            mesh.add_triangle(o + j, o + jn, i + j);
+            mesh.add_triangle(o + jn, i + jn, i + j);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// The box outline shrunk by `inset`, always `n` points per corner (square corners repeat their
+/// point), so rings at different insets match point for point.
+fn glow_ring(r: Rect, radii: [f32; 4], inset: f32, n: usize) -> Vec<Pos2> {
+    let r = r.shrink(inset);
+    let lim = (r.width() / 2.0).min(r.height() / 2.0).max(0.0);
+    let pi = std::f32::consts::PI;
+    let mut pts = Vec::with_capacity(4 * n);
+    for (k, start) in [pi, 1.5 * pi, 0.0, 0.5 * pi].into_iter().enumerate() {
+        let rad = (radii[k] - inset).min(lim).max(0.0);
+        let c = match k {
+            0 => Pos2::new(r.min.x + rad, r.min.y + rad),
+            1 => Pos2::new(r.max.x - rad, r.min.y + rad),
+            2 => Pos2::new(r.max.x - rad, r.max.y - rad),
+            _ => Pos2::new(r.min.x + rad, r.max.y - rad),
+        };
+        for i in 0..n {
+            let a = start + 0.5 * pi * i as f32 / (n - 1) as f32;
+            pts.push(Pos2::new(c.x + rad * a.cos(), c.y + rad * a.sin()));
+        }
+    }
+    pts
 }
 
 /// The optional colour fade and acrylic noise over the box body (on top of the glass tint).
