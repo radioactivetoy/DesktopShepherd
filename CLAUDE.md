@@ -140,6 +140,23 @@ smaller, so the debug build, which is opt-level 3, is fine for daily use.)
   `model.rs` (`Fence.categories` per box, None = `Settings.categories`; `Fence::rule_tabs()`),
   grouping in `fence_view::visible_tabs`, editor `rules_editor` in `app.rs`; built-in tab names are
   translated only when drawn (`i18n::tab_name`), never in saved data.
+- Details view (`Fence.view`: 0 icons, 1 details) and Group by (`Fence.group_by`: 0 none, 1 type, 2 date, 3 name, 4 size) →
+  `src/fence_layout.rs`: `layout_grid` gives every item's rectangle for both views (icons grid or one full-width row per
+  item, with group headings), and the item loop in `fence_window` (`app.rs`) is the only copy of click / select / drag /
+  drop / rename / menu code, so keep it that way; `paint_row` / `paint_details_header` draw the rows (column header click
+  sets `Fence.sort`), `detail_columns` hides size, then date, when narrow. Grouping only reorders the shown list:
+  `fv::visible_tabs` calls `group_order` (stable, the sort or manual order applies inside a group), `TabsData.runs`
+  (`group_runs`) tells the loop where headings go; `tabs_key` includes the grouping and, for date groups, today's date.
+  Pages-and-dots boxes (`overflow == 1`) show no groups (`grouping()`). Menus: `MenuPage::View` / `MenuPage::Group`; Personalize:
+  `look_right` ("Items"). Pure functions with unit tests: `date_group`, `name_group`, `size_group`, `layout_grid`, `detail_columns`.
+- Built-in look gallery → `model::builtin_look_presets` / `BUILTIN_LOOK_NAMES` (defined in code, never saved) and `look_swatch` /
+  `presets_row` in `app.rs` (clickable mini boxes; applying one keeps the box's own picture, `apply_look_entry`).
+- Picture behind the icons (`Fence.bg_image`, `bg_dim`, `bg_blur`) → `src/boxpic.rs`: helper thread decodes with the same limits as the
+  Picture widget, shrinks to the box (size bucket of 256 px, cap 2048; 512 px when softened) and blurs once; `sync` (called per box in
+  the pass loop in `app.rs`) makes the one texture per box in `UiState.box_pics` and frees it when the box is hidden / on another page /
+  paused; drawn by `fence_layout::paint_box_picture` (rounded mesh, cover, dimmed by vertex colour); its average brightness (dim
+  applied, `picture_brightness`) replaces the wallpaper reading for the box's adaptive text (`ink_pic` in `app.rs`). Chooser:
+  `picture_options` in `look_left` (file picker on its own thread, `boxpic::start_choose`).
 - Quick search → `src/search.rs` (ranking, unit tests) + `show_search` in `app.rs`; the shortcut
   is in `runloop.rs` (`SEARCH_HOTKEYS`, `take_search_request`).
 - Drop shadow -> `src/shadow.rs`: separate click-through layered window under each box, only exists when `Fence.shadow` is on (synced from the box pass in `app.rs`, restacked in `desktop::send_to_bottom`). Per-box size and intensity: `Fence.shadow_size` /

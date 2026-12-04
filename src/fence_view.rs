@@ -99,6 +99,12 @@ pub fn tabs_key(fence: &Fence, desk: &DeskState) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (desk.rev, std::mem::discriminant(&fence.sort), fence.auto_sort, fence.kind_tabs, &fence.folder, &fence.browse).hash(&mut h);
+    // Groups: which kind, and for date groups the day (they roll over at midnight).
+    let g = crate::fence_layout::grouping(fence);
+    g.hash(&mut h);
+    if g == crate::fence_layout::GROUP_DATE {
+        crate::fence_layout::today().hash(&mut h);
+    }
     if fence.sort == SortKind::OpenCount {
         // Order-independent sum over the counts.
         let mut sum: u64 = 0;
@@ -148,8 +154,21 @@ fn group_by_rules(fence: &Fence, desk: &DeskState, items: Vec<DeskItem>, empty_n
     tabs
 }
 
-/// The tabs as shown: names and the items in each, already filtered and sorted.
+/// The tabs as shown: names and the items in each, already filtered, sorted and, when the box
+/// groups its items (Group by), in group order (inside a group the sort still applies).
 pub fn visible_tabs(fence: &Fence, desk: &DeskState) -> Vec<(String, Vec<DeskItem>)> {
+    let mut tabs = visible_tabs_plain(fence, desk);
+    let g = crate::fence_layout::grouping(fence);
+    if g != crate::fence_layout::GROUP_NONE {
+        let (rules, today) = (fence.rules(desk.rules), crate::fence_layout::today());
+        for (_, v) in tabs.iter_mut() {
+            crate::fence_layout::group_order(g, v, rules, today);
+        }
+    }
+    tabs
+}
+
+fn visible_tabs_plain(fence: &Fence, desk: &DeskState) -> Vec<(String, Vec<DeskItem>)> {
     if let Some(dir) = fence.shown_folder() {
         // A folder box: whatever is in the folder (or the subfolder opened in it) right now.
         let dir_l = dir.trim_end_matches(['\\', '/']).to_lowercase();
@@ -358,7 +377,7 @@ fn paint_noise(painter: &egui::Painter, rect: Rect) {
 
 /// The points of a rounded rectangle, clockwise from the start of the top-left corner; `n`
 /// points per corner.
-fn rounded_points(r: Rect, rad: f32, n: usize) -> Vec<Pos2> {
+pub(crate) fn rounded_points(r: Rect, rad: f32, n: usize) -> Vec<Pos2> {
     let rad = rad.min(r.width() / 2.0).min(r.height() / 2.0).max(0.0);
     let corners = [
         (Pos2::new(r.min.x + rad, r.min.y + rad), std::f32::consts::PI),

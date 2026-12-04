@@ -168,6 +168,16 @@ menu under **"Widget settings..."**.
 - Per box: colour with opacity, blur, rounded corners, border thickness and colour, text colour
   and shadow, fonts, title and text size, icon size and spacing, names under icons on or off.
 - "Apply this look to all boxes" in one click.
+- **Details view** (right-click a box > View > Details): one row per item with a small icon, the
+  name, date modified and size, like File Explorer. Click a column heading to sort by it; the
+  size and then the date column hide when the box is narrow. Selecting, dragging, renaming and
+  the Windows menu work exactly as with icons.
+- **Group by** (right-click a box > Group by): type, date modified, name or size. Each group gets
+  a heading with a thin line, in both views. It only changes what you see, never the saved order.
+- **Look gallery:** nine ready-made looks (Glass, Solid dark, Paper, Neon outline, Soft shadow,
+  Wallpaper colours...) shown as small pictures at the top of Personalize; one click applies it.
+- **Picture behind the icons:** Personalize > Background picture. Choose a PNG or JPEG, say how
+  dark it should be and whether to soften it; the text turns dark or light to stay readable.
 - Follows the Windows accent colour for highlights.
 - Menus and settings: Light, Dark, or like Windows.
 - Adaptive text (optional, on by default): text turns dark by itself over bright parts of the

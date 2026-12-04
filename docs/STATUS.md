@@ -22,6 +22,17 @@ Release notes live in `docs/release-notes/<tag>.md`; after the workflow finishes
 the release page and the release is made "Latest" by hand so it shows on the repo main page:
 `gh release edit <tag> --title "DesktopShepherd X.Y.Z" --notes-file docs/release-notes/<tag>.md --prerelease=false --latest`.
 
+Unreleased: box look features (not yet tried on a live desktop; built, unit-tested, and the settings screenshot renders).
+(1) Details view: `Fence.view` 1, rows with icon / name / date modified / size and a column header whose click sets
+`Fence.sort` (`SortKind` has no direction, so a second click does nothing); rows and icons share `fence_layout::layout_grid` and
+the one item loop in `fence_window`. (2) Group by: `Fence.group_by` (type, date, name, size), headings with count and line,
+display order only (`visible_tabs` -> `group_order`); not drawn in pages-and-dots boxes; arrow keys in a grouped icons box still
+step by the plain column count. (3) Gallery: 9 built-in looks as clickable swatches in Personalize (the old combo still lists them);
+applying one keeps the box's picture. (4) Picture behind the icons: `src/boxpic.rs`, one texture per box, decoded once on a
+helper thread, freed when the box is hidden or on another page; its brightness drives the adaptive text. Still to check on the
+real desktop: drag and drop and selection in details view, the picture on glass and in the no-glass fallback, and memory / CPU
+with a picture on 2-3 boxes (see "Measuring" in CLAUDE.md).
+
 1.0.6: a box whose monitor is not connected (by role or fixed display; also with per-setup
 positions) is hidden, never moved (`DeskApp.away`, `home_monitor`, `update_away` in `relayout_monitors`;
 excluded from rebinding; checked in the show/draw/paste/type-ahead filters). Tested by giving a box
