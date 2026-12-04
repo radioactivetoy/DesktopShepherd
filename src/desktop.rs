@@ -872,6 +872,18 @@ pub fn watch_show_desktop() {
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
         );
         storage_log(&format!("minimize watch: {:?}", min_hook.0));
+
+        // A window moved or resized by the person (drag ends): boxes it covered or uncovered.
+        let move_hook = SetWinEventHook(
+            windows::Win32::UI::WindowsAndMessaging::EVENT_SYSTEM_MOVESIZEEND,
+            windows::Win32::UI::WindowsAndMessaging::EVENT_SYSTEM_MOVESIZEEND,
+            None,
+            Some(minimize_cb),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        );
+        storage_log(&format!("move watch: {:?}", move_hook.0));
     }
 }
 
@@ -1258,7 +1270,153 @@ pub fn poll_fullscreen() -> bool {
         changed |= *c != mon;
         *c = mon;
     }
+    let wins = other_window_rects();
+    if let Ok(mut w) = WINDOWS.lock() {
+        changed |= *w != wins;
+        *w = wins;
+    }
     changed
+}
+
+/// Where other programs' windows are (pixels, visible frame), as last looked at by
+/// `poll_fullscreen`: a box they cover completely is not drawn (`rect_covered`).
+static WINDOWS: std::sync::Mutex<Vec<[i32; 4]>> = std::sync::Mutex::new(Vec::new());
+
+/// Other programs' windows (left, top, right, bottom in pixels) as last looked at.
+pub fn other_windows() -> Vec<[i32; 4]> {
+    WINDOWS.lock().map(|w| w.clone()).unwrap_or_default()
+}
+
+/// Look at the windows again after `d` (a box is covered: a window may move away without
+/// Windows telling us, e.g. Win+arrow). Does nothing when a look is already queued by then.
+pub fn recheck_windows_after(d: std::time::Duration) {
+    let at = std::time::Instant::now() + d;
+    if let Ok(mut q) = FS_DUE.lock() {
+        if q.iter().any(|t| *t <= at) {
+            return;
+        }
+        q.push(at);
+    }
+    crate::runloop::wake_after(d);
+}
+
+/// True when `target` (left, top, right, bottom) is wholly under the union of `rects`.
+pub fn rect_covered(target: [i32; 4], rects: &[[i32; 4]]) -> bool {
+    if target[2] <= target[0] || target[3] <= target[1] {
+        return false;
+    }
+    // What is still visible, as rectangles; each window cuts away its part.
+    let mut open = vec![target];
+    for r in rects {
+        let mut next = Vec::with_capacity(open.len() + 3);
+        for o in open {
+            let (l, t, rr, b) = (o[0].max(r[0]), o[1].max(r[1]), o[2].min(r[2]), o[3].min(r[3]));
+            if l >= rr || t >= b {
+                next.push(o); // no overlap
+                continue;
+            }
+            if o[1] < t {
+                next.push([o[0], o[1], o[2], t]); // above
+            }
+            if b < o[3] {
+                next.push([o[0], b, o[2], o[3]]); // below
+            }
+            if o[0] < l {
+                next.push([o[0], t, l, b]); // left
+            }
+            if rr < o[2] {
+                next.push([rr, t, o[2], b]); // right
+            }
+        }
+        open = next;
+        if open.is_empty() {
+            return true;
+        }
+        if open.len() > 4096 {
+            return false; // too fragmented to bother: treat as visible
+        }
+    }
+    open.is_empty()
+}
+
+/// Visible, opaque top-level windows of other programs (not minimized, not cloaked, not the
+/// desktop or taskbar): their visible frame in pixels. Reads the window list only.
+fn other_window_rects() -> Vec<[i32; 4]> {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
+        use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            EnumWindows, GetClassNameW, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible, GWL_EXSTYLE, WS_EX_LAYERED, WS_EX_TRANSPARENT,
+        };
+        unsafe extern "system" fn each(hwnd: HWND, lp: LPARAM) -> BOOL {
+            let out = &mut *(lp.0 as *mut Vec<[i32; 4]>);
+            if !IsWindowVisible(hwnd).as_bool() || IsIconic(hwnd).as_bool() {
+                return BOOL(1);
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid == std::process::id() {
+                return BOOL(1);
+            }
+            // See-through windows (overlays, fades) hide nothing.
+            let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+            if ex & (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0) != 0 {
+                return BOOL(1);
+            }
+            let mut cloaked = 0u32;
+            if DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, 4).is_ok() && cloaked != 0 {
+                return BOOL(1); // on another virtual desktop, or a suspended app's window
+            }
+            let mut buf = [0u16; 64];
+            let n = GetClassNameW(hwnd, &mut buf);
+            let class = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
+            if matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") {
+                return BOOL(1);
+            }
+            let mut r = RECT::default();
+            let framed = DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &mut r as *mut RECT as *mut _, std::mem::size_of::<RECT>() as u32).is_ok();
+            if !framed && GetWindowRect(hwnd, &mut r).is_err() {
+                return BOOL(1);
+            }
+            if r.right - r.left >= 32 && r.bottom - r.top >= 32 && out.len() < 512 {
+                out.push([r.left, r.top, r.right, r.bottom]);
+            }
+            BOOL(1)
+        }
+        let mut out: Vec<[i32; 4]> = Vec::new();
+        let _ = EnumWindows(Some(each), LPARAM(&mut out as *mut Vec<[i32; 4]> as isize));
+        out
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
+#[cfg(test)]
+mod cover_tests {
+    use super::rect_covered;
+
+    #[test]
+    fn covered_by_one_or_several_windows() {
+        let b = [100, 100, 300, 200];
+        assert!(rect_covered(b, &[[0, 0, 400, 400]]));
+        assert!(!rect_covered(b, &[[0, 0, 299, 400]]));
+        assert!(!rect_covered(b, &[]));
+        // Two windows side by side, together covering it.
+        assert!(rect_covered(b, &[[0, 0, 200, 400], [200, 50, 500, 250]]));
+        // A gap of one pixel between them.
+        assert!(!rect_covered(b, &[[0, 0, 200, 400], [201, 50, 500, 250]]));
+        // Windows elsewhere don't matter.
+        assert!(!rect_covered(b, &[[500, 500, 900, 900], [0, 0, 150, 150]]));
+        // Four pieces round a hole, then the hole.
+        let ring = [[0, 0, 400, 120], [0, 180, 400, 400], [0, 0, 120, 400], [280, 0, 400, 400]];
+        assert!(!rect_covered(b, &ring));
+        let mut all = ring.to_vec();
+        all.push([110, 110, 290, 190]);
+        assert!(rect_covered(b, &all));
+    }
 }
 
 /// (full screen?, monitor covered). Windows' own answer (SHQueryUserNotificationState: busy = a

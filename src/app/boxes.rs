@@ -64,13 +64,17 @@ impl DeskApp {
                 }
                 on
             };
+            let mut covered = 0usize;
             for fence in self.layout.fences.iter_mut() {
                 if self.boxes_hidden || fence.page != self.layout.current_page || self.away.contains(&fence.id) {
                     crate::boxpic::release(&mut self.ui.box_pics, fence.id); // its picture's memory goes too
                     continue; // on another page, its monitor not connected, or all hidden: nothing to draw
                 }
-                // Under a full-screen / maximized window, or screen off / locked: not drawn, no timers.
-                if box_is_hidden_from_view(fence, self.asleep, self.occ_rect) {
+                // Under a full-screen / maximized window, wholly under other windows, or screen off /
+                // locked: not drawn, no timers.
+                let under_windows = box_under_windows(fence, &self.other_windows);
+                covered += under_windows as usize;
+                if under_windows || box_is_hidden_from_view(fence, self.asleep, self.occ_rect) {
                     crate::boxpic::release(&mut self.ui.box_pics, fence.id);
                     if self.occluded.insert(fence.id) {
                         hosts.set_occluded(fence.id);
@@ -168,6 +172,15 @@ impl DeskApp {
             crate::ink::set(false);
             crate::ink::set_accent(None);
             crate::ink::set_night(0);
+            if covered != self.covered_count {
+                storage::log_line(&format!("boxes wholly under other windows: {covered}"));
+                self.covered_count = covered;
+            }
+            // A covered box: look at the windows again now and then, as a window can move away
+            // without Windows saying so (e.g. Win+arrow).
+            if covered > 0 {
+                desktop::recheck_windows_after(Duration::from_secs(2));
+            }
             // Wake up again when the earliest box timer is due (see HostSystem::next_due).
             if let Some(t) = hosts.next_due() {
                 ctx.request_repaint_after(t.saturating_duration_since(Instant::now()).max(crate::host::MIN_PASS_GAP));
@@ -265,6 +278,17 @@ fn night_state(from: u16, to: u16, secs: u32, any_box_uses_it: bool) -> (bool, O
 /// the right and bottom edges are outside).
 fn centre_in_rect(cx: f32, cy: f32, m: [i32; 4]) -> bool {
     cx >= m[0] as f32 && cx < m[2] as f32 && cy >= m[1] as f32 && cy < m[3] as f32
+}
+
+/// The whole box (pixels) is under other programs' windows.
+fn box_under_windows(fence: &Fence, windows: &[[i32; 4]]) -> bool {
+    if windows.is_empty() {
+        return false;
+    }
+    let box_h = if fence.expanded { fence.rect[3] } else { ROLLED_HEIGHT };
+    let sc = desktop::system_scale();
+    let r = [(fence.rect[0] * sc).floor() as i32, (fence.rect[1] * sc).floor() as i32, ((fence.rect[0] + fence.rect[2]) * sc).ceil() as i32, ((fence.rect[1] + box_h) * sc).ceil() as i32];
+    desktop::rect_covered(r, windows)
 }
 
 /// A box nobody can see: the screen is off or locked, or the box's centre is under a full-screen /

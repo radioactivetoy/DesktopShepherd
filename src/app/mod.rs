@@ -386,6 +386,10 @@ pub struct DeskApp {
     /// full-screen or maximized window of another program.
     asleep: bool,
     occ_rect: Option<[i32; 4]>,
+    /// Other programs' windows (pixels): a box wholly under them is not drawn.
+    other_windows: Vec<[i32; 4]>,
+    /// How many boxes windows covered at the last pass (logged when it changes).
+    covered_count: usize,
     /// Boxes not drawn right now because nobody can see them (redrawn at once when they can be seen).
     occluded: HashSet<u64>,
     /// Deleted boxes (for Undo) and when they were deleted.
@@ -693,6 +697,8 @@ impl DeskApp {
             fs_paused: false,
             asleep: false,
             occ_rect: None,
+            other_windows: Vec::new(),
+            covered_count: 0,
             occluded: HashSet::new(),
             deleted: Vec::new(),
             picked_layout: Arc::new(Mutex::new(None)),

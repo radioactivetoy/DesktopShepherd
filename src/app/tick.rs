@@ -19,6 +19,7 @@ impl DeskApp {
             let asleep = on && crate::runloop::display_asleep();
             // A maximized window always covers its monitor; a real full-screen one only with the setting.
             self.occ_rect = if fs && !on { None } else { desktop::covered_monitor() };
+            self.other_windows = desktop::other_windows();
             if asleep != self.asleep {
                 self.asleep = asleep;
                 storage::log_line(if asleep { "paused: screen off or session locked" } else { "resumed: screen on" });
