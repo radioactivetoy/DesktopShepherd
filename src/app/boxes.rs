@@ -126,8 +126,10 @@ impl DeskApp {
                     dark = self.ink.dark.get(&id).copied().unwrap_or(false);
                 }
                 crate::ink::set(dark);
-                // Widgets in a box coloured from the wallpaper use the same intense shade as its highlight.
-                crate::ink::set_accent(match (fence.wallpaper_border || fence.wallpaper_tint, fence.wall_rgb) {
+                // Widgets in a box whose background is coloured from the wallpaper use the same intense
+                // shade as its highlight (not with only the border from the wallpaper: icons in that
+                // shade on a box tinted the same way were hard to read).
+                crate::ink::set_accent(match (fence.wallpaper_tint, fence.wall_rgb) {
                     (true, Some(rgb)) => Some(fv::vivid(rgb)),
                     _ => None,
                 });
