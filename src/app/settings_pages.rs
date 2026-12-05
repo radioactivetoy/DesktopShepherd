@@ -60,9 +60,11 @@ impl DeskApp {
         {
             egui::TopBottomPanel::top("mgr-top").frame(egui::Frame::new().fill(crate::theme::bar()).inner_margin(10.0)).show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("DesktopShepherd").size(20.0).strong().color(crate::theme::strong()));
-                    // The version, small next to the name (also in Settings > Updates).
-                    ui.label(egui::RichText::new(env!("CARGO_PKG_VERSION")).size(12.0).color(crate::theme::faint()));
+                    // The name and, smaller, the version, on one baseline (also in Settings > Updates).
+                    let mut job = egui::text::LayoutJob::default();
+                    job.append("DesktopShepherd", 0.0, egui::TextFormat { font_id: FontId::proportional(18.0), color: crate::theme::strong(), ..Default::default() });
+                    job.append(env!("CARGO_PKG_VERSION"), 8.0, egui::TextFormat { font_id: FontId::proportional(12.0), color: crate::theme::faint(), ..Default::default() });
+                    ui.label(job);
                 });
             });
             // The list of pages down the left side: the two big pages, then one entry per settings section.

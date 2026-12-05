@@ -585,8 +585,12 @@ impl DeskApp {
                 let widget_kind = fence.widget.as_ref().and_then(|w| widgets::find(&w.kind));
                 egui::TopBottomPanel::top("look-top").frame(egui::Frame::new().fill(crate::theme::bar()).inner_margin(10.0)).show(pctx, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(t("Personalize")).size(20.0).strong().color(crate::theme::strong()));
-                        ui.label(egui::RichText::new(format!("  {}", fence.name)).size(15.0).color(crate::theme::soft()));
+                        // One line, one size: "Personalize  Weather" (the box name softer).
+                        let mut job = egui::text::LayoutJob::default();
+                        let fmt = |c: Color32| egui::TextFormat { font_id: FontId::proportional(18.0), color: c, valign: Align::Center, ..Default::default() };
+                        job.append(t("Personalize"), 0.0, fmt(crate::theme::strong()));
+                        job.append(&fence.name, 12.0, fmt(crate::theme::soft()));
+                        ui.label(job);
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                             if ui.button(t("Done")).clicked() {
                                 close = true;
