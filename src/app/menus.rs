@@ -147,20 +147,6 @@ pub(super) fn check_row(ui: &mut egui::Ui, value: &mut bool, label: &str) -> boo
     .inner
 }
 
-/// A folded group of options (closed at first, so the window stays short).
-pub(super) fn group(ui: &mut egui::Ui, id: &str, title: &str, body: impl FnOnce(&mut egui::Ui) -> bool) -> bool {
-    let mut changed = false;
-    ui.horizontal(|ui| {
-        ui.add_space(8.0);
-        ui.vertical(|ui| {
-            egui::CollapsingHeader::new(egui::RichText::new(title).size(14.0).color(crate::theme::text())).id_salt(id).show(ui, |ui| {
-                changed = body(ui);
-            });
-        });
-    });
-    changed
-}
-
 /// Personalize > "Header": style, alignment, symbol, colour, weight, badge and the on-hover switch.
 pub(super) fn header_options(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
     let mut dirty = false;

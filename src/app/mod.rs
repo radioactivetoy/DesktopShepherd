@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 
 mod layout_plan;
 mod menus;
+mod nav;
 mod actions;
 mod boxes;
 mod tick;
@@ -74,7 +75,8 @@ pub(crate) mod panel_ids {
 }
 
 use layout_plan::{bind_to_monitor, dedupe_items, default_layout, sanitize};
-use menus::{check_row, color_row, corner_toggles, effect_options, group, header_options, heading, icon_options, pick_row, row, sep, slider_row};
+use nav::nav_list;
+use menus::{check_row, color_row, corner_toggles, effect_options, header_options, heading, icon_options, pick_row, sep, slider_row};
 pub(crate) use panel_ids::*;
 pub use style::{accent, TrayCmd};
 use style::{icon, make_tray, refresh_accent, setup_style};
@@ -327,7 +329,7 @@ pub struct DeskApp {
     personalize: Option<u64>,
     focus_personalize: bool,
     /// Which tab of that window: 0 = look, 1 = widget settings.
-    personalize_tab: u8,
+    personalize_tab: personalize::PTab,
     /// The box as it was when Personalize opened (Cancel puts it back).
     personalize_before: Option<Fence>,
     /// Widget settings the Personalize window changed (Cancel undoes only these, not what was
@@ -670,7 +672,7 @@ impl DeskApp {
             focus_settings: false,
             personalize: None,
             focus_personalize: false,
-            personalize_tab: 0,
+            personalize_tab: personalize::PTab::Colour,
             personalize_before: None,
             personalize_touched: HashSet::new(),
             redraw_all: true,
@@ -889,13 +891,13 @@ impl DeskApp {
                 Act::NewFolderBox => self.act_new_folder_box(),
                 Act::Personalize(id) => {
                     self.personalize = Some(id);
-                    self.personalize_tab = 0;
+                    self.personalize_tab = personalize::PTab::Colour;
                     self.focus_personalize = true;
                 }
                 Act::SetBoxHotkey(id, n) => self.act_set_box_hotkey(id, n),
                 Act::WidgetSettings(id) => {
                     self.personalize = Some(id);
-                    self.personalize_tab = 1;
+                    self.personalize_tab = personalize::PTab::Widget;
                     self.focus_personalize = true;
                 }
                 Act::ApplyLookToAll(id) => self.act_apply_look_to_all(id),
