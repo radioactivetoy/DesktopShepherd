@@ -145,3 +145,52 @@ jobs:
           files: out/*
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, 'beta') || contains(github.ref_name, 'rc') }}
+
+  # Sends the Store package (MSIX) to Partner Center as a new submission of the existing Store
+  # app, made from the last published one (same listing, new package), and submits it for
+  # certification. Needs the repository secrets PARTNER_CENTER_TENANT_ID, PARTNER_CENTER_SELLER_ID,
+  # PARTNER_CENTER_CLIENT_ID, PARTNER_CENTER_CLIENT_SECRET (an Entra app with the Manager role in
+  # Partner Center) and the repository variable STORE_PRODUCT_ID (the 12-character Store ID);
+  # without them it is skipped. Full releases only (not beta / rc), after the GitHub release.
+  store:
+    if: github.ref_type == 'tag' && !contains(github.ref_name, 'beta') && !contains(github.ref_name, 'rc')
+    needs: [build, publish]
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    env:
+      TENANT: ${{ secrets.PARTNER_CENTER_TENANT_ID }}
+      SELLER: ${{ secrets.PARTNER_CENTER_SELLER_ID }}
+      CLIENT: ${{ secrets.PARTNER_CENTER_CLIENT_ID }}
+      SECRET: ${{ secrets.PARTNER_CENTER_CLIENT_SECRET }}
+      PRODUCT: ${{ vars.STORE_PRODUCT_ID }}
+    steps:
+      - name: Store sign-in set up?
+        id: ready
+        shell: pwsh
+        run: |
+          $ok = $env:TENANT -and $env:SELLER -and $env:CLIENT -and $env:SECRET -and $env:PRODUCT
+          if (-not $ok) { "::notice::Microsoft Store: secrets or STORE_PRODUCT_ID not set, skipping (upload the DesktopShepherd-Store artifact by hand)." }
+          "ok=$(if ($ok) { 'true' } else { 'false' })" >> $env:GITHUB_OUTPUT
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: steps.ready.outputs.ok == 'true'
+        with:
+          name: DesktopShepherd-Store
+          path: store
+
+      - name: Microsoft Store Developer CLI
+        if: steps.ready.outputs.ok == 'true'
+        uses: microsoft/microsoft-store-apppublisher@cc9910a8d59f2eb55cbb83df0a3800cf3b5300e0 # v1.4
+
+      - name: Submit to the Microsoft Store
+        if: steps.ready.outputs.ok == 'true'
+        shell: pwsh
+        run: |
+          $msix = Get-ChildItem store -Filter *.msix | Select-Object -First 1
+          if (-not $msix) { Write-Error "No .msix in the DesktopShepherd-Store artifact"; exit 1 }
+          msstore reconfigure --tenantId $env:TENANT --sellerId $env:SELLER --clientId $env:CLIENT --clientSecret $env:SECRET
+          if ($LASTEXITCODE -ne 0) { Write-Error "Partner Center sign-in failed"; exit 1 }
+          msstore publish $msix.FullName -id $env:PRODUCT
+          if ($LASTEXITCODE -ne 0) { Write-Error "Store submission failed"; exit 1 }
+          "Submitted $($msix.Name) to the Microsoft Store (product $env:PRODUCT)"
