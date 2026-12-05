@@ -591,11 +591,11 @@ const WALL_BORDER_MIN_ALPHA: u8 = 150;
 /// The box border (colour, thickness; none at thickness 0) with the optional accent colour and hover lift (brighter while the mouse is over).
 pub fn border_stroke_h(fence: &Fence, scale: f32, hover: bool) -> Stroke {
     let [mut br, mut bg, mut bb, mut ba] = fence.border_color;
-    // From the wallpaper: a lighter shade of its main colour, so the edge stands out. Never fainter
-    // than 60 %: a faint border (chosen for white) would vanish against the wallpaper it matches.
-    if let (true, Some([r, g, b])) = (fence.wallpaper_border, fence.wall_rgb) {
-        let lift = |c: u8| (c as f32 + (255.0 - c as f32) * 0.45) as u8;
-        (br, bg, bb) = (lift(r), lift(g), lift(b));
+    // From the wallpaper: a stronger, bright shade of its main colour (a mere lighter shade of a
+    // muted wallpaper colour came out the same pale grey for every wallpaper). Never fainter than
+    // 60 %: a faint border (chosen for white) would vanish against the wallpaper it matches.
+    if let (true, Some(rgb)) = (fence.wallpaper_border, fence.wall_rgb) {
+        [br, bg, bb, _] = vivid(rgb).to_srgba_unmultiplied();
         ba = ba.max(WALL_BORDER_MIN_ALPHA);
     }
     let accent = fence.accent_border == 1 || (fence.accent_border == 2 && hover);

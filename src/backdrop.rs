@@ -119,13 +119,14 @@ fn worker() {
         let poked = std::mem::replace(&mut *g, false);
         drop(g);
         if poked {
-            // Windows announces a new wallpaper before the files are final: look again shortly.
-            if ENABLED.load(Ordering::Relaxed) {
-                check(&mut last_sig, &mut cache);
-            }
-            std::thread::sleep(Duration::from_secs(2));
-            if ENABLED.load(Ordering::Relaxed) {
-                check(&mut last_sig, &mut cache);
+            // Windows announces a new wallpaper before the files are final: look again a few times
+            // over the next seconds (only after an announcement; a look costs little unless
+            // something changed).
+            for wait in [0u64, 1, 2, 3] {
+                std::thread::sleep(Duration::from_secs(wait));
+                if ENABLED.load(Ordering::Relaxed) {
+                    check(&mut last_sig, &mut cache);
+                }
             }
         }
     }
