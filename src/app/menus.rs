@@ -193,8 +193,9 @@ pub(super) fn header_options(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
                 let nb = egui::Button::new(egui::RichText::new(t("None")).size(12.0).color(crate::theme::soft()))
                     .fill(if none_on { accent().linear_multiply(0.35) } else { crate::theme::hover() })
                     .corner_radius(egui::CornerRadius::same(4))
-                    .min_size(Vec2::new(44.0, 30.0));
-                if ui.add(nb).clicked() && !none_on {
+;
+                // Every button the same height (the symbols' larger text made them taller than "None").
+                if ui.add_sized([52.0, 36.0], nb).clicked() && !none_on {
                     fence.title_icon.clear();
                     dirty = true;
                 }
@@ -203,9 +204,8 @@ pub(super) fn header_options(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
                     let on = fence.title_icon == s;
                     let b = egui::Button::new(egui::RichText::new(s.clone()).size(17.0).color(crate::theme::text()))
                         .fill(if on { accent().linear_multiply(0.35) } else { crate::theme::hover() })
-                        .corner_radius(egui::CornerRadius::same(4))
-                        .min_size(Vec2::new(30.0, 30.0));
-                    if ui.add(b).clicked() && !on {
+                        .corner_radius(egui::CornerRadius::same(4));
+                    if ui.add_sized([36.0, 36.0], b).clicked() && !on {
                         fence.title_icon = s;
                         dirty = true;
                     }
