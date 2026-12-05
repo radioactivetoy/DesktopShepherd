@@ -39,6 +39,8 @@ pub fn set_enabled(on: bool) {
             let r = std::thread::Builder::new().name("backdrop".into()).spawn(worker);
             if r.is_err() {
                 STARTED.store(false, Ordering::SeqCst);
+            } else {
+                let _ = std::thread::Builder::new().name("wallpaper-watch".into()).spawn(watch_wallpaper_file);
             }
         }
         poke();
@@ -151,6 +153,35 @@ fn stat_sig(p: &std::path::Path) -> String {
             format!("{}:{}:{}", p.display(), m.len(), t)
         }
         Err(_) => format!("{}:-", p.display()),
+    }
+}
+
+/// Windows rewrites `TranscodedWallpaper` in the Themes folder whenever the wallpaper changes
+/// (in Settings, or the next slideshow picture, which doesn't always announce itself): wait for
+/// that inside Windows (a change notification, no CPU while waiting) and look at once. Gives up
+/// quietly if the folder can't be watched (the 30 s look still catches changes).
+fn watch_wallpaper_file() {
+    #[cfg(windows)]
+    unsafe {
+        use windows::core::HSTRING;
+        use windows::Win32::Foundation::WAIT_OBJECT_0;
+        use windows::Win32::Storage::FileSystem::{FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE};
+        use windows::Win32::System::Threading::{WaitForSingleObject, INFINITE};
+        let Some(dir) = themes_dir() else { return };
+        let Ok(h) = FindFirstChangeNotificationW(&HSTRING::from(dir.as_os_str()), false, FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME) else {
+            crate::storage::log_line("backdrop: can't watch the Themes folder");
+            return;
+        };
+        loop {
+            if WaitForSingleObject(h, INFINITE) != WAIT_OBJECT_0 {
+                break;
+            }
+            poke();
+            if FindNextChangeNotification(h).is_err() {
+                break;
+            }
+        }
+        let _ = FindCloseChangeNotification(h);
     }
 }
 
