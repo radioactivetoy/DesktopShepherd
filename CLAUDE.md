@@ -129,14 +129,14 @@ smaller, so the debug build, which is opt-level 3, is fine for daily use.)
   entries in all six files `src/i18n/{es,ca,fr,de,it,pt}.rs` (ES, CA, FR, DE, IT, PT; a test checks every table has the same keys as ES). Dates:
   `i18n::long_date`, `month_year`, `weekday_short`…
 - New widget → a new file `src/widgets/<name>.rs` plus one line in `REGISTRY` in `src/widgets/mod.rs`. Widget options go in `DeskWidget::settings` (shown in the
-  Personalize window's "Widget settings" tab, opened from the box menu): **no buttons or edit
+  Personalize window's "Widget settings" category, opened from the box menu): **no buttons or edit
   views on the widgets themselves**, and no right-click menus inside them (the box menu takes the
   right-click). Widgets that need the desktop's items (search box) are
   drawn in `src/app/search_ui.rs` (`search_widget`).
 - Box look (tint/blur/corners) → `host.rs` `Look` + `HostSystem::apply`; settings UI in
   `src/app/personalize.rs` (Personalize window, `show_personalize`).
 - Box look options (colour, border, fonts, text, icon size/spacing) → `Fence` fields in
-  `model.rs`, drawing in `fence_view.rs`, Personalize window in `src/app/personalize.rs` (`show_personalize`, columns `look_left` / `look_right`).
+  `model.rs`, drawing in `fence_view.rs`, Personalize window in `src/app/personalize.rs` (`show_personalize`: top bar with presets and "Apply this look to all boxes", a left list of categories (`PTab`, drawn by the shared `nav_list` in `src/app/nav.rs`), one category at a time on the right: `tab_colour`, `tab_shape`, `tab_depth`, `picture_options`, `tab_title`, `tab_text`, `tab_icons`, widget settings, tabs by kind).
 - Tabs by kind (auto-sort boxes and folder boxes with `kind_tabs`) → rules `CategoryRule` in
   `model.rs` (`Fence.categories` per box, None = `Settings.categories`; `Fence::rule_tabs()`),
   grouping in `fence_view::visible_tabs`, editor `rules_editor` in `src/app/settings_pages.rs`; built-in tab names are
@@ -148,8 +148,8 @@ smaller, so the debug build, which is opt-level 3, is fine for daily use.)
   sets `Fence.sort`), `detail_columns` hides size, then date, when narrow. Grouping only reorders the shown list:
   `fv::visible_tabs` calls `group_order` (stable, the sort or manual order applies inside a group), `TabsData.runs`
   (`group_runs`) tells the loop where headings go; `tabs_key` includes the grouping and, for date groups, today's date.
-  Pages-and-dots boxes (`overflow == 1`) show no groups (`grouping()`). Menus: `MenuPage::View` / `MenuPage::Group`; Personalize:
-  `look_right` ("Items"). Pure functions with unit tests: `date_group`, `name_group`, `size_group`, `layout_grid`, `detail_columns`.
+  Pages-and-dots boxes (`overflow == 1`) show no groups (`grouping()`). Menus: `MenuPage::View` / `MenuPage::Group`; Personalize "Icons and view":
+  `tab_icons`. Pure functions with unit tests: `date_group`, `name_group`, `size_group`, `layout_grid`, `detail_columns`.
 - Built-in look gallery → `model::builtin_look_presets` / `BUILTIN_LOOK_NAMES` (defined in code, never saved) and `look_swatch` /
   `presets_row` in `src/app/personalize.rs` (clickable mini boxes; applying one keeps the box's own picture, `apply_look_entry`).
 - Picture behind the icons (`Fence.bg_image`, `bg_dim`, `bg_blur`) → `src/boxpic.rs`: helper thread decodes with the same limits as the
@@ -157,7 +157,7 @@ smaller, so the debug build, which is opt-level 3, is fine for daily use.)
   the pass loop in `src/app/boxes.rs`) makes the one texture per box in `UiState.box_pics` and frees it when the box is hidden / on another page /
   paused; drawn by `fence_layout::paint_box_picture` (rounded mesh, cover, dimmed by vertex colour); its average brightness (dim
   applied, `picture_brightness`) replaces the wallpaper reading for the box's adaptive text (`self.ink.pic`, see `src/app/boxes.rs`). Chooser:
-  `picture_options` in `look_left` (file picker on its own thread, `boxpic::start_choose`).
+  `picture_options` (the "Background picture" category; file picker on its own thread, `boxpic::start_choose`).
 - Quick search → `src/search.rs` (ranking, unit tests) + `show_search` in `src/app/search_ui.rs`; the shortcut
   is in `runloop.rs` (`SEARCH_HOTKEYS`, `take_search_request`).
 - Drop shadow -> `src/shadow.rs`: separate click-through layered window under each box, only exists when `Fence.shadow` is on (synced from the box pass in `src/app/boxes.rs`, restacked in `desktop::send_to_bottom`). Per-box size and intensity: `Fence.shadow_size` /
@@ -206,5 +206,5 @@ smaller, so the debug build, which is opt-level 3, is fine for daily use.)
 - Pausing for full-screen apps / maximized windows / screen off or lock -> `desktop::poll_fullscreen`, `runloop::set_hotkeys_paused`, `runloop::display_asleep`, per-box check in `src/app/boxes.rs` (`box_is_hidden_from_view`, `occ_rect`, `occluded`). Boxes wholly under
   other programs' windows pause too (`box_under_windows`, `desktop::rect_covered` over `desktop::other_windows`, looked at on
   foreground / minimize / move-size events and every 2 s while one is covered; during a window drag nothing counts as covered).
-- Files of `src/app/` beyond mod.rs: `toasts.rs` (undo / update / updates-ask / note toasts), `style.rs` (`setup_style`, accent colour, `make_tray`, `TrayCmd`, the `icon` glyph consts), `rename.rs` (F2 rename: `start_rename`, `finish_rename`, `show_rename`, `rename_in_place`), `file_actions.rs` (paste, delete, create new, undo, `selected_paths`, `item_menu_parts`, `item_homes`), `search_ui.rs` (quick search window, search / Recent widgets, type to jump), `settings_pages.rs` (Settings window pages: `page_settings` builds a `SettingsView`, calls one free `settings_*` section function each (general, desktop, monitors, auto_tabs, computer, sync, updates, backups) which report what the app must do in `SettingsOut`, applied in `apply_settings_outcome`; also `rules_editor`), `boxes.rs` (`show_fences`: the per-pass box loop and its tested helpers `desk_revision`, `night_state`, `box_is_hidden_from_view`, `box_look`, `decide_ink`, `fade_target`; inside the loop no helper takes `self`), `fence_window.rs` (`fence_window`, one box's window: an orchestrator calling small functions for hover-to-open, background, title, tabs, widget content, Back row, Details header, pages, resize grips; the item loop is still inline in it), `fence_logic.rs` (small pure decision rules of the box window with unit tests: click selection, drop key mapping, icon size steps, paging, reorder, resize, page count).
+- Files of `src/app/` beyond mod.rs: `toasts.rs` (undo / update / updates-ask / note toasts), `style.rs` (`setup_style`, accent colour, `make_tray`, `TrayCmd`, the `icon` glyph consts), `rename.rs` (F2 rename: `start_rename`, `finish_rename`, `show_rename`, `rename_in_place`), `file_actions.rs` (paste, delete, create new, undo, `selected_paths`, `item_menu_parts`, `item_homes`), `search_ui.rs` (quick search window, search / Recent widgets, type to jump), `nav.rs` (`nav_list`: the left list of categories used by the Personalize and Settings windows), `settings_pages.rs` (Settings window: a left list (`Page`: Boxes, Layout, then one entry per section, plus Broken shortcuts); `page_settings(ui, section)` builds a `SettingsView`, calls only the chosen free `settings_*` section function each (general, desktop, monitors, auto_tabs, computer, sync, updates, backups) which reports what the app must do in `SettingsOut`, applied in `apply_settings_outcome`; also `rules_editor`), `boxes.rs` (`show_fences`: the per-pass box loop and its tested helpers `desk_revision`, `night_state`, `box_is_hidden_from_view`, `box_look`, `decide_ink`, `fade_target`; inside the loop no helper takes `self`), `fence_window.rs` (`fence_window`, one box's window: an orchestrator calling small functions for hover-to-open, background, title, tabs, widget content, Back row, Details header, pages, resize grips; the item loop is still inline in it), `fence_logic.rs` (small pure decision rules of the box window with unit tests: click selection, drop key mapping, icon size steps, paging, reorder, resize, page count).
 - Next suggested work: see "Improvement ideas" in `docs/STATUS.md`.
