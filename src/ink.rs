@@ -110,9 +110,11 @@ pub fn adapt(c: Color32) -> Color32 {
         let v = ((255 - lum) as f32 * 0.9 - 2.0).clamp(0.0, 255.0) as u8;
         return Color32::from_rgba_unmultiplied(v, v, v, a);
     }
-    // A colour: same hue, darkened until it reads on a bright backdrop (light blue -> mid blue).
-    if lum > 115 {
-        let k = 115.0 / lum as f32;
+    // A colour: same hue, darkened until it reads on a bright backdrop (light blue -> deep blue;
+    // a mid shade, lightness 115, still blended into a bright tinted box).
+    const MAX_LUM: i32 = 72;
+    if lum > MAX_LUM {
+        let k = MAX_LUM as f32 / lum as f32;
         return Color32::from_rgba_unmultiplied((r as f32 * k) as u8, (g as f32 * k) as u8, (b as f32 * k) as u8, a);
     }
     c
