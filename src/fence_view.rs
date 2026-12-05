@@ -586,14 +586,14 @@ pub fn paint_raised(painter: &egui::Painter, rect: Rect, radii: [f32; 4], scale:
 }
 
 /// The least opacity of a border coloured from the wallpaper (of 255).
-const WALL_BORDER_MIN_ALPHA: u8 = 150;
+const WALL_BORDER_MIN_ALPHA: u8 = 100;
 
 /// The box border (colour, thickness; none at thickness 0) with the optional accent colour and hover lift (brighter while the mouse is over).
 pub fn border_stroke_h(fence: &Fence, scale: f32, hover: bool) -> Stroke {
     let [mut br, mut bg, mut bb, mut ba] = fence.border_color;
     // From the wallpaper: a stronger, bright shade of its main colour (a mere lighter shade of a
     // muted wallpaper colour came out the same pale grey for every wallpaper). Never fainter than
-    // 60 %: a faint border (chosen for white) would vanish against the wallpaper it matches.
+    // 40 %: a faint border (chosen for white) would vanish against the wallpaper it matches.
     if let (true, Some(rgb)) = (fence.wallpaper_border, fence.wall_rgb) {
         [br, bg, bb, _] = vivid(rgb).to_srgba_unmultiplied();
         ba = ba.max(WALL_BORDER_MIN_ALPHA);
