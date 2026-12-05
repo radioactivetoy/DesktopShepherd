@@ -63,19 +63,33 @@ impl DeskApp {
                     ui.label(egui::RichText::new("DesktopShepherd").size(20.0).strong().color(crate::theme::strong()));
                     // The version, small next to the name (also in Settings > Updates).
                     ui.label(egui::RichText::new(env!("CARGO_PKG_VERSION")).size(12.0).color(crate::theme::faint()));
-                    ui.add_space(20.0);
-                    ui.selectable_value(&mut self.page, Page::Boxes, t("Boxes"));
-                    ui.selectable_value(&mut self.page, Page::Layout, t("Layout"));
-                    ui.selectable_value(&mut self.page, Page::Settings, t("Settings"));
                 });
+            });
+            // The list of pages down the left side: the two big pages, then one entry per settings section.
+            egui::SidePanel::left("mgr-nav").resizable(false).exact_width(200.0).frame(egui::Frame::new().fill(crate::theme::bar()).inner_margin(8.0)).show(ctx, |ui| {
+                let items: [Option<(Page, &str)>; 12] = [
+                    Some((Page::Boxes, t("Boxes"))),
+                    Some((Page::Layout, t("Layout"))),
+                    None,
+                    Some((Page::General, t("General"))),
+                    Some((Page::Desktop, t("Desktop"))),
+                    Some((Page::Monitors, t("Monitors"))),
+                    Some((Page::AutoTabs, t("Auto-sort tabs"))),
+                    Some((Page::Computer, t("Computer"))),
+                    Some((Page::Sync, t("Sync"))),
+                    Some((Page::Updates, t("Updates"))),
+                    Some((Page::Backups, t("Saved layouts"))),
+                    Some((Page::Broken, t("Broken shortcuts"))),
+                ];
+                nav_list(ui, &items, &mut self.page);
             });
             egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::deep()).inner_margin(12.0)).show(ctx, |ui| {
                 match self.page {
                     Page::Boxes => self.page_boxes(ui),
                     Page::Layout => self.page_layout(ui),
-                    Page::Settings => {
+                    page => {
                         // Longer than the window: scroll.
-                        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.page_settings(ui));
+                        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.page_settings(ui, page));
                     }
                 }
             });
@@ -438,7 +452,12 @@ impl DeskApp {
         ui.ctx().data_mut(|d| d.insert_temp(vid, view));
     }
 
-    pub(super) fn page_settings(&mut self, ui: &mut egui::Ui) {
+    /// One section of the settings (`section` is one of the settings entries of `Page`).
+    pub(super) fn page_settings(&mut self, ui: &mut egui::Ui, section: Page) {
+        if section == Page::Broken {
+            self.broken_shortcuts_section(ui);
+            return;
+        }
         let mut out = SettingsOut::default();
         {
             let s_setups: Vec<String> = { let mut k: Vec<String> = self.layout.setup_positions.keys().cloned().collect(); k.sort(); k };
@@ -465,17 +484,19 @@ impl DeskApp {
                 items_len: self.items.len(),
             };
             let s = &mut self.layout.settings;
-            settings_general(ui, s, &view, &mut out);
-            settings_desktop(ui, s, &view, &mut out);
-            settings_monitors(ui, s, &view, &mut out);
-            settings_auto_tabs(ui, s, &view, &mut out);
-            settings_computer(ui, s, &view, &mut out);
-            settings_sync(ui, s, &view, &mut out);
-            settings_updates(ui, s, &view, &mut out);
-            settings_backups(ui, s, &view, &mut out);
+            match section {
+                Page::General => settings_general(ui, s, &view, &mut out),
+                Page::Desktop => settings_desktop(ui, s, &view, &mut out),
+                Page::Monitors => settings_monitors(ui, s, &view, &mut out),
+                Page::AutoTabs => settings_auto_tabs(ui, s, &view, &mut out),
+                Page::Computer => settings_computer(ui, s, &view, &mut out),
+                Page::Sync => settings_sync(ui, s, &view, &mut out),
+                Page::Updates => settings_updates(ui, s, &view, &mut out),
+                Page::Backups => settings_backups(ui, s, &view, &mut out),
+                Page::Boxes | Page::Layout | Page::Broken => {}
+            }
         }
         self.apply_settings_outcome(out);
-        self.broken_shortcuts_section(ui);
     }
 
     /// What the settings sections asked for, done in the order the page always did it.

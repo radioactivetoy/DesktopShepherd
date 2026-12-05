@@ -91,7 +91,15 @@ const SAVE_DELAY: Duration = Duration::from_millis(1500);
 pub enum Page {
     Boxes,
     Layout,
-    Settings,
+    General,
+    Desktop,
+    Monitors,
+    AutoTabs,
+    Computer,
+    Sync,
+    Updates,
+    Backups,
+    Broken,
 }
 
 enum Act {
