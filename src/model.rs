@@ -409,6 +409,21 @@ impl Fence {
         self.night_dim = o.night_dim;
     }
 
+    /// `copy_look_from`, but optionally keeping this box's own title symbol and / or its title
+    /// placement (position, hidden, only on hover) — the "When applying a look, keep" options.
+    pub fn copy_look_keeping(&mut self, o: &Fence, keep_icon: bool, keep_title_pos: bool) {
+        let icon = self.title_icon.clone();
+        let (pos, hover) = (self.title_pos, self.title_on_hover);
+        self.copy_look_from(o);
+        if keep_icon {
+            self.title_icon = icon;
+        }
+        if keep_title_pos {
+            self.title_pos = pos;
+            self.title_on_hover = hover;
+        }
+    }
+
     /// The radius of each corner in points (top left, top right, bottom right, bottom left): the
     /// box's corner radius, or 0 for the corners made square. Everything that rounds the box
     /// (glass, painting, shadow, picture, raised look) must use this.
@@ -500,6 +515,11 @@ pub struct Settings {
     /// in minutes after midnight.
     pub night_from: u16,
     pub night_to: u16,
+    /// Applying a look (a preset, a built-in look, or "Apply this look to all boxes") keeps
+    /// each box's own title symbol.
+    pub look_keep_title_icon: bool,
+    /// ... and keeps where its title is (top / side / hidden) and "title only on hover".
+    pub look_keep_title_pos: bool,
 }
 
 impl Default for Settings {
@@ -541,6 +561,8 @@ impl Default for Settings {
             sync_onedrive: false,
             night_from: 20 * 60,
             night_to: 7 * 60,
+            look_keep_title_icon: false,
+            look_keep_title_pos: false,
         }
     }
 }
@@ -1023,6 +1045,24 @@ mod move_tests {
         dst.view = src.view;
         dst.group_by = src.group_by;
         assert_eq!(serde_json::to_value(&dst).expect("dst"), serde_json::to_value(&src).expect("src"));
+    }
+
+    #[test]
+    fn copy_look_keeping_keeps_title_symbol_and_place() {
+        let mut src = Fence::default();
+        src.title_icon = "★".into();
+        src.title_pos = TitlePos::Hidden;
+        src.title_on_hover = true;
+        src.corner = 3.0;
+        let mut own = Fence::default();
+        own.title_icon = "♪".into();
+        own.title_pos = TitlePos::Top;
+        let mut a = own.clone();
+        a.copy_look_keeping(&src, true, false);
+        assert_eq!((a.title_icon.as_str(), a.title_pos, a.title_on_hover, a.corner), ("♪", TitlePos::Hidden, true, 3.0));
+        let mut b = own.clone();
+        b.copy_look_keeping(&src, false, true);
+        assert_eq!((b.title_icon.as_str(), b.title_pos, b.title_on_hover, b.corner), ("★", TitlePos::Top, false, 3.0));
     }
 
     #[test]

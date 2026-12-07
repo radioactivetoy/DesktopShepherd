@@ -12,14 +12,15 @@ const COLORS: &[(&str, [u8; 3], u8)] = &[
 ];
 
 /// Gives `fence` the look of entry `i` (the built-in looks first, then the person's saved ones).
-/// A built-in look has no picture of its own, so the box keeps the picture it has.
-fn apply_look_entry(fence: &mut Fence, builtin: &[crate::model::LookPreset], saved: &[crate::model::LookPreset], i: usize) {
+/// A built-in look has no picture of its own, so the box keeps the picture it has. `keep_icon` /
+/// `keep_pos`: the box keeps its own title symbol / title placement (the "keep" options).
+fn apply_look_entry(fence: &mut Fence, builtin: &[crate::model::LookPreset], saved: &[crate::model::LookPreset], i: usize, keep_icon: bool, keep_pos: bool) {
     if i < builtin.len() {
         let keep = (fence.bg_image.clone(), fence.bg_dim, fence.bg_blur);
-        fence.copy_look_from(&builtin[i].look);
+        fence.copy_look_keeping(&builtin[i].look, keep_icon, keep_pos);
         (fence.bg_image, fence.bg_dim, fence.bg_blur) = keep;
     } else if let Some(p) = saved.get(i - builtin.len()) {
-        fence.copy_look_from(&p.look);
+        fence.copy_look_keeping(&p.look, keep_icon, keep_pos);
     }
 }
 
@@ -100,7 +101,7 @@ pub(super) enum PTab {
 
 /// Top bar of the Personalize window: pick a built-in or saved look for this box, save the current one under a
 /// name, delete one of the person's own. Returns true if the box's look changed or presets changed.
-fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::model::LookPreset>, actions: &mut Vec<Act>) -> bool {
+fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::model::LookPreset>, actions: &mut Vec<Act>, settings: &mut crate::model::Settings) -> bool {
     use crate::model::{builtin_look_presets, LookPreset, MAX_LOOK_PRESETS};
     let mut dirty = false;
     let builtin = builtin_look_presets();
@@ -210,7 +211,7 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
             }
         });
         if let Some(i) = picked {
-            apply_look_entry(fence, &builtin, presets, i);
+            apply_look_entry(fence, &builtin, presets, i, settings.look_keep_title_icon, settings.look_keep_title_pos);
             sel = Some(i);
             dirty = true;
         }
@@ -239,6 +240,12 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
         if ui.button(t("Apply this look to all boxes")).clicked() {
             actions.push(Act::ApplyLookToAll(fence.id));
         }
+    });
+    // What a look leaves alone when it is applied (a preset, a built-in look or "to all boxes").
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(t("When applying a look, keep each box's own:")).color(crate::theme::soft()));
+        dirty |= ui.checkbox(&mut settings.look_keep_title_icon, t("Title symbol")).changed();
+        dirty |= ui.checkbox(&mut settings.look_keep_title_pos, t("Title position and visibility")).changed();
     });
     if saving {
         ui.horizontal(|ui| {
@@ -568,10 +575,11 @@ impl DeskApp {
             let mut dirty = false;
             let fences = &mut self.layout.fences;
             let presets = &mut self.layout.look_presets;
+            let settings = &mut self.layout.settings;
             let actions = &mut self.actions;
             let mut tab = self.personalize_tab;
             let mut resize = false;
-            let default_rules = self.layout.settings.categories.clone();
+            let default_rules = settings.categories.clone();
             let touched = &mut self.personalize_touched;
             hosts.panel(PERSONALIZE_PANEL, crate::host::PanelKind::Settings, "Personalize", rect_px, false, force, |pctx| {
                 // The window's close button keeps the changes (like Done); Esc cancels them.
@@ -601,7 +609,7 @@ impl DeskApp {
                         });
                     });
                     ui.add_space(4.0);
-                    dirty |= presets_row(ui, fence, presets, actions);
+                    dirty |= presets_row(ui, fence, presets, actions, settings);
                 });
                 // The list of categories (only those that apply to this box).
                 let has_widget_settings = widget_kind.map(|k| (k.make)().has_settings()).unwrap_or(false);
