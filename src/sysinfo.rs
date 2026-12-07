@@ -10,7 +10,10 @@
 use windows::core::{w, PCWSTR};
 use windows::Win32::System::Registry::{RegCloseKey, RegGetValueW, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_SZ};
 
-/// Whether Windows is waiting for a restart to finish installing updates.
+/// Whether Windows is waiting for a restart to finish installing updates: Windows Update's own
+/// marker, the one behind "Restart required" in Settings > Windows Update. (Not the component
+/// servicing "RebootPending" key: Windows' automatic system-file repair check sets it at every
+/// start, so it claimed a restart was needed right after one.)
 pub fn restart_needed() -> bool {
     let exists = |path: PCWSTR| unsafe {
         let mut k = HKEY::default();
@@ -21,7 +24,6 @@ pub fn restart_needed() -> bool {
         ok
     };
     exists(w!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate\\Auto Update\\RebootRequired"))
-        || exists(w!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\RebootPending"))
 }
 
 /// Windows' power mode (Settings > System > Power): "Best performance", "Balanced", "Best power
