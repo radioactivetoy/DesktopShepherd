@@ -241,12 +241,6 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
             actions.push(Act::ApplyLookToAll(fence.id));
         }
     });
-    // What a look leaves alone when it is applied (a preset, a built-in look or "to all boxes").
-    ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(t("When applying a look, keep each box's own:")).color(crate::theme::soft()));
-        dirty |= ui.checkbox(&mut settings.look_keep_title_icon, t("Title symbol")).changed();
-        dirty |= ui.checkbox(&mut settings.look_keep_title_pos, t("Title position and visibility")).changed();
-    });
     if saving {
         ui.horizontal(|ui| {
             ui.add_space(12.0);

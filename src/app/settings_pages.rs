@@ -564,7 +564,7 @@ struct SettingsOut {
     restore: Option<PathBuf>,
 }
 
-/// Language.
+/// Language, and what applying a look keeps.
 fn settings_general(ui: &mut egui::Ui, s: &mut crate::model::Settings, _view: &SettingsView, out: &mut SettingsOut) {
     let mut dirty = false;
     ui.horizontal_wrapped(|ui| {
@@ -587,6 +587,11 @@ fn settings_general(ui: &mut egui::Ui, s: &mut crate::model::Settings, _view: &S
             dirty = true;
         }
     });
+    // What a look leaves alone when it is applied (a preset, a built-in look or "to all boxes").
+    ui.add_space(10.0);
+    ui.label(t("When applying a look, keep each box's own:"));
+    dirty |= ui.checkbox(&mut s.look_keep_title_icon, t("Title symbol")).changed();
+    dirty |= ui.checkbox(&mut s.look_keep_title_pos, t("Title position and visibility")).changed();
     out.dirty |= dirty;
 }
 
