@@ -308,7 +308,7 @@ impl DeskApp {
         if loose.is_empty() {
             return;
         }
-        loose.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+        loose.sort_by_key(|a| a.1.to_lowercase());
         let Some(f) = self.layout.fences.iter_mut().find(|f| f.id == to) else { return };
         if f.tabs.is_empty() {
             f.tabs.push(Tab { name: "Main".into(), items: vec![] });
@@ -440,6 +440,9 @@ pub(super) fn sanitize(layout: &mut Layout) {
         let s = desktop::system_scale().max(0.5);
         [px[0] / s, px[1] / s, px[2] / s, px[3] / s]
     };
+    // New ids for repeated or zero ones start above every id in the file, so a box that already
+    // has a good id never loses it (its shortcut and remembered places stay with it).
+    layout.next_id = layout.fences.iter().map(|f| f.id).fold(layout.next_id, u64::max);
     let mut seen = HashSet::new();
     for f in &mut layout.fences {
         if f.id == 0 || !seen.insert(f.id) {
@@ -578,6 +581,18 @@ mod sanitize_tests {
         assert_eq!(ids.len(), 3);
         assert!(!ids.contains(&0));
         assert!(l.next_id >= *ids.iter().max().unwrap());
+    }
+
+    #[test]
+    fn sanitize_keeps_good_ids_when_renumbering() {
+        // Box 0 needs a new id; it must not take 2, which a later box already has.
+        let mut l = layout_with(fence(0, vec![vec![]]));
+        l.fences.push(fence(2, vec![vec![]]));
+        l.next_id = 0;
+        sanitize(&mut l);
+        assert_eq!(l.fences[1].id, 2, "the box with a good id keeps it");
+        assert_ne!(l.fences[0].id, 0);
+        assert_ne!(l.fences[0].id, 2);
     }
 
     #[test]

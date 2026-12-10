@@ -268,7 +268,11 @@ impl BoxDropTarget_Impl {
             Target::Desktop => (crate::desktop::desktop_dirs().first().map(|d| d.to_string_lossy().to_string()).unwrap_or_default(), None),
         };
         // From the Start menu (or a Store app): a shortcut, as when dragging from Start to the desktop.
+        // On purpose a shortcut in both branches, even when the source offers only "copy": a Start menu
+        // entry or Store app becomes a shortcut, never a copied file (Store apps' shortcuts are made
+        // here, in `links_from_ids`).
         if s.ids_only || s.from_start {
+            #[allow(clippy::if_same_then_else)]
             let op = if s.allowed & DROPEFFECT_LINK.0 != 0 { Some(DropOp::Link) } else if s.allowed & DROPEFFECT_COPY.0 != 0 { Some(DropOp::Link) } else { None };
             return (op, folder);
         }

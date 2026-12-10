@@ -128,14 +128,14 @@ impl DeskApp {
             let mut restore = None;
             ui.horizontal_wrapped(|ui| {
                 ui.label(egui::RichText::new(t("Recently deleted:")).color(crate::theme::soft()));
-                for (i, (f, _)) in self.deleted.iter().enumerate().rev() {
+                for (f, _) in self.deleted.iter().rev() {
                     if ui.button(format!("↶ {}", f.name)).on_hover_text(t("Bring this box back")).clicked() {
-                        restore = Some(i);
+                        restore = Some(f.id);
                     }
                 }
             });
-            if let Some(i) = restore {
-                self.actions.push(Act::RestoreDeleted(i));
+            if let Some(id) = restore {
+                self.actions.push(Act::RestoreDeleted(id));
             }
         }
         ui.add_space(8.0);
@@ -345,7 +345,7 @@ impl DeskApp {
             .filter(|f| self.away.contains(&f.id) || self.visiting.contains(&f.id))
             .map(|f| (f.id, f.name.clone(), self.visiting.contains(&f.id)))
             .collect();
-        missing.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+        missing.sort_by_key(|a| a.1.to_lowercase());
         if self.persist && !missing.is_empty() {
             ui.add_space(6.0);
             ui.label(egui::RichText::new(t("Boxes whose monitor isn't connected:")).color(crate::theme::soft()));
@@ -693,7 +693,7 @@ fn settings_desktop(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &Se
     ui.horizontal_wrapped(|ui| {
         ui.label(t("Quick search shortcut:"));
         for (i, (label, _, _)) in crate::runloop::SEARCH_HOTKEYS.iter().enumerate() {
-            if ui.selectable_label(s.search_hotkey == i, t(*label)).clicked() && s.search_hotkey != i {
+            if ui.selectable_label(s.search_hotkey == i, t(label)).clicked() && s.search_hotkey != i {
                 s.search_hotkey = i;
                 dirty = true;
             }
@@ -707,7 +707,7 @@ fn settings_desktop(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &Se
     ui.horizontal_wrapped(|ui| {
         ui.label(t("Hide / show all boxes:"));
         for (i, (label, _, _)) in crate::runloop::SEARCH_HOTKEYS.iter().enumerate() {
-            if ui.selectable_label(s.hide_hotkey == i, t(*label)).clicked() && s.hide_hotkey != i {
+            if ui.selectable_label(s.hide_hotkey == i, t(label)).clicked() && s.hide_hotkey != i {
                 s.hide_hotkey = i;
                 dirty = true;
             }

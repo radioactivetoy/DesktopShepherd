@@ -152,9 +152,9 @@ impl DeskApp {
                     hosts.set_box_opacity(id, target);
                 }
                 if let Some(hw) = hosts.hwnd(id) {
-                    if !self.ui.hwnds.contains_key(&id) {
+                    if let std::collections::hash_map::Entry::Vacant(e) = self.ui.hwnds.entry(id) {
                         if let Some(hw) = desktop::prepare_box(hw, fence.widget.is_none()) {
-                            self.ui.hwnds.insert(id, hw);
+                            e.insert(hw);
                         }
                     }
                     if self.ui.rounded.get(&id) != Some(&0) && desktop::round_window(hw, 0.0) {
@@ -193,7 +193,7 @@ impl DeskApp {
         }
         // DESKTOPSHEPHERD_DEBUG_DRAWS: log how many box frames each pass draws (measuring only).
         let passes = DRAW_STATS.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        if passes % 300 == 0 && debug_flag(2) {
+        if passes.is_multiple_of(300) && debug_flag(2) {
             let draws = DRAW_STATS.1.swap(0, std::sync::atomic::Ordering::Relaxed);
             let us = DRAW_US.swap(0, std::sync::atomic::Ordering::Relaxed);
             let upd = UPDATE_US.swap(0, std::sync::atomic::Ordering::Relaxed);
@@ -368,6 +368,34 @@ fn fade_target(fade_idle: bool, menu_here: bool, fade_delay: u32, fade_opacity: 
     }
 }
 
+impl DeskApp {
+    /// The items claimed by plain boxes and the move-to targets, rebuilt only when the layout changed.
+    pub(super) fn claimed_and_targets(&mut self, layout_fp: u64) -> (Arc<HashSet<String>>, MoveTargets) {
+        match &self.claimed_cache {
+            Some((fp, c, t)) if *fp == layout_fp => (c.clone(), t.clone()),
+            _ => {
+                let claimed: HashSet<String> = self
+                    .layout
+                    .fences
+                    .iter()
+                    .filter(|f| !f.auto_sort && f.widget.is_none())
+                    .flat_map(|f| f.tabs.iter().flat_map(|t| t.items.iter().map(|p| p.to_lowercase())))
+                    .collect();
+                let targets: Vec<(u64, String, Vec<String>)> = self
+                    .layout
+                    .fences
+                    .iter()
+                    .filter(|f| !f.auto_sort && f.widget.is_none())
+                    .map(|f| (f.id, f.name.clone(), f.tabs.iter().map(|t| t.name.clone()).collect()))
+                    .collect();
+                let (c, t) = (Arc::new(claimed), Arc::new(targets));
+                self.claimed_cache = Some((layout_fp, c.clone(), t.clone()));
+                (c, t)
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -491,33 +519,5 @@ mod tests {
         assert!(box_look(&f, &settings, &dark).no_activate);
         f.blur = 20;
         assert_eq!(box_look(&f, &settings, &dark).blur, 0.5);
-    }
-}
-
-impl DeskApp {
-    /// The items claimed by plain boxes and the move-to targets, rebuilt only when the layout changed.
-    fn claimed_and_targets(&mut self, layout_fp: u64) -> (Arc<HashSet<String>>, Arc<Vec<(u64, String, Vec<String>)>>) {
-        match &self.claimed_cache {
-            Some((fp, c, t)) if *fp == layout_fp => (c.clone(), t.clone()),
-            _ => {
-                let claimed: HashSet<String> = self
-                    .layout
-                    .fences
-                    .iter()
-                    .filter(|f| !f.auto_sort && f.widget.is_none())
-                    .flat_map(|f| f.tabs.iter().flat_map(|t| t.items.iter().map(|p| p.to_lowercase())))
-                    .collect();
-                let targets: Vec<(u64, String, Vec<String>)> = self
-                    .layout
-                    .fences
-                    .iter()
-                    .filter(|f| !f.auto_sort && f.widget.is_none())
-                    .map(|f| (f.id, f.name.clone(), f.tabs.iter().map(|t| t.name.clone()).collect()))
-                    .collect();
-                let (c, t) = (Arc::new(claimed), Arc::new(targets));
-                self.claimed_cache = Some((layout_fp, c.clone(), t.clone()));
-                (c, t)
-            }
-        }
     }
 }
