@@ -367,11 +367,7 @@ impl DeskApp {
     }
 
     pub(super) fn act_apply_look_to_all(&mut self, id: u64) {
-        if let Some(src) = self.layout.fences.iter().find(|f| f.id == id).cloned() {
-            let (icon, pos) = (self.layout.settings.look_keep_title_icon, self.layout.settings.look_keep_title_pos);
-            for f in self.layout.fences.iter_mut().filter(|f| f.id != id) {
-                f.copy_look_keeping(&src, icon, pos);
-            }
+        if self.layout.apply_look_to_all(id) {
             self.mark_dirty();
         }
     }
