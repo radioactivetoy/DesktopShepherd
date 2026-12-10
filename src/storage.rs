@@ -192,3 +192,8 @@ pub fn write_sync(layout: &Layout) -> Option<std::time::SystemTime> {
 pub fn sync_modified() -> Option<std::time::SystemTime> {
     fs::metadata(sync_path()?).and_then(|m| m.modified()).ok()
 }
+
+/// When this PC's own layout file was last saved, if it exists.
+pub fn layout_modified() -> Option<std::time::SystemTime> {
+    fs::metadata(layout_path()).and_then(|m| m.modified()).ok()
+}

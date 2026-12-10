@@ -171,9 +171,8 @@ impl DeskApp {
         // OneDrive sync: every 20 s, load the shared layout if another PC saved a newer one.
         if self.persist && self.layout.settings.sync_onedrive && self.sync_check_at.elapsed() >= Duration::from_secs(20) {
             self.sync_check_at = Instant::now();
-            let t = storage::sync_modified();
-            match (t, self.sync_seen) {
-                (Some(t), Some(seen)) if t > seen => {
+            match sync_step(storage::sync_modified(), self.sync_seen, storage::layout_modified()) {
+                SyncStep::Load(t) => {
                     self.sync_seen = Some(t);
                     if let Some(p) = storage::sync_path() {
                         storage::log_line("sync: loading the layout saved on another PC");
@@ -181,10 +180,8 @@ impl DeskApp {
                         self.actions.push(Act::RestoreBackup(p));
                     }
                 }
-                // Not newer than what we have: nothing to do.
-                (Some(_), Some(_)) => {}
-                // Just turned on, first check, or no shared file yet: this PC's layout goes to OneDrive.
-                _ => self.sync_seen = storage::write_sync(&self.layout),
+                SyncStep::Write => self.sync_seen = storage::write_sync(&self.layout),
+                SyncStep::Nothing => {}
             }
             crate::runloop::wake_after(Duration::from_secs(21));
         }
@@ -705,5 +702,55 @@ impl DeskApp {
                 ctx.request_repaint_after(left + Duration::from_millis(20));
             }
         }
+    }
+}
+
+/// What a OneDrive sync check does.
+#[derive(Debug, PartialEq)]
+enum SyncStep {
+    /// Load the shared layout (saved on another PC at this time).
+    Load(std::time::SystemTime),
+    /// Put this PC's layout in the shared file.
+    Write,
+    Nothing,
+}
+
+/// The OneDrive sync rule. `shared`: the shared file's time (None = no file yet); `seen`: the shared
+/// time this run last wrote or loaded (None = first check since start, or sync just turned on);
+/// `local`: when this PC's own layout file was last saved.
+fn sync_step(shared: Option<std::time::SystemTime>, seen: Option<std::time::SystemTime>, local: Option<std::time::SystemTime>) -> SyncStep {
+    match (shared, seen) {
+        // Another PC saved since we last looked.
+        (Some(t), Some(s)) if t > s => SyncStep::Load(t),
+        (Some(_), Some(_)) => SyncStep::Nothing,
+        // First look this run: the newer copy wins. A layout another PC saved while this one was off
+        // is loaded, not overwritten with this PC's older one.
+        (Some(t), None) if local.is_none_or(|l| t > l) => SyncStep::Load(t),
+        // No shared file yet, or this PC's layout is the newer one: it goes to OneDrive.
+        _ => SyncStep::Write,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn sync_newer_copy_wins() {
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let later = t0 + Duration::from_secs(60);
+        // At start: another PC saved after this PC's last save -> load it (was: overwritten).
+        assert_eq!(sync_step(Some(later), None, Some(t0)), SyncStep::Load(later));
+        // At start: this PC's layout is newer -> it goes to OneDrive.
+        assert_eq!(sync_step(Some(t0), None, Some(later)), SyncStep::Write);
+        // Same time -> nothing is loaded, this PC's copy is written (no change if equal).
+        assert_eq!(sync_step(Some(t0), None, Some(t0)), SyncStep::Write);
+        // No shared file yet -> write.
+        assert_eq!(sync_step(None, None, Some(t0)), SyncStep::Write);
+        assert_eq!(sync_step(None, Some(t0), Some(t0)), SyncStep::Write);
+        // While running: a newer shared file is loaded, an unchanged one left alone.
+        assert_eq!(sync_step(Some(later), Some(t0), Some(t0)), SyncStep::Load(later));
+        assert_eq!(sync_step(Some(t0), Some(t0), Some(later)), SyncStep::Nothing);
     }
 }
