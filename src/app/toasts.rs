@@ -31,8 +31,9 @@ impl DeskApp {
             self.hosts = Some(hosts);
         }
         if undo {
-            let i = self.deleted.len() - 1;
-            self.actions.push(Act::RestoreDeleted(i));
+            if let Some((f, _)) = self.deleted.last() {
+                self.actions.push(Act::RestoreDeleted(f.id));
+            }
         }
         // Close it on time.
         ctx.request_repaint_after(left + Duration::from_millis(50));

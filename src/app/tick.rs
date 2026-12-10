@@ -552,9 +552,8 @@ impl DeskApp {
                 TrayCmd::NextPage => self.ui.page_step += 1,
                 TrayCmd::DrawBox => self.ui.start_draw = true,
                 TrayCmd::UndoDelete => {
-                    if !self.deleted.is_empty() {
-                        let i = self.deleted.len() - 1;
-                        self.actions.push(Act::RestoreDeleted(i));
+                    if let Some((f, _)) = self.deleted.last() {
+                        self.actions.push(Act::RestoreDeleted(f.id));
                     }
                 }
                 TrayCmd::Quit => self.actions.push(Act::Quit),

@@ -140,8 +140,8 @@ enum Act {
     Personalize(u64),
     /// Open the settings window of this widget box on its "Widget settings" tab.
     WidgetSettings(u64),
-    /// Bring back a deleted box (index into `deleted`).
-    RestoreDeleted(usize),
+    /// Bring back a deleted box (by its id, looked up in `deleted` when the command runs).
+    RestoreDeleted(u64),
     /// Save the layout to a file / load one (Settings > Layout).
     ExportLayout,
     ImportLayout,
@@ -879,7 +879,7 @@ impl DeskApp {
                 Act::NewFence { auto } => self.act_new_box(auto),
                 Act::NewWidget(kind) => self.act_new_widget(kind),
                 Act::DeleteFence(id) => self.act_delete_box(id),
-                Act::RestoreDeleted(i) => self.act_restore_deleted(i),
+                Act::RestoreDeleted(id) => self.act_restore_deleted(id),
                 Act::ExportLayout => self.act_export_layout(),
                 Act::ImportLayout => self.act_import_layout(),
                 Act::OpenManager => self.manager_open = true,

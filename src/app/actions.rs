@@ -155,8 +155,9 @@ impl DeskApp {
         ink.night.remove(&id);
     }
 
-    pub(super) fn act_restore_deleted(&mut self, i: usize) {
-        if i < self.deleted.len() {
+    pub(super) fn act_restore_deleted(&mut self, id: u64) {
+        // By id, not position: another delete in the same pass may have shifted the list.
+        if let Some(i) = self.deleted.iter().rposition(|(f, _)| f.id == id) {
             let (mut f, _) = self.deleted.remove(i);
             // Show it: switch to its page, show hidden boxes.
             self.layout.current_page = f.page;

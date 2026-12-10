@@ -128,14 +128,14 @@ impl DeskApp {
             let mut restore = None;
             ui.horizontal_wrapped(|ui| {
                 ui.label(egui::RichText::new(t("Recently deleted:")).color(crate::theme::soft()));
-                for (i, (f, _)) in self.deleted.iter().enumerate().rev() {
+                for (f, _) in self.deleted.iter().rev() {
                     if ui.button(format!("↶ {}", f.name)).on_hover_text(t("Bring this box back")).clicked() {
-                        restore = Some(i);
+                        restore = Some(f.id);
                     }
                 }
             });
-            if let Some(i) = restore {
-                self.actions.push(Act::RestoreDeleted(i));
+            if let Some(id) = restore {
+                self.actions.push(Act::RestoreDeleted(id));
             }
         }
         ui.add_space(8.0);

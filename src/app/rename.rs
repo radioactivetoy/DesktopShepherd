@@ -55,17 +55,22 @@ pub(super) fn rename_in_place(ui: &mut egui::Ui, st: &mut UiState, actions: &mut
     }
 }
 
+/// Whether an icon's shown name includes its extension: the shown name is the real file name.
+/// (With extensions hidden, "notes.txt.txt" shows as "notes.txt": the name ends in ".txt" but the
+/// extension is still hidden, so the shown name can't be judged by its ending.)
+fn ext_shown(it: &DeskItem) -> bool {
+    let p = std::path::Path::new(&it.path);
+    !it.is_dir && p.extension().is_some() && p.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(&it.name))
+}
+
 /// How many characters of an icon's shown name are the name itself: all of it, or without the
 /// extension when the extension shows ("report.txt" -> 6), so renaming selects just that part
 /// like File Explorer.
 pub(super) fn name_part_chars(it: &DeskItem) -> usize {
     let n = it.name.chars().count();
-    if it.is_dir || it.ext.is_empty() {
-        return n;
-    }
-    let suffix = format!(".{}", it.ext);
-    if it.name.to_lowercase().ends_with(&suffix) && n > suffix.chars().count() {
-        n - suffix.chars().count()
+    let ext = std::path::Path::new(&it.path).extension().map(|e| e.to_string_lossy().chars().count()).unwrap_or(0);
+    if ext_shown(it) && n > ext + 1 {
+        n - ext - 1
     } else {
         n
     }
@@ -166,7 +171,7 @@ impl DeskApp {
         // The extension comes from the real path (the item's `ext` is lower-cased).
         let real_ext = old.extension().map(|e| e.to_string_lossy().to_string()).unwrap_or_default();
         // A name shown with its extension was edited whole; a hidden extension is kept.
-        let shown_with_ext = name_part_chars(&it) < it.name.chars().count();
+        let shown_with_ext = ext_shown(&it);
         let file = if it.is_dir || real_ext.is_empty() || shown_with_ext { new_name.to_string() } else { format!("{new_name}.{real_ext}") };
         let new_path = dir.join(file);
         // Only the letter case changes ("foo" -> "Foo"): the "existing" file is this one.
@@ -252,5 +257,43 @@ impl DeskApp {
         } else if !close {
             self.rename = Some(r);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(path: &str, name: &str, is_dir: bool) -> DeskItem {
+        DeskItem {
+            path: path.into(),
+            name: name.into(),
+            category: crate::model::Category::of("", is_dir),
+            ext: std::path::Path::new(path).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default(),
+            is_dir,
+            on_desktop: true,
+            size: 0,
+            modified: 0,
+            hidden: false,
+        }
+    }
+
+    #[test]
+    fn extension_shown_or_hidden() {
+        // Extensions shown: the name part is selected, the extension is part of the shown name.
+        let shown = item("C:\\d\\report.txt", "report.txt", false);
+        assert!(ext_shown(&shown));
+        assert_eq!(name_part_chars(&shown), 6);
+        // Extensions hidden: the whole shown name is the name.
+        let hidden = item("C:\\d\\report.txt", "report", false);
+        assert!(!ext_shown(&hidden));
+        assert_eq!(name_part_chars(&hidden), 6);
+        // Hidden extension on a name that itself ends in ".txt": still hidden (was taken as shown).
+        let double = item("C:\\d\\notes.txt.txt", "notes.txt", false);
+        assert!(!ext_shown(&double));
+        assert_eq!(name_part_chars(&double), 9);
+        // Shortcuts never show ".lnk"; folders have no extension to keep.
+        assert!(!ext_shown(&item("C:\\d\\App.lnk", "App", false)));
+        assert!(!ext_shown(&item("C:\\d\\my.folder", "my.folder", true)));
     }
 }
