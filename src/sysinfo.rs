@@ -10,20 +10,29 @@
 use windows::core::{w, PCWSTR};
 use windows::Win32::System::Registry::{RegCloseKey, RegGetValueW, RegOpenKeyExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ, RRF_RT_REG_SZ};
 
-/// Whether Windows is waiting for a restart to finish installing updates: Windows Update's own
-/// marker, the one behind "Restart required" in Settings > Windows Update. (Not the component
-/// servicing "RebootPending" key: Windows' automatic system-file repair check sets it at every
-/// start, so it claimed a restart was needed right after one.)
+/// The registry keys (under HKEY_LOCAL_MACHINE) whose presence means Windows waits for a restart
+/// to finish installing updates: only Windows Update's own marker, the one behind "Restart
+/// required" in Settings > Windows Update. (Not the component servicing "RebootPending" key:
+/// Windows' automatic system-file repair check sets it at every start, so it claimed a restart was
+/// needed right after one.)
+const RESTART_MARKERS: &[&str] = &["SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate\\Auto Update\\RebootRequired"];
+
+/// The rule behind `restart_needed`, given a way to tell whether a key exists (pure, tested).
+fn restart_needed_by(exists: impl Fn(&str) -> bool) -> bool {
+    RESTART_MARKERS.iter().any(|p| exists(p))
+}
+
+/// Whether Windows is waiting for a restart to finish installing updates (see `RESTART_MARKERS`).
 pub fn restart_needed() -> bool {
-    let exists = |path: PCWSTR| unsafe {
+    restart_needed_by(|path| unsafe {
+        let wide = windows::core::HSTRING::from(path);
         let mut k = HKEY::default();
-        let ok = RegOpenKeyExW(HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &mut k).is_ok();
+        let ok = RegOpenKeyExW(HKEY_LOCAL_MACHINE, PCWSTR(wide.as_ptr()), 0, KEY_READ, &mut k).is_ok();
         if ok {
             let _ = RegCloseKey(k);
         }
         ok
-    };
-    exists(w!("SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate\\Auto Update\\RebootRequired"))
+    })
 }
 
 /// Windows' power mode (Settings > System > Power): "Best performance", "Balanced", "Best power
@@ -224,6 +233,34 @@ pub fn battery_health() -> Option<u8> {
         }
         let _ = SetupDiDestroyDeviceInfoList(set);
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::restart_needed_by;
+
+    const WINDOWS_UPDATE: &str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate\\Auto Update\\RebootRequired";
+    const SERVICING: &str = "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\RebootPending";
+
+    /// Windows Update's own marker asks for a restart.
+    #[test]
+    fn windows_update_marker_asks_for_restart() {
+        assert!(restart_needed_by(|p| p == WINDOWS_UPDATE));
+    }
+
+    /// The servicing key alone (set by Windows' repair check at every start) asks for nothing:
+    /// that was the needless "Restart to finish updates" right after a restart.
+    #[test]
+    fn servicing_key_alone_asks_for_nothing() {
+        assert!(!restart_needed_by(|p| p == SERVICING));
+        assert!(!restart_needed_by(|p| p.contains("RebootPending")));
+    }
+
+    #[test]
+    fn no_marker_no_restart() {
+        assert!(!restart_needed_by(|_| false));
+        assert!(restart_needed_by(|p| p == WINDOWS_UPDATE || p == SERVICING));
     }
 }
 

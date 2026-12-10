@@ -771,3 +771,70 @@ impl DeskApp {
 fn button_height(ui: &egui::Ui) -> f32 {
     (ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y).max(ui.spacing().interact_size.y)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::apply_look_entry;
+    use crate::model::{builtin_look_presets, Fence, LookPreset, TitlePos};
+
+    fn own_box() -> Fence {
+        Fence { title_icon: "♪".into(), title_pos: TitlePos::Top, title_align: 1, bg_image: Some("C:\\pics\\own.jpg".into()), bg_dim: 40, ..Fence::default() }
+    }
+
+    fn saved_look() -> LookPreset {
+        let look = Fence {
+            title_icon: "★".into(),
+            title_pos: TitlePos::Hidden,
+            title_on_hover: true,
+            corner: 2.0,
+            bg_image: Some("C:\\pics\\saved.jpg".into()),
+            bg_dim: 10,
+            ..Fence::default()
+        };
+        LookPreset { name: "Mine".into(), look }
+    }
+
+    /// A built-in look keeps the box's picture; with the "keep" options on it also keeps the
+    /// title symbol and placement, and with them off it takes the look's (default) title.
+    #[test]
+    fn builtin_look_keeps_picture_and_follows_keep_options() {
+        let builtin = builtin_look_presets();
+        let saved = vec![saved_look()];
+        for i in 0..builtin.len() {
+            let mut f = own_box();
+            apply_look_entry(&mut f, &builtin, &saved, i, true, true);
+            assert_eq!((f.title_icon.as_str(), f.title_pos, f.title_align), ("♪", TitlePos::Top, 1), "{}", builtin[i].name);
+            assert_eq!((f.bg_image.as_deref(), f.bg_dim), (Some("C:\\pics\\own.jpg"), 40), "{}", builtin[i].name);
+            let mut g = own_box();
+            apply_look_entry(&mut g, &builtin, &saved, i, false, false);
+            assert_eq!((g.title_icon.as_str(), g.title_pos), (builtin[i].look.title_icon.as_str(), builtin[i].look.title_pos), "{}", builtin[i].name);
+            assert_eq!(g.bg_image.as_deref(), Some("C:\\pics\\own.jpg"), "{}", builtin[i].name);
+        }
+    }
+
+    /// A saved look comes after the built-in ones, brings its own picture, and follows the
+    /// "keep" options each on its own.
+    #[test]
+    fn saved_look_follows_each_keep_option() {
+        let builtin = builtin_look_presets();
+        let saved = vec![saved_look()];
+        let i = builtin.len();
+        let mut a = own_box();
+        apply_look_entry(&mut a, &builtin, &saved, i, true, false);
+        assert_eq!((a.title_icon.as_str(), a.title_pos, a.title_on_hover, a.corner), ("♪", TitlePos::Hidden, true, 2.0));
+        assert_eq!((a.bg_image.as_deref(), a.bg_dim), (Some("C:\\pics\\saved.jpg"), 10));
+        let mut b = own_box();
+        apply_look_entry(&mut b, &builtin, &saved, i, false, true);
+        assert_eq!((b.title_icon.as_str(), b.title_pos, b.title_align, b.title_on_hover), ("★", TitlePos::Top, 1, false));
+    }
+
+    /// An entry past the end of both lists (e.g. a look deleted meanwhile) changes nothing.
+    #[test]
+    fn missing_entry_changes_nothing() {
+        let builtin = builtin_look_presets();
+        let saved = vec![saved_look()];
+        let mut f = own_box();
+        apply_look_entry(&mut f, &builtin, &saved, builtin.len() + 1, false, false);
+        assert_eq!(serde_json::to_value(&f).expect("f"), serde_json::to_value(own_box()).expect("own"));
+    }
+}

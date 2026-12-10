@@ -410,16 +410,18 @@ impl Fence {
     }
 
     /// `copy_look_from`, but optionally keeping this box's own title symbol and / or its title
-    /// placement (position, hidden, only on hover) — the "When applying a look, keep" options.
+    /// placement (position, alignment along the top or bottom, hidden, only on hover) — the
+    /// "When applying a look, keep" options.
     pub fn copy_look_keeping(&mut self, o: &Fence, keep_icon: bool, keep_title_pos: bool) {
         let icon = self.title_icon.clone();
-        let (pos, hover) = (self.title_pos, self.title_on_hover);
+        let (pos, align, hover) = (self.title_pos, self.title_align, self.title_on_hover);
         self.copy_look_from(o);
         if keep_icon {
             self.title_icon = icon;
         }
         if keep_title_pos {
             self.title_pos = pos;
+            self.title_align = align;
             self.title_on_hover = hover;
         }
     }
@@ -707,6 +709,20 @@ pub fn builtin_look_presets() -> Vec<LookPreset> {
 }
 
 impl Layout {
+    /// "Apply this look to all boxes": every other box gets the look of box `id`, keeping its own
+    /// title symbol / title placement when the Settings "keep" options say so. False if there is
+    /// no box `id`.
+    pub fn apply_look_to_all(&mut self, id: u64) -> bool {
+        let Some(src) = self.fences.iter().find(|f| f.id == id).cloned() else {
+            return false;
+        };
+        let (icon, pos) = (self.settings.look_keep_title_icon, self.settings.look_keep_title_pos);
+        for f in self.fences.iter_mut().filter(|f| f.id != id) {
+            f.copy_look_keeping(&src, icon, pos);
+        }
+        true
+    }
+
     /// Put an item into tab `tab` of box `to` (the tab is clamped; a box without tabs gets a
     /// "Main" tab). It first leaves every box that is not an auto-sort box.
     pub fn move_item(&mut self, path: &str, to: u64, tab: usize) {
@@ -1063,6 +1079,153 @@ mod move_tests {
         let mut b = own.clone();
         b.copy_look_keeping(&src, false, true);
         assert_eq!((b.title_icon.as_str(), b.title_pos, b.title_on_hover, b.corner), ("★", TitlePos::Top, false, 3.0));
+    }
+
+    /// A box with its own title symbol and placement, and a look that sets different ones (and
+    /// other look options) — for the "keep" tests below.
+    fn own_and_look() -> (Fence, Fence) {
+        let look = Fence {
+            title_icon: "★".into(),
+            title_pos: TitlePos::Bottom,
+            title_align: 2,
+            title_on_hover: true,
+            corner: 3.0,
+            color: [200, 10, 10],
+            title_weight: 1,
+            ..Fence::default()
+        };
+        let own = Fence {
+            id: 7,
+            name: "Work".into(),
+            title_icon: "♪".into(),
+            title_pos: TitlePos::Top,
+            title_align: 1,
+            title_on_hover: false,
+            ..Fence::default()
+        };
+        (own, look)
+    }
+
+    fn json(f: &Fence) -> serde_json::Value {
+        serde_json::to_value(f).expect("fence to json")
+    }
+
+    /// With both options off, applying a look is exactly the old full copy.
+    #[test]
+    fn copy_look_keeping_nothing_is_a_full_copy() {
+        let (own, look) = own_and_look();
+        let mut a = own.clone();
+        a.copy_look_keeping(&look, false, false);
+        let mut b = own.clone();
+        b.copy_look_from(&look);
+        assert_eq!(json(&a), json(&b));
+        assert_eq!((a.title_icon.as_str(), a.title_pos, a.title_align, a.title_on_hover), ("★", TitlePos::Bottom, 2, true));
+    }
+
+    /// With both options on, the box keeps its title symbol, position, alignment and "only on
+    /// hover", and takes everything else from the look; its name stays its own either way.
+    #[test]
+    fn copy_look_keeping_both_keeps_only_the_title_bits() {
+        let (own, look) = own_and_look();
+        let mut a = own.clone();
+        a.copy_look_keeping(&look, true, true);
+        assert_eq!((a.title_icon.as_str(), a.title_pos, a.title_align, a.title_on_hover), ("♪", TitlePos::Top, 1, false));
+        assert_eq!((a.name.as_str(), a.id), ("Work", 7));
+        // Everything else is the look's: put the kept bits back and it matches a full copy.
+        let mut full = own.clone();
+        full.copy_look_from(&look);
+        full.title_icon = "♪".into();
+        full.title_pos = TitlePos::Top;
+        full.title_align = 1;
+        full.title_on_hover = false;
+        assert_eq!(json(&a), json(&full));
+        assert_eq!((a.corner, a.color, a.title_weight), (3.0, [200, 10, 10], 1));
+    }
+
+    /// "Title position" includes where the title sits along a top or bottom title (left /
+    /// centre / right): a look must not move a kept top title to the centre.
+    #[test]
+    fn keeping_title_position_keeps_its_alignment() {
+        let (own, look) = own_and_look();
+        let mut a = own.clone();
+        a.copy_look_keeping(&look, false, true);
+        assert_eq!((a.title_pos, a.title_align), (TitlePos::Top, 1));
+        assert_eq!(a.title_icon, "★");
+        // Built-in looks leave the title at its defaults; keeping still wins over them.
+        for preset in builtin_look_presets() {
+            let mut b = own.clone();
+            b.copy_look_keeping(&preset.look, true, true);
+            assert_eq!((b.title_icon.as_str(), b.title_pos, b.title_align, b.title_on_hover), ("♪", TitlePos::Top, 1, false), "{}", preset.name);
+        }
+    }
+
+    fn three_boxes(keep_icon: bool, keep_pos: bool) -> Layout {
+        let (own, look) = own_and_look();
+        let mut src = look;
+        src.id = 1;
+        src.name = "Source".into();
+        let mut b = own.clone();
+        b.id = 2;
+        let mut c = own;
+        c.id = 3;
+        c.title_icon = String::new();
+        Layout {
+            settings: Settings { look_keep_title_icon: keep_icon, look_keep_title_pos: keep_pos, ..Settings::default() },
+            fences: vec![b, src, c],
+            ..Layout::default()
+        }
+    }
+
+    /// "Apply this look to all boxes" follows the Settings "keep" options for every other box
+    /// and leaves the source box as it is.
+    #[test]
+    fn apply_look_to_all_follows_the_keep_options() {
+        let mut l = three_boxes(true, true);
+        let before_src = json(&l.fences[1]);
+        assert!(l.apply_look_to_all(1));
+        assert_eq!(json(&l.fences[1]), before_src);
+        let b = &l.fences[0];
+        assert_eq!((b.title_icon.as_str(), b.title_pos, b.title_align, b.title_on_hover), ("♪", TitlePos::Top, 1, false));
+        assert_eq!((b.corner, b.color, b.name.as_str()), (3.0, [200, 10, 10], "Work"));
+        // A box with no symbol keeps having none.
+        assert_eq!(l.fences[2].title_icon, "");
+        assert_eq!(l.fences[2].color, [200, 10, 10]);
+
+        let mut l = three_boxes(false, false);
+        assert!(l.apply_look_to_all(1));
+        for f in [&l.fences[0], &l.fences[2]] {
+            assert_eq!((f.title_icon.as_str(), f.title_pos, f.title_align, f.title_on_hover), ("★", TitlePos::Bottom, 2, true));
+        }
+
+        let mut l = three_boxes(true, false);
+        assert!(l.apply_look_to_all(1));
+        assert_eq!((l.fences[0].title_icon.as_str(), l.fences[0].title_pos), ("♪", TitlePos::Bottom));
+        let mut l = three_boxes(false, true);
+        assert!(l.apply_look_to_all(1));
+        assert_eq!((l.fences[0].title_icon.as_str(), l.fences[0].title_pos), ("★", TitlePos::Top));
+    }
+
+    /// An unknown box changes nothing (and says so, so nothing is saved).
+    #[test]
+    fn apply_look_to_all_unknown_box_changes_nothing() {
+        let mut l = three_boxes(false, false);
+        let before: Vec<_> = l.fences.iter().map(json).collect();
+        assert!(!l.apply_look_to_all(99));
+        let after: Vec<_> = l.fences.iter().map(json).collect();
+        assert_eq!(before, after);
+    }
+
+    /// Layout files saved before 1.0.15 have no "keep" options: they load as off (the old
+    /// behaviour), and once turned on they are saved and read back.
+    #[test]
+    fn keep_options_load_off_from_old_files_and_round_trip() {
+        let old: Layout = serde_json::from_str(r#"{"version":3,"settings":{"language":0}}"#).expect("old layout");
+        assert!(!old.settings.look_keep_title_icon);
+        assert!(!old.settings.look_keep_title_pos);
+        let l = Layout { settings: Settings { look_keep_title_icon: true, look_keep_title_pos: true, ..Settings::default() }, ..Layout::default() };
+        let back: Layout = serde_json::from_str(&serde_json::to_string(&l).expect("save")).expect("load");
+        assert!(back.settings.look_keep_title_icon);
+        assert!(back.settings.look_keep_title_pos);
     }
 
     #[test]
