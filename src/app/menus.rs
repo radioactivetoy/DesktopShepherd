@@ -411,10 +411,8 @@ fn fence_menu(ui: &mut egui::Ui, fence: &mut Fence, st: &mut UiState, page: &mut
                 actions.push(Act::WidgetSettings(fence.id));
                 close = true;
             }
-            if fence.widget.as_ref().map(|w| w.kind == "media").unwrap_or(false) {
-                if sub(ui, '\u{E767}', t("Sound output")) {
-                    *page = MenuPage::Output;
-                }
+            if fence.widget.as_ref().is_some_and(|w| w.kind == "media") && sub(ui, '\u{E767}', t("Sound output")) {
+                *page = MenuPage::Output;
             }
             sep(ui);
             if sub(ui, icon::ADD, t("New")) {
@@ -506,7 +504,7 @@ fn fence_menu(ui: &mut egui::Ui, fence: &mut Fence, st: &mut UiState, page: &mut
             let names: Vec<String> = devices.iter().map(|(_, n)| n.clone()).collect();
             for (id, name) in &devices {
                 if check(ui, *id == default_id, &short_device_name(name, &names)) {
-                    crate::audio::set_default(&id);
+                    crate::audio::set_default(id);
                     crate::widgets::media_wake();
                     close = true;
                 }

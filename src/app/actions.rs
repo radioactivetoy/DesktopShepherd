@@ -124,36 +124,49 @@ impl DeskApp {
             }
         }
         self.layout.fences.retain(|f| f.id != id);
-        // Forget the window bookkeeping of the deleted box.
-        for m in [&mut self.ui.burst] {
-            m.remove(&id);
-        }
-        self.ui.sizes.remove(&id);
-        self.ui.hwnds.remove(&id);
-        self.ui.rounded.remove(&id);
-        self.ui.focused.remove(&id);
-        self.ui.hover_open.remove(&id);
+        self.forget_box_state(id);
         self.mark_dirty();
+    }
+
+    /// Forgets everything kept per box for a box that is gone (window bookkeeping, the icon order
+    /// the arrow keys / Ctrl+A / F2 use, cached lists and text-colour decisions), so nothing acts
+    /// on a deleted box and a box later given the same id starts clean.
+    fn forget_box_state(&mut self, id: u64) {
+        let ui = &mut self.ui;
+        ui.burst.remove(&id);
+        ui.sizes.remove(&id);
+        ui.hwnds.remove(&id);
+        ui.rounded.remove(&id);
+        ui.focused.remove(&id);
+        ui.hover_open.remove(&id);
+        ui.hover_at.remove(&id);
+        ui.hot_boxes.remove(&id);
+        ui.moved_by_person.remove(&id);
+        ui.rebind.remove(&id);
+        ui.grid_order.remove(&id);
+        ui.tabs_cache.remove(&id);
+        ui.search_cache.remove(&id);
+        self.occluded.remove(&id);
+        let ink = &mut self.ink;
+        ink.dark.remove(&id);
+        ink.rects.remove(&id);
+        ink.gen.remove(&id);
+        ink.pic.remove(&id);
+        ink.night.remove(&id);
     }
 
     pub(super) fn act_restore_deleted(&mut self, i: usize) {
         if i < self.deleted.len() {
-            let (f, _) = self.deleted.remove(i);
+            let (mut f, _) = self.deleted.remove(i);
             // Show it: switch to its page, show hidden boxes.
-            if f.page != self.layout.current_page {
-                self.layout.current_page = f.page;
-            }
+            self.layout.current_page = f.page;
             if self.boxes_hidden {
                 self.set_boxes_hidden(false);
             }
-            let id = f.id;
-            if self.layout.fences.iter().any(|o| o.id == id) {
-                let mut f = f;
+            if self.layout.fences.iter().any(|o| o.id == f.id) {
                 f.id = self.layout.new_id();
-                self.layout.fences.push(f);
-            } else {
-                self.layout.fences.push(f);
             }
+            self.layout.fences.push(f);
             // Asked back on purpose: if its monitor isn't connected, it comes to the main one.
             if let (Some(f), Some(main)) = (self.layout.fences.last(), self.monitors.first()) {
                 if self.home_monitor(f).is_none() {
@@ -211,7 +224,6 @@ impl DeskApp {
                     let _ = wake.send(());
                     crate::runloop::wake_after(Duration::ZERO);
                 });
-                return;
             }
             #[cfg(not(windows))]
             DropDecision::IntoFolder(_) => {}
@@ -258,6 +270,8 @@ impl DeskApp {
             self.layout_replaced = true;
             self.place_all_boxes();
             self.mark_dirty();
+            // Folder boxes of the restored layout are read now, not at the next once-a-minute read.
+            self.refresh_watched_paths();
             self.apply_icon_hiding();
             // The restored settings take effect, and the list shows the backup just made.
             #[cfg(windows)]
@@ -279,7 +293,7 @@ impl DeskApp {
             } else {
                 // The helper couldn't start: DesktopShepherd' own menu instead.
                 let at = desktop::cursor_points(desktop::system_scale()).unwrap_or_default();
-                self.ui.menu = Some(OpenMenu { target: MenuTarget::Item(from, path.clone()), page: MenuPage::Main, at, size: Vec2::new(270.0, 120.0), frames: 0, was_focused: false, rounded: false });
+                self.ui.menu = Some(OpenMenu::new(MenuTarget::Item(from, path.clone()), at, OpenMenu::START_SIZE));
             }
         }
         #[cfg(not(windows))]

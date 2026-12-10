@@ -428,7 +428,7 @@ pub(super) fn fence_window(
 
 /// Debug logging (flags 0 and 3), only when switched on.
 fn log_frame_debug(ctx: &egui::Context, fence: &Fence, st: &UiState) {
-    if debug_flag(0) && ctx.cumulative_pass_nr() % 120 == 0 {
+    if debug_flag(0) && ctx.cumulative_pass_nr().is_multiple_of(120) {
         storage::log_line(&format!(
             "box {} causes: {:?} burst={:?} rect={:?}",
             fence.id,

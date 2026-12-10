@@ -444,11 +444,7 @@ mod tests {
     }
 
     fn fbox(id: u64, x: f32, auto: bool) -> Fence {
-        let mut f = Fence::default();
-        f.id = id;
-        f.rect = [x, 0.0, 100.0, 100.0];
-        f.auto_sort = auto;
-        f
+        Fence { id, rect: [x, 0.0, 100.0, 100.0], auto_sort: auto, ..Fence::default() }
     }
 
     #[test]

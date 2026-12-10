@@ -100,12 +100,12 @@ impl DeskApp {
         }
         let Some(it) = self.items.get(&p.to_lowercase()) else { return };
         if let Some((box_id, _, _)) = self.active_box() {
-            self.ui.icon_rename = Some(IconRename { path: it.path.clone(), box_id, text: it.name.clone(), selected_once: false, had_focus: false, select_chars: name_part_chars(&it) });
+            self.ui.icon_rename = Some(IconRename { path: it.path.clone(), box_id, text: it.name.clone(), selected_once: false, had_focus: false, select_chars: name_part_chars(it) });
             self.ui.box_cmds.push((box_id, ViewportCommand::Focus));
             self.redraw_all = true;
             return;
         }
-        self.rename = Some(RenameState { path: it.path.clone(), text: it.name.clone(), was_focused: false, selected_once: false, select_chars: name_part_chars(&it) });
+        self.rename = Some(RenameState { path: it.path.clone(), text: it.name.clone(), was_focused: false, selected_once: false, select_chars: name_part_chars(it) });
     }
 
     /// A file got a new name or place (`old` -> `new`): every box that lists it follows, so the

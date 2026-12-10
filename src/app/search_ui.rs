@@ -194,13 +194,8 @@ impl DeskApp {
         self.ta_buf.push(c);
         self.ta_last = Some(now);
         // Every icon in the open boxes, in reading order: (box id, tab, path, name).
-        let claimed: HashSet<String> = self
-            .layout
-            .fences
-            .iter()
-            .filter(|f| !f.auto_sort && f.widget.is_none())
-            .flat_map(|f| f.tabs.iter().flat_map(|t| t.items.iter().map(|p| p.to_lowercase())))
-            .collect();
+        // The same cached list of icons held by plain boxes that the boxes are drawn from.
+        let (claimed, _) = self.claimed_and_targets(layout_fingerprint(&self.layout).0);
         let desk = DeskState { items: &self.items, claimed: &claimed, spacing: self.spacing, rules: &self.layout.settings.categories, open_counts: &self.layout.open_counts, rev: 0 };
         // Only boxes you can see: open, on the page shown, not all hidden.
         let (page, hidden) = (self.layout.current_page, self.boxes_hidden);
@@ -345,13 +340,8 @@ pub(super) fn recent_widget(ui: &mut egui::Ui, data: &serde_json::Value, icons: 
     let fits = ((ui.available_height() / row_h).floor().max(1.0)) as usize;
     let now = chrono::Local::now();
     let px = (20.0 * sc * ui.ctx().pixels_per_point()).round() as u32;
-    let mut shown = 0;
     let mut open: Option<String> = None;
-    for e in list.iter().filter(|e| folders || !e.is_dir) {
-        if shown >= want.min(fits) {
-            break;
-        }
-        shown += 1;
+    for e in list.iter().filter(|e| folders || !e.is_dir).take(want.min(fits)) {
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::click());
         if resp.hovered() {
             ui.painter().rect_filled(rect, 4.0, crate::ink::row_hover());

@@ -314,7 +314,7 @@ fn tab_colour(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
             } else if resp.hovered() {
                 p.circle_stroke(c, 13.0, egui::Stroke::new(1.0_f32, crate::theme::text().linear_multiply(0.4)));
             }
-            if resp.on_hover_text(t(*name)).clicked() {
+            if resp.on_hover_text(t(name)).clicked() {
                 fence.color = *rgb;
                 fence.alpha = *alpha;
                 dirty = true;

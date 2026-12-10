@@ -181,13 +181,10 @@ impl DeskApp {
                         self.actions.push(Act::RestoreBackup(p));
                     }
                 }
-                (Some(t), None) => {
-                    // Just turned on (or first check): this PC's layout goes to OneDrive.
-                    let _ = t;
-                    self.sync_seen = storage::write_sync(&self.layout);
-                }
-                (None, _) => self.sync_seen = storage::write_sync(&self.layout),
-                _ => {}
+                // Not newer than what we have: nothing to do.
+                (Some(_), Some(_)) => {}
+                // Just turned on, first check, or no shared file yet: this PC's layout goes to OneDrive.
+                _ => self.sync_seen = storage::write_sync(&self.layout),
             }
             crate::runloop::wake_after(Duration::from_secs(21));
         }
@@ -240,25 +237,16 @@ impl DeskApp {
                     self.set_boxes_hidden(false);
                 }
             }
-            if let Some(drawn) = crate::drawbox::take_result() {
-                if let Some([l, t, r, b]) = drawn {
-                    let s = desktop::system_scale();
-                    let rect = Rect::from_min_max(Pos2::new(l as f32 / s, t as f32 / s), Pos2::new(r as f32 / s, b as f32 / s));
-                    self.ui.new_place = Some((NewPlace::Rect(rect), Instant::now()));
-                    // Ask what to create, at the corner where the drag ended.
-                    self.ui.confirm_delete = None;
-                    self.ui.menu = Some(OpenMenu {
-                        target: MenuTarget::Create,
-                        page: MenuPage::Main,
-                        at: rect.max,
-                        // Its real height up front, so near the bottom edge it opens upward.
-                        size: Vec2::new(270.0, 34.0 * (2 + widgets::REGISTRY.len()) as f32 + 24.0),
-                        frames: 0,
-                        was_focused: false,
-                        rounded: false,
-                    });
-                    self.redraw_all = true;
-                }
+            if let Some(Some([l, t, r, b])) = crate::drawbox::take_result() {
+                let s = desktop::system_scale();
+                let rect = Rect::from_min_max(Pos2::new(l as f32 / s, t as f32 / s), Pos2::new(r as f32 / s, b as f32 / s));
+                self.ui.new_place = Some((NewPlace::Rect(rect), Instant::now()));
+                // Ask what to create, at the corner where the drag ended.
+                self.ui.confirm_delete = None;
+                // Its real height up front, so near the bottom edge it opens upward.
+                let size = Vec2::new(270.0, 34.0 * (2 + widgets::REGISTRY.len()) as f32 + 24.0);
+                self.ui.menu = Some(OpenMenu::new(MenuTarget::Create, rect.max, size));
+                self.redraw_all = true;
             }
         }
     }
@@ -346,17 +334,22 @@ impl DeskApp {
             self.ui.current_page = self.layout.current_page;
             let want = (self.layout.current_page, self.boxes_hidden, self.layout.fences.iter().map(|f| (f.id, f.page, self.away.contains(&f.id))).collect::<Vec<_>>());
             if self.shown_for.as_ref() != Some(&want) {
+                let mut shown_ids: HashSet<u64> = HashSet::new();
                 for f in &self.layout.fences {
                     let show = !self.boxes_hidden && f.page == self.layout.current_page && !self.away.contains(&f.id);
                     if let Some(h) = self.ui.hwnds.get(&f.id) {
                         desktop::show_box_window(*h, show);
                     }
-                    if !show {
-                        if let Some(hosts) = self.hosts.as_mut() {
-                            hosts.release_hidden(f.id);
-                        }
+                    if show {
+                        shown_ids.insert(f.id);
+                    } else if let Some(hosts) = self.hosts.as_mut() {
+                        hosts.release_hidden(f.id);
                     }
                 }
+                // The icon order kept for the arrow keys, Ctrl+A and F2 only for boxes on screen (shown
+                // boxes fill it again when drawn): otherwise those keys could act on a hidden box
+                // that lists the same icon.
+                self.ui.grid_order.retain(|id, _| shown_ids.contains(id));
                 self.shown_for = Some(want);
                 self.redraw_all = true;
                 // Nothing stays selected in a box you can no longer see (Delete would remove it).
@@ -639,7 +632,7 @@ impl DeskApp {
         if crate::shellmenu::take_failed() {
             if let Some((from, path)) = self.menu_fallback.take() {
                 let at = desktop::cursor_points(desktop::system_scale()).unwrap_or_default();
-                self.ui.menu = Some(OpenMenu { target: MenuTarget::Item(from, path), page: MenuPage::Main, at, size: Vec2::new(270.0, 120.0), frames: 0, was_focused: false, rounded: false });
+                self.ui.menu = Some(OpenMenu::new(MenuTarget::Item(from, path), at, OpenMenu::START_SIZE));
                 self.redraw_all = true;
             }
         }

@@ -292,6 +292,12 @@ impl InkCache {
     }
 }
 
+/// The boxes icons can be moved to (plain boxes): id, name and tab names.
+type MoveTargets = Arc<Vec<(u64, String, Vec<String>)>>;
+/// What the box windows were shown or hidden for: page, all hidden, each box's (id, page, away).
+type ShownFor = (u32, bool, Vec<(u64, u32, bool)>);
+/// A broken shortcut found in Settings > Broken shortcuts: its path and name.
+type BrokenShortcut = (String, String);
 
 pub struct DeskApp {
     layout: Layout,
@@ -303,7 +309,7 @@ pub struct DeskApp {
     search_cache: Option<SearchCache>,
     /// What the boxes hold (fingerprint), the paths of boxes that are not auto-sort (lower-case)
     /// and the box list for menus: rebuilt only when that fingerprint changes.
-    claimed_cache: Option<(u64, Arc<HashSet<String>>, Arc<Vec<(u64, String, Vec<String>)>>)>,
+    claimed_cache: Option<(u64, Arc<HashSet<String>>, MoveTargets)>,
     scan_rx: Receiver<HashMap<String, DeskItem>>,
     scan_wake: Sender<()>,
     extra_paths: Arc<Mutex<Vec<String>>>,
@@ -390,7 +396,7 @@ pub struct DeskApp {
     /// The monitor setup the boxes are placed for (see `desktop::setup_key`).
     current_setup: String,
     /// What the box windows were last shown or hidden for (page, hidden, each box: page and away).
-    shown_for: Option<(u32, bool, Vec<(u64, u32, bool)>)>,
+    shown_for: Option<ShownFor>,
     page_hotkeys_set: bool,
     /// Paused because a full-screen app or game is in front (see `desktop::poll_fullscreen`).
     fs_paused: bool,
@@ -435,7 +441,7 @@ pub struct DeskApp {
     adopted_rev: u64,
     /// Settings > Broken shortcuts: the last search (None = not looked yet), the ticked ones, and
     /// whether a search is running.
-    broken: Arc<Mutex<Option<Vec<(String, String)>>>>,
+    broken: Arc<Mutex<Option<Vec<BrokenShortcut>>>>,
     broken_ticked: HashSet<String>,
     broken_busy: Arc<std::sync::atomic::AtomicBool>,
     /// The menu server was started ahead of the first right-click.
@@ -583,27 +589,26 @@ impl DeskApp {
                 k.sort();
                 k
             };
-            let _ = std::thread::Builder::new().name("desktop-scan".into()).spawn(move || loop {
-                // Woken by the folder watcher (a file was added, removed, renamed or changed) or by
-                // the app; once a minute anyway as a safety net. (Monitors: WM_DISPLAYCHANGE.)
-                match wake_rx.recv_timeout(Duration::from_secs(60)) {
-                    Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                    Err(_) => break,
-                }
-                while wake_rx.try_recv().is_ok() {} // several changes at once: one read
-                let extras = extra.lock().map(|e| e.clone()).unwrap_or_default();
-                let found = match std::panic::catch_unwind(|| desktop::scan(&extras)) {
-                    Ok(f) => f,
-                    Err(_) => continue,
-                };
-                let mut keys: Vec<String> = found.iter().map(|(k, v)| format!("{k}|{}", v.name)).collect();
-                keys.sort();
-                if keys != last {
-                    last = keys;
-                    if scan_tx.send(found).is_err() {
-                        break;
+            // Woken by the folder watcher (a file was added, removed, renamed or changed) or by the
+            // app; once a minute anyway as a safety net (monitors: WM_DISPLAYCHANGE). Ends when the
+            // app is gone.
+            let _ = std::thread::Builder::new().name("desktop-scan".into()).spawn(move || {
+                while let Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) = wake_rx.recv_timeout(Duration::from_secs(60)) {
+                    while wake_rx.try_recv().is_ok() {} // several changes at once: one read
+                    let extras = extra.lock().map(|e| e.clone()).unwrap_or_default();
+                    let found = match std::panic::catch_unwind(|| desktop::scan(&extras)) {
+                        Ok(f) => f,
+                        Err(_) => continue,
+                    };
+                    let mut keys: Vec<String> = found.iter().map(|(k, v)| format!("{k}|{}", v.name)).collect();
+                    keys.sort();
+                    if keys != last {
+                        last = keys;
+                        if scan_tx.send(found).is_err() {
+                            break;
+                        }
+                        ctx.request_repaint();
                     }
-                    ctx.request_repaint();
                 }
             });
         }
@@ -929,7 +934,7 @@ impl DeskApp {
     }
 
     fn update_inner(&mut self, ctx: &egui::Context) {
-        if debug_flag(0) && ctx.cumulative_pass_nr() % 120 == 0 {
+        if debug_flag(0) && ctx.cumulative_pass_nr().is_multiple_of(120) {
             storage::log_line(&format!("repaint causes: {:?}", ctx.repaint_causes()));
         }
         self.check_pause_state(ctx);
@@ -1122,23 +1127,22 @@ pub struct OpenMenu {
     rounded: bool,
 }
 
+impl OpenMenu {
+    /// The usual first size of a menu (it grows to fit once drawn).
+    const START_SIZE: Vec2 = Vec2::new(270.0, 120.0);
+
+    /// A menu for `target` on its main page, opened at `at` (screen points) with a first `size`.
+    fn new(target: MenuTarget, at: Pos2, size: Vec2) -> Self {
+        OpenMenu { target, page: MenuPage::Main, at, size, frames: 0, was_focused: false, rounded: false }
+    }
+}
+
 fn open_menu(ctx: &egui::Context, st: &mut UiState, target: MenuTarget) {
     let local = ctx.input(|i| i.pointer.interact_pos().or(i.pointer.latest_pos())).unwrap_or_default();
     let origin = ctx.input(|i| i.viewport().inner_rect.map(|r| r.min)).unwrap_or_default();
     st.confirm_delete = None;
-    st.menu = Some(OpenMenu {
-        target,
-        page: MenuPage::Main,
-        at: origin + local.to_vec2(),
-        size: Vec2::new(270.0, 120.0),
-        frames: 0,
-        was_focused: false,
-        rounded: false,
-    });
+    st.menu = Some(OpenMenu::new(target, origin + local.to_vec2(), OpenMenu::START_SIZE));
 }
-
-
-
 
 /// The "Group by" choices: value of `Fence.group_by` and its label.
 fn group_choices() -> [(u8, &'static str); 5] {
@@ -1151,23 +1155,7 @@ fn group_choices() -> [(u8, &'static str); 5] {
     ]
 }
 
-
-
-// ============================================================================================
-// Settings window
-// ============================================================================================
-
-
-// ============================================================================================
-// Helpers
-// ============================================================================================
-
-
-
-
-
-
-
+// ---- Helpers ---------------------------------------------------------------------------
 
 /// What a box being moved or resized can snap to: the other boxes and every monitor's usable
 /// area, converted to the caller's unit (`px_per_unit` = 1 for pixels, the display scale for
@@ -1184,14 +1172,7 @@ fn snap_targets(st: &UiState, own: u64, px_per_unit: f32) -> Option<crate::snap:
     Some(crate::snap::Snap { boxes, screens, dist: 10.0 * s / k, gap: st.snap_gap.max(0.0) * s / k, grid: st.snap_grid * s / k })
 }
 
-
-
-
-
-
-
 impl DeskApp {
-
     /// The box holding the selected icon (as last drawn), with its icons and row length.
     fn active_box(&self) -> Option<(u64, Vec<String>, usize)> {
         let sel = self.ui.selected.as_ref()?;
@@ -1236,10 +1217,6 @@ impl DeskApp {
         self.redraw_all = true;
     }
 
-
-
-
-
     /// The box shown under the mouse pointer now, if any.
     fn box_under_mouse(&self) -> Option<u64> {
         let c = desktop::cursor_points(desktop::system_scale())?;
@@ -1255,9 +1232,6 @@ impl DeskApp {
             .map(|f| f.id)
     }
 
-
-
-
     /// Alt+Enter: Windows' Properties window for the selected item.
     fn show_properties(&mut self) {
         #[cfg(windows)]
@@ -1265,8 +1239,6 @@ impl DeskApp {
             crate::fileops::show_properties(&p);
         }
     }
-
-
 
 }
 
@@ -1320,10 +1292,7 @@ impl DeskApp {
                     self.relayout_monitors_except(&keep);
                 }
                 if moved {
-                    let ids: Vec<u64> = self.layout.fences.iter().map(|f| f.id).collect();
-                    for id in ids {
-                        self.place_box(id);
-                    }
+                    self.place_all_boxes();
                     // (Hidden boxes keep their monitor: rebinding them would move them to another one.)
                     self.ui.rebind.extend(self.layout.fences.iter().map(|f| f.id).filter(|id| !self.away.contains(id)));
                     self.mark_dirty();
@@ -1333,13 +1302,4 @@ impl DeskApp {
         }
     }
 }
-
-
-
-
-
-
-
-
-
 
