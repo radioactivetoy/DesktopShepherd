@@ -675,4 +675,6 @@ pub(super) static PT: &[(&str, &str)] = &[
     ("Game Mode", "Modo de jogo"),
     ("Windows setting", "Definição do Windows"),
     ("Quick search also finds Windows settings", "A pesquisa rápida também encontra definições do Windows"),
+    ("Quick reveal boxes", "Mostrar caixas por um momento"),
+    ("Quick reveal (boxes above the windows for a moment):", "Vista rápida (caixas sobre as janelas por um momento):"),
 ];

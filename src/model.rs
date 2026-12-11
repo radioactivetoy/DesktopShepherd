@@ -478,6 +478,8 @@ pub struct Settings {
     pub desktop_typing: u8,
     /// Hide/show-all-boxes shortcut: index into `runloop::SEARCH_HOTKEYS` (0 = off; 5 = Ctrl+Alt+D).
     pub hide_hotkey: usize,
+    /// Quick Reveal shortcut (boxes above the windows for a moment): index into `runloop::SEARCH_HOTKEYS`, 0 = off.
+    pub reveal_hotkey: usize,
     /// Remember box positions separately for each monitor setup (laptop alone, docked, …).
     pub per_setup: bool,
     /// With no auto-sort box, desktop items in no box (new downloads, installer shortcuts...)
@@ -546,6 +548,7 @@ impl Default for Settings {
             search_hotkey: 1,
             desktop_typing: 1,
             hide_hotkey: 5,
+            reveal_hotkey: 0,
             per_setup: false,
             default_box: None,
             hide_shortcut_ext: true,

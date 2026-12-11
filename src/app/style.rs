@@ -7,6 +7,7 @@ pub enum TrayCmd {
     UndoDelete,
     Search,
     HideShow,
+    Reveal,
     NextPage,
     Quit,
 }
@@ -186,12 +187,13 @@ pub(super) fn make_tray(ctx: &egui::Context, cmds: Arc<Mutex<Vec<TrayCmd>>>) -> 
     let new_box = MenuItem::new(t("New box"), true, None);
     let search = MenuItem::new(t("Search desktop"), true, None);
     let hide = MenuItem::new(t("Hide / show boxes"), true, None);
+    let reveal = MenuItem::new(t("Quick reveal boxes"), true, None);
     let next_page = MenuItem::new(t("Next page of boxes"), true, None);
     let draw_box = MenuItem::new(t("Draw a new box…  (Ctrl+Alt+B)"), true, None);
     let undo_delete = MenuItem::new(t("Bring back the last deleted box"), true, None);
     let quit = MenuItem::new(t("Quit"), true, None);
-    let _ = menu.append_items(&[&open, &search, &hide, &next_page, &new_box, &draw_box, &undo_delete, &PredefinedMenuItem::separator(), &quit]);
-    let (open_id, new_id, quit_id, search_id, hide_id, page_id, draw_id, undo_id) = (open.id().clone(), new_box.id().clone(), quit.id().clone(), search.id().clone(), hide.id().clone(), next_page.id().clone(), draw_box.id().clone(), undo_delete.id().clone());
+    let _ = menu.append_items(&[&open, &search, &hide, &reveal, &next_page, &new_box, &draw_box, &undo_delete, &PredefinedMenuItem::separator(), &quit]);
+    let (open_id, new_id, quit_id, search_id, hide_id, page_id, draw_id, undo_id, reveal_id) = (open.id().clone(), new_box.id().clone(), quit.id().clone(), search.id().clone(), hide.id().clone(), next_page.id().clone(), draw_box.id().clone(), undo_delete.id().clone(), reveal.id().clone());
     {
         let cmds = cmds.clone();
         let ctx = ctx.clone();
@@ -204,6 +206,8 @@ pub(super) fn make_tray(ctx: &egui::Context, cmds: Arc<Mutex<Vec<TrayCmd>>>) -> 
                 Some(TrayCmd::Search)
             } else if e.id == hide_id {
                 Some(TrayCmd::HideShow)
+            } else if e.id == reveal_id {
+                Some(TrayCmd::Reveal)
             } else if e.id == page_id {
                 Some(TrayCmd::NextPage)
             } else if e.id == draw_id {

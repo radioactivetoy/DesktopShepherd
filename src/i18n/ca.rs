@@ -675,4 +675,6 @@ pub(super) static CA: &[(&str, &str)] = &[
     ("Game Mode", "Mode de joc"),
     ("Windows setting", "Configuració de Windows"),
     ("Quick search also finds Windows settings", "La cerca ràpida també troba opcions de Windows"),
+    ("Quick reveal boxes", "Mostra les caixes un moment"),
+    ("Quick reveal (boxes above the windows for a moment):", "Vista ràpida (caixes sobre les finestres un moment):"),
 ];

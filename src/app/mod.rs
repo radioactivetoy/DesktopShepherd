@@ -224,6 +224,8 @@ struct UiState {
     open_search: bool,
     /// Hide or show all boxes on the next pass (tray).
     toggle_hidden: bool,
+    /// Tray: Quick Reveal.
+    toggle_reveal: bool,
     /// Where the next new box goes (and when that was decided).
     new_place: Option<(NewPlace, Instant)>,
     /// Where the open box menu was opened (screen points).
@@ -386,6 +388,11 @@ pub struct DeskApp {
     /// boxes are hidden right now.
     hide_hotkey_applied: usize,
     hide_hotkey_ok: bool,
+    /// Quick Reveal: the shortcut registered (index) and accepted, and since when the boxes are
+    /// above the windows (None = normal).
+    reveal_hotkey_applied: usize,
+    reveal_hotkey_ok: bool,
+    revealed: Option<Instant>,
     boxes_hidden: bool,
     /// Boxes whose monitor isn't connected (by role or physical display, per the setting): not
     /// shown and not moved, back when that monitor returns. Never saved.
@@ -705,6 +712,9 @@ impl DeskApp {
             hotkey_ok: true,
             hide_hotkey_applied: usize::MAX,
             hide_hotkey_ok: true,
+            reveal_hotkey_applied: usize::MAX,
+            reveal_hotkey_ok: true,
+            revealed: None,
             boxes_hidden: false,
             away: HashSet::new(),
             visiting: HashSet::new(),
@@ -956,6 +966,7 @@ impl DeskApp {
         self.follow_virtual_desktop();
         self.update_pages();
         self.handle_hide_hotkey();
+        self.handle_reveal();
         self.handle_search_hotkey();
         self.update_icon_sizes(cfg_changed);
         let colour_changed = self.refresh_colours();

@@ -479,6 +479,7 @@ impl DeskApp {
                 current_setup: &self.current_setup,
                 hotkey_ok: self.hotkey_ok,
                 hide_hotkey_ok: self.hide_hotkey_ok,
+                reveal_hotkey_ok: self.reveal_hotkey_ok,
                 persist: self.persist,
                 monitors: &self.monitors,
                 fence_monitors: self.layout.fences.iter().map(|f| (f.monitor_role, f.monitor_name.as_str())).collect(),
@@ -543,6 +544,7 @@ struct SettingsView<'a> {
     current_setup: &'a str,
     hotkey_ok: bool,
     hide_hotkey_ok: bool,
+    reveal_hotkey_ok: bool,
     persist: bool,
     monitors: &'a [desktop::Monitor],
     /// (monitor_role, monitor_name) of every box, to count the boxes on each monitor.
@@ -716,6 +718,20 @@ fn settings_desktop(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &Se
     });
     #[cfg(windows)]
     if !view.hide_hotkey_ok {
+        ui.label(egui::RichText::new(t("That shortcut is already used by another program: pick another one.")).color(crate::theme::warn()).size(12.0));
+    }
+    #[cfg(windows)]
+    ui.horizontal_wrapped(|ui| {
+        ui.label(t("Quick reveal (boxes above the windows for a moment):"));
+        for (i, (label, _, _)) in crate::runloop::SEARCH_HOTKEYS.iter().enumerate() {
+            if ui.selectable_label(s.reveal_hotkey == i, t(label)).clicked() && s.reveal_hotkey != i {
+                s.reveal_hotkey = i;
+                dirty = true;
+            }
+        }
+    });
+    #[cfg(windows)]
+    if !view.reveal_hotkey_ok {
         ui.label(egui::RichText::new(t("That shortcut is already used by another program: pick another one.")).color(crate::theme::warn()).size(12.0));
     }
     #[cfg(windows)]

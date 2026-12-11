@@ -74,7 +74,8 @@ impl DeskApp {
                 // locked: not drawn, no timers.
                 let under_windows = box_under_windows(fence, &self.other_windows);
                 covered += under_windows as usize;
-                if under_windows || box_is_hidden_from_view(fence, self.asleep, self.occ_rect) {
+                // (Quick Reveal: the boxes are above the windows, so they are seen and drawn.)
+                if self.revealed.is_none() && (under_windows || box_is_hidden_from_view(fence, self.asleep, self.occ_rect)) {
                     crate::boxpic::release(&mut self.ui.box_pics, fence.id);
                     if self.occluded.insert(fence.id) {
                         hosts.set_occluded(fence.id);
