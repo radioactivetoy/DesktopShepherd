@@ -749,7 +749,10 @@ pub fn paint_title_x(painter: &egui::Painter, fence: &Fence, expanded: bool, tit
         return;
     }
     if expanded {
-        paint_header(painter, fence, title, scale);
+        // Tabs sharing the title row as shapes: no separator line under them (it clashed with the pills).
+        if !(hide_text && fence.tab_style > 0) {
+            paint_header(painter, fence, title, scale);
+        }
     }
     let show_text = !hide_text && !(fence.title_on_hover && expanded && !box_hover);
     if show_text {
