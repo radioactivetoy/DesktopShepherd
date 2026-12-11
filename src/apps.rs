@@ -91,13 +91,15 @@ pub fn list() -> std::sync::Arc<Vec<DeskItem>> {
     current.map(|(_, v)| v).unwrap_or_default()
 }
 
-/// Desktop items plus (if `with_apps`) Start menu programs whose name isn't on the desktop already.
-pub fn search_pool<'a>(desk: impl Iterator<Item = &'a DeskItem>, apps: &'a [DeskItem], with_apps: bool) -> Vec<&'a DeskItem> {
+/// Desktop items plus (if `with_apps`) Start menu programs whose name isn't on the desktop already,
+/// plus `settings` (Windows settings pages; empty when that search option is off).
+pub fn search_pool<'a>(desk: impl Iterator<Item = &'a DeskItem>, apps: &'a [DeskItem], with_apps: bool, settings: &'a [DeskItem]) -> Vec<&'a DeskItem> {
     let mut v: Vec<&DeskItem> = desk.collect();
     if with_apps {
         let names: std::collections::HashSet<String> = v.iter().map(|i| i.name.to_lowercase()).collect();
         v.extend(apps.iter().filter(|a| !names.contains(&a.name.to_lowercase())));
     }
+    v.extend(settings.iter());
     v
 }
 

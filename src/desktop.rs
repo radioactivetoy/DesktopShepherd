@@ -206,7 +206,7 @@ pub fn open_item(path: &str) {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
             // The Recycle Bin (a shell item, no file) opens through its shell name.
             let file = if is_virtual(&path) { HSTRING::from(format!("shell:{path}")) } else { HSTRING::from(path.as_str()) };
-            let dir = if is_virtual(&path) { HSTRING::new() } else { Path::new(&path).parent().map(|p| HSTRING::from(p.as_os_str())).unwrap_or_default() };
+            let dir = if is_virtual(&path) || crate::settings_links::is_setting(&path) { HSTRING::new() } else { Path::new(&path).parent().map(|p| HSTRING::from(p.as_os_str())).unwrap_or_default() };
             let r = ShellExecuteW(
                 HWND::default(),
                 w!("open"),

@@ -689,6 +689,7 @@ fn settings_desktop(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &Se
         }
     });
     dirty |= ui.checkbox(&mut s.search_apps, t("Quick search also finds programs (from the Start menu)")).changed();
+    dirty |= ui.checkbox(&mut s.search_settings, t("Quick search also finds Windows settings")).changed();
     #[cfg(windows)]
     ui.horizontal_wrapped(|ui| {
         ui.label(t("Quick search shortcut:"));

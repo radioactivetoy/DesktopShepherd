@@ -490,6 +490,8 @@ pub struct Settings {
     pub desktop_menu: bool,
     /// Quick search also lists Start menu programs.
     pub search_apps: bool,
+    /// Quick search also lists Windows settings pages (Display, Bluetooth...).
+    pub search_settings: bool,
     /// Boxes fade while the mouse is away from them.
     pub fade_idle: bool,
     /// How visible a faded box stays (percent) and after how many seconds away it fades.
@@ -549,6 +551,7 @@ impl Default for Settings {
             hide_shortcut_ext: true,
             desktop_menu: true,
             search_apps: true,
+            search_settings: true,
             fade_idle: false,
             fade_opacity: 30,
             fade_delay: 3,
