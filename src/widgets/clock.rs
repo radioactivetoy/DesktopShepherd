@@ -206,7 +206,10 @@ fn paint_analog(ui: &mut Ui, d: f32, now: chrono::DateTime<chrono::Local>, secon
     let p = ui.painter_at(rect.expand(2.0));
     let c = rect.center();
     let r = d / 2.0 - 2.0;
-    p.circle_filled(c, r, crate::ink::white_alpha(14));
+    // The face sets the hands off: a touch darker behind white hands (a white wash left them
+    // hard to see on a pale box), a touch darker than the box behind black ones too.
+    let face = if crate::ink::is_dark() { crate::ink::white_alpha(14) } else { Color32::from_black_alpha(55) };
+    p.circle_filled(c, r, face);
     p.circle_stroke(c, r, Stroke::new(1.5_f32, crate::ink::gray(190)));
     let at = |turn: f32, len: f32| {
         let a = turn * std::f32::consts::TAU;

@@ -295,13 +295,13 @@ struct InkCache {
     gen: HashMap<u64, u64>,
     /// The picture brightness (thousandths, None = no picture) its text colour was chosen for.
     pic: HashMap<u64, Option<i32>>,
-    /// The night-look darkening (percent) its text colour was chosen for.
-    night: HashMap<u64, u8>,
+    /// The box tint (colour and opacity, night look included) its text colour was chosen for.
+    tint: HashMap<u64, [u8; 4]>,
 }
 
 impl InkCache {
     /// Forget the dark/rect/generation decisions (adaptive text switched off). The picture and
-    /// night readings are kept, as they always were.
+    /// tint readings are kept, as they always were.
     fn clear_decisions(&mut self) {
         self.dark.clear();
         self.rects.clear();
