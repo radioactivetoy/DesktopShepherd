@@ -474,6 +474,10 @@ fn tab_title(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
         fence.side_tabs = i as u8;
         dirty = true;
     }
+    if let Some(i) = pick_row(ui, t("Tab alignment"), &[t("Left"), t("Right")], fence.tab_align as usize, 74.0) {
+        fence.tab_align = i as u8;
+        dirty = true;
+    }
     dirty |= check_row(ui, &mut fence.tab_icons, t("Icon before each tab name"));
     dirty |= check_row(ui, &mut fence.tabs_in_title, t("Tabs in the title row (top title, tabs on top)"));
     dirty |= check_row(ui, &mut fence.group_dots, t("Dots and counter in groups"));

@@ -749,8 +749,9 @@ pub fn paint_title_x(painter: &egui::Painter, fence: &Fence, expanded: bool, tit
         return;
     }
     if expanded {
-        // Tabs sharing the title row as shapes: no separator line under them (it clashed with the pills).
-        if !(hide_text && fence.tab_style > 0) {
+        // Tabs sharing the title row as shapes and starting at the left: no separator line under them (it clashed
+        // with the pills). Right-aligned tabs keep it and line up with its end.
+        if !(hide_text && fence.tab_style > 0 && fence.tab_align == 0) {
             paint_header(painter, fence, title, scale);
         }
     }
@@ -833,7 +834,9 @@ pub fn paint_tabs(painter: &egui::Painter, fence: &Fence, strip: Rect, names: &[
             }
             TabPos::Top => {
                 let w = (strip.width() / n).min(if fence.tab_icons { 120.0 } else { 90.0 } * scale);
-                Rect::from_min_size(Pos2::new(strip.min.x + i as f32 * w, strip.min.y), Vec2::new(w, strip.height()))
+                // Right aligned: the group of tabs ends at the strip's right end.
+                let start = if fence.tab_align == 1 { strip.max.x - w * names.len() as f32 } else { strip.min.x };
+                Rect::from_min_size(Pos2::new(start + i as f32 * w, strip.min.y), Vec2::new(w, strip.height()))
             }
         };
         let active = i == sel;

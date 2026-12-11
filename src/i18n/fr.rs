@@ -642,6 +642,7 @@ pub(super) static FR: &[(&str, &str)] = &[
     ("Rounded", "Arrondi"),
     ("Pill", "Pilule"),
     ("Dots and counter in groups", "Points et compteur dans les groupes"),
+    ("Tab alignment", "Alignement des onglets"),
     ("Side tab text", "Texte des onglets latéraux"),
     ("Sideways", "De côté"),
     ("Upright short", "Court, droit"),
