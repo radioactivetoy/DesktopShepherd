@@ -52,6 +52,16 @@ pub struct WidgetConfig {
     pub data: serde_json::Value,
 }
 
+/// Where a box was and how big, remembered while it is in a group.
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Place {
+    pub rect: [f32; 4],
+    pub monitor_role: usize,
+    pub monitor_name: String,
+    pub monitor_offset: [f32; 2],
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Fence {
@@ -186,9 +196,35 @@ pub struct Fence {
     pub square_corners: u8,
     /// How much darker the box gets between the night times of Settings, 0..100 (0 = off).
     pub night_dim: u8,
+    /// The box's own place and size from before it joined a group (None = not in one);
+    /// it goes back there when it leaves.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before_group: Option<Place>,
 }
 
 impl Fence {
+    /// Remembers the present place and size, unless one is remembered already.
+    fn remember_place(&mut self) {
+        if self.before_group.is_none() {
+            self.before_group = Some(Place {
+                rect: self.rect,
+                monitor_role: self.monitor_role,
+                monitor_name: self.monitor_name.clone(),
+                monitor_offset: self.monitor_offset,
+            });
+        }
+    }
+
+    /// Goes back to the remembered place and size. False when none was remembered.
+    fn restore_place(&mut self) -> bool {
+        let Some(p) = self.before_group.take() else { return false };
+        self.rect = p.rect;
+        self.monitor_role = p.monitor_role;
+        self.monitor_name = p.monitor_name;
+        self.monitor_offset = p.monitor_offset;
+        true
+    }
+
     /// The folder a folder box shows now: a subfolder opened in it, or its own folder.
     pub fn shown_folder(&self) -> Option<&String> {
         self.folder.as_ref().map(|f| self.browse.as_ref().unwrap_or(f))
@@ -374,6 +410,7 @@ impl Default for Fence {
             border_style: 0,
             square_corners: 0,
             night_dim: 0,
+            before_group: None,
         }
     }
 }
@@ -774,6 +811,10 @@ impl Layout {
             }
         }
         self.groups.retain(|g| g.members.len() >= 2);
+        let grouped: std::collections::HashSet<u64> = self.groups.iter().flat_map(|g| g.members.iter().copied()).collect();
+        for f in self.fences.iter_mut().filter(|f| !grouped.contains(&f.id)) {
+            f.before_group = None;
+        }
     }
 
     /// Box `join` joins box `keep`'s group (a new one when `keep` has none) and takes its place.
@@ -785,6 +826,12 @@ impl Layout {
         }
         if self.group_index(join).is_some() && self.group_index(join) != self.group_index(keep) {
             self.ungroup_box(join);
+        }
+        // A box already in the group has its place remembered, or is in a group saved without
+        // one; what it has now is the group's place, not its own.
+        let grouped = self.group_index(keep).is_some();
+        for f in self.fences.iter_mut().filter(|f| f.id == join || (f.id == keep && !grouped)) {
+            f.remember_place();
         }
         match self.group_index(keep) {
             Some(i) => {
@@ -802,20 +849,28 @@ impl Layout {
         true
     }
 
-    /// Takes box `id` out of its group. It stays where the group is, moved down and right a little
-    /// so it doesn't hide exactly behind it. A group left with one box is dissolved. False when
-    /// the box was in no group.
+    /// Takes box `id` out of its group; it goes back to the place and size it had before joining
+    /// (without one remembered: beside the group). A group left with one box is dissolved, and
+    /// that box goes back too. False when the box was in no group.
     pub fn ungroup_box(&mut self, id: u64) -> bool {
         let Some(i) = self.group_index(id) else { return false };
         self.groups[i].members.retain(|m| *m != id);
         if self.groups[i].active == id {
             self.groups[i].active = self.groups[i].members.first().copied().unwrap_or(0);
         }
-        self.repair_groups();
-        if let Some(f) = self.fences.iter_mut().find(|f| f.id == id) {
-            f.rect[0] += 40.0;
-            f.rect[1] += 40.0;
+        let last = match self.groups[i].members[..] {
+            [only] => Some(only),
+            _ => None,
+        };
+        for f in self.fences.iter_mut() {
+            if f.id == id && !f.restore_place() {
+                f.rect[0] += 40.0;
+                f.rect[1] += 40.0;
+            } else if Some(f.id) == last {
+                f.restore_place();
+            }
         }
+        self.repair_groups();
         true
     }
 
@@ -1158,13 +1213,12 @@ mod group_tests {
     }
 
     #[test]
-    fn leaving_a_group_dissolves_a_pair_and_shows_the_box_beside_the_other() {
+    fn leaving_a_group_dissolves_a_pair() {
         let mut l = layout(2);
         l.group_boxes(1, 2);
         assert!(l.ungroup_box(2));
         assert!(l.groups.is_empty());
         assert!(l.inactive_members().is_empty());
-        assert_eq!(l.fences[1].rect[0], l.fences[0].rect[0] + 40.0);
         assert!(!l.ungroup_box(2));
         // The shown box leaves a group of three: another one is shown.
         let mut l = layout(3);
@@ -1173,6 +1227,57 @@ mod group_tests {
         l.ungroup_box(1);
         assert_eq!(l.groups[0].members, vec![2, 3]);
         assert_eq!(l.groups[0].active, 2);
+    }
+
+    #[test]
+    fn ungrouping_gives_each_box_its_own_place_and_size_back() {
+        let mut l = layout(2);
+        l.fences[1].rect = [900.0, 600.0, 180.0, 420.0];
+        l.group_boxes(1, 2);
+        l.select_in_group(2);
+        l.fences[1].rect = [10.0, 20.0, 800.0, 500.0]; // the group was moved and resized
+        l.sync_group_places();
+        assert!(l.ungroup_box(2));
+        assert_eq!(l.fences[1].rect, [900.0, 600.0, 180.0, 420.0]);
+        // The other one is no longer grouped either, so it goes back too.
+        assert_eq!(l.fences[0].rect, [100.0, 50.0, 300.0, 200.0]);
+    }
+
+    #[test]
+    fn boxes_still_grouped_stay_where_the_group_is() {
+        let mut l = layout(3);
+        l.group_boxes(1, 2);
+        l.group_boxes(1, 3);
+        l.fences[0].rect = [700.0, 300.0, 400.0, 300.0];
+        l.sync_group_places();
+        l.ungroup_box(3);
+        assert_eq!(l.fences[2].rect, [300.0, 50.0, 300.0, 200.0]);
+        assert_eq!(l.fences[0].rect, [700.0, 300.0, 400.0, 300.0]);
+        assert_eq!(l.fences[1].rect, [700.0, 300.0, 400.0, 300.0]);
+    }
+
+    #[test]
+    fn the_original_place_survives_saving_and_changing_group() {
+        let mut l = layout(4);
+        l.group_boxes(1, 2);
+        l.group_boxes(3, 4);
+        l.group_boxes(3, 2); // 2 moves to the other group
+        // Box 1 was left alone, so it is back where it was.
+        assert_eq!(l.fences[0].rect, [100.0, 50.0, 300.0, 200.0]);
+        let json = serde_json::to_string(&l).expect("save");
+        let mut l: Layout = serde_json::from_str(&json).expect("load");
+        l.ungroup_box(2);
+        assert_eq!(l.fences[1].rect, [200.0, 50.0, 300.0, 200.0]);
+    }
+
+    #[test]
+    fn a_group_saved_without_original_places_sets_the_box_beside_the_other() {
+        let mut l = layout(2);
+        l.fences[1].rect = l.fences[0].rect;
+        l.groups = vec![BoxGroup { id: 1, members: vec![1, 2], active: 1 }];
+        l.ungroup_box(2);
+        assert_eq!(l.fences[1].rect, [140.0, 90.0, 300.0, 200.0]);
+        assert_eq!(l.fences[0].rect, [100.0, 50.0, 300.0, 200.0]);
     }
 
     #[test]
