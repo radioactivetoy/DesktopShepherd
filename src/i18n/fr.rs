@@ -642,6 +642,8 @@ pub(super) static FR: &[(&str, &str)] = &[
     ("Rounded", "Arrondi"),
     ("Pill", "Pilule"),
     ("Dots and counter in groups", "Points et compteur dans les groupes"),
+    ("Icon before each tab name", "Icône avant le nom de chaque onglet"),
+    ("Tabs in the title row (top title, tabs on top)", "Onglets dans la ligne du titre (titre en haut, onglets en haut)"),
     ("Choose a folder of pictures", "Choisir un dossier d'images"),
     ("Display", "Affichage"),
     ("Night light", "Éclairage nocturne"),

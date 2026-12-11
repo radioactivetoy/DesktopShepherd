@@ -196,6 +196,10 @@ pub struct Fence {
     pub tab_style: u8,
     /// In a box group: dots and a "1/3" counter beside the names (off by default).
     pub group_dots: bool,
+    /// Tabs sit in the title row (top title and top tabs), with a menu button at the right.
+    pub tabs_in_title: bool,
+    /// A small icon before each tab's name.
+    pub tab_icons: bool,
     /// Border line: 0 solid, 1 dashed, 2 dotted, 3 double.
     pub border_style: u8,
     /// Corners drawn square instead of round (bits: 1 top left, 2 top right, 4 bottom right,
@@ -420,6 +424,8 @@ impl Default for Fence {
             hover_glow: false,
             tab_style: 0,
             group_dots: false,
+            tabs_in_title: false,
+            tab_icons: false,
             border_style: 0,
             square_corners: 0,
             night_dim: 0,
@@ -476,6 +482,8 @@ impl Fence {
         self.hover_glow = o.hover_glow;
         self.tab_style = o.tab_style;
         self.group_dots = o.group_dots;
+        self.tabs_in_title = o.tabs_in_title;
+        self.tab_icons = o.tab_icons;
         self.border_style = o.border_style;
         self.square_corners = o.square_corners;
         self.night_dim = o.night_dim;
@@ -1508,6 +1516,8 @@ mod move_tests {
         src.hover_glow = !src.hover_glow;
         src.tab_style = 2;
         src.group_dots = !src.group_dots;
+        src.tabs_in_title = !src.tabs_in_title;
+        src.tab_icons = !src.tab_icons;
         src.border_style = 3;
         src.square_corners = 0b0110;
         src.night_dim = 55;

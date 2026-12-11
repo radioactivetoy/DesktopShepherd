@@ -642,6 +642,8 @@ pub(super) static CA: &[(&str, &str)] = &[
     ("Rounded", "Arrodonit"),
     ("Pill", "Píndola"),
     ("Dots and counter in groups", "Punts i comptador als grups"),
+    ("Icon before each tab name", "Icona abans del nom de cada pestanya"),
+    ("Tabs in the title row (top title, tabs on top)", "Pestanyes a la fila del títol (títol a dalt, pestanyes a dalt)"),
     ("Choose a folder of pictures", "Tria una carpeta d'imatges"),
     ("Display", "Pantalla"),
     ("Night light", "Llum nocturna"),
