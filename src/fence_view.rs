@@ -808,10 +808,17 @@ pub fn paint_tabs(painter: &egui::Painter, fence: &Fence, strip: Rect, names: &[
         let active = i == sel;
         let color = if active { text_color(fence, 1.0) } else { text_color(fence, 0.67) };
         let mark = text_color(fence, 0.9);
+        // Rounded / pill tabs: the shown tab sits on a soft filled shape instead of an underline.
+        let filled = fence.tab_style > 0;
+        if filled && active {
+            let inner = r.shrink2(Vec2::new(2.0 * scale, 2.0 * scale));
+            let rad = if fence.tab_style == 2 { (inner.width().min(inner.height()) / 2.0).min(255.0) } else { 6.0 * scale };
+            painter.rect_filled(inner, CornerRadius::same(rad as u8), text_color(fence, 0.14));
+        }
         match fence.tab_pos {
             TabPos::Right => {
                 vertical_text(painter, r, name, font.clone(), color);
-                if active {
+                if active && !filled {
                     painter.line_segment(
                         [Pos2::new(r.min.x + 1.0, r.min.y + 4.0), Pos2::new(r.min.x + 1.0, r.max.y - 4.0)],
                         Stroke::new(1.5 * scale, mark),
@@ -822,7 +829,7 @@ pub fn paint_tabs(painter: &egui::Painter, fence: &Fence, strip: Rect, names: &[
                 let g = painter.layout_no_wrap(name.clone(), font.clone(), color);
                 let pos = Pos2::new(r.center().x - g.size().x / 2.0, r.center().y - g.size().y / 2.0);
                 painter.with_clip_rect(r).galley(pos, g, color);
-                if active {
+                if active && !filled {
                     painter.line_segment(
                         [Pos2::new(r.min.x + 6.0, r.max.y - 1.0), Pos2::new(r.max.x - 6.0, r.max.y - 1.0)],
                         Stroke::new(1.5 * scale, mark),
