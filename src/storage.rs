@@ -116,6 +116,13 @@ pub fn list_backups() -> Vec<PathBuf> {
     v
 }
 
+/// A backup the program made itself: `layout-YYYYMMDDHHMMSS.json`. Files the person named by
+/// hand (they sort after these) are never counted, compared or trimmed.
+fn is_auto_backup(p: &std::path::Path) -> bool {
+    let Some(name) = p.file_name().and_then(|n| n.to_str()) else { return false };
+    name.strip_prefix("layout-").and_then(|r| r.strip_suffix(".json")).map(|d| d.len() == 14 && d.bytes().all(|b| b.is_ascii_digit())).unwrap_or(false)
+}
+
 pub fn load_backup(path: &PathBuf) -> Option<Layout> {
     fs::read_to_string(path).ok().and_then(|t| parse(&t))
 }
@@ -143,7 +150,7 @@ pub fn backup_now(layout: &Layout) {
     if fs::create_dir_all(&dir).is_err() {
         return;
     }
-    let backups = list_backups();
+    let backups: Vec<PathBuf> = list_backups().into_iter().filter(|p| is_auto_backup(p)).collect();
     if let Some(last) = backups.last() {
         if fs::read_to_string(last).map(|t| t == text).unwrap_or(false) {
             return;
@@ -151,7 +158,7 @@ pub fn backup_now(layout: &Layout) {
     }
     let name = format!("layout-{}.json", chrono::Local::now().format("%Y%m%d%H%M%S"));
     let _ = fs::write(dir.join(name), text);
-    let backups = list_backups();
+    let backups: Vec<PathBuf> = list_backups().into_iter().filter(|p| is_auto_backup(p)).collect();
     if backups.len() > MAX_BACKUPS {
         for old in &backups[..backups.len() - MAX_BACKUPS] {
             let _ = fs::remove_file(old);
@@ -196,4 +203,18 @@ pub fn sync_modified() -> Option<std::time::SystemTime> {
 /// When this PC's own layout file was last saved, if it exists.
 pub fn layout_modified() -> Option<std::time::SystemTime> {
     fs::metadata(layout_path()).and_then(|m| m.modified()).ok()
+}
+
+#[cfg(test)]
+mod backup_name_tests {
+    use super::is_auto_backup;
+    use std::path::Path;
+
+    #[test]
+    fn only_the_programs_own_dated_files_count() {
+        assert!(is_auto_backup(Path::new("layout-20261211013000.json")));
+        assert!(!is_auto_backup(Path::new("layout-before-tabs.json")));
+        assert!(!is_auto_backup(Path::new("layout-2026121101300.json")));
+        assert!(!is_auto_backup(Path::new("mine.json")));
+    }
 }
