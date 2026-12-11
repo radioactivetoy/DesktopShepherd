@@ -924,11 +924,39 @@ pub fn default_categories() -> Vec<CategoryRule> {
 /// "Folders" and everything else to "Other" (original item kinds: 0x1801942f0).
 pub fn tab_name_for(item: &DeskItem, rules: &[CategoryRule]) -> String {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    // Folders only match rules without file types (name or date rules).
-    if let Some(r) = rules.iter().find(|r| (!item.is_dir || r.exts.is_empty()) && r.matches(item, now)) {
-        return r.name.clone();
+    match rule_index_for(item, rules, now) {
+        Some(i) => rules[i].name.clone(),
+        None if item.is_dir => "Folders".into(),
+        None => "Other".into(),
     }
-    if item.is_dir { "Folders".into() } else { "Other".into() }
+}
+
+/// The first rule that takes `item` (the one `tab_name_for` names), `now` in seconds since 1970.
+/// Folders only match rules without file types (name or date rules).
+pub fn rule_index_for(item: &DeskItem, rules: &[CategoryRule], now: u64) -> Option<usize> {
+    rules.iter().position(|r| (!item.is_dir || r.exts.is_empty()) && r.matches(item, now))
+}
+
+/// What one rule takes now: how many items and the first few names (see `rule_preview`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RulePreview {
+    pub count: usize,
+    pub sample: Vec<String>,
+}
+
+/// How many of `items` each rule takes, in the rules' order, with the same first-match-wins choice
+/// the tabs use. `sample` holds at most 5 names, in the order the items came.
+pub fn rule_preview<'a>(rules: &[CategoryRule], items: impl IntoIterator<Item = &'a DeskItem>, now: u64) -> Vec<RulePreview> {
+    let mut out = vec![RulePreview::default(); rules.len()];
+    for it in items {
+        if let Some(i) = rule_index_for(it, rules, now) {
+            out[i].count += 1;
+            if out[i].sample.len() < 5 {
+                out[i].sample.push(it.name.clone());
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -946,6 +974,44 @@ mod rule_tests {
         assert!(!wildcard("screenshot*", "my screenshot"));
         assert!(wildcard("a?c", "abc"));
         assert!(!wildcard("a?c", "abbc"));
+    }
+
+    #[test]
+    fn preview_counts_follow_first_match_wins() {
+        let now = 1_000_000_000;
+        let rules = vec![
+            CategoryRule { name: "Invoices".into(), pattern: "*invoice*".into(), ..Default::default() },
+            CategoryRule { name: "PDFs".into(), exts: vec!["pdf".into()], ..Default::default() },
+            CategoryRule { name: "Nothing".into(), ..Default::default() },
+        ];
+        let items = [item("March invoice", "pdf", 1), item("Manual", "pdf", 1), item("Notes", "txt", 1)];
+        let p = rule_preview(&rules, items.iter(), now);
+        assert_eq!(p.len(), 3);
+        assert_eq!((p[0].count, p[0].sample.clone()), (1, vec!["March invoice".to_string()]));
+        assert_eq!((p[1].count, p[1].sample.clone()), (1, vec!["Manual".to_string()]));
+        assert_eq!(p[2], RulePreview::default());
+    }
+
+    #[test]
+    fn preview_sample_holds_five_names_and_the_age_limit_uses_now() {
+        let now = 1_000_000_000;
+        let rules = vec![CategoryRule { name: "Week".into(), days: 7, ..Default::default() }];
+        let mut items: Vec<DeskItem> = (0..8).map(|i| item(&format!("n{i}"), "txt", 1)).collect();
+        items.push(item("old", "txt", 30));
+        let p = rule_preview(&rules, items.iter(), now);
+        assert_eq!(p[0].count, 8);
+        assert_eq!(p[0].sample.len(), 5);
+    }
+
+    #[test]
+    fn preview_agrees_with_the_tab_names() {
+        let now = 1_000_000_000;
+        let rules = vec![CategoryRule { name: "Zips".into(), exts: vec!["zip".into()], ..Default::default() }];
+        let mut folder = item("Stuff", "", 1);
+        folder.is_dir = true;
+        // A folder never matches a rule that lists file types.
+        assert_eq!(rule_index_for(&folder, &rules, now), None);
+        assert_eq!(rule_index_for(&item("a", "zip", 1), &rules, now), Some(0));
     }
 
     #[test]

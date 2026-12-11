@@ -471,6 +471,12 @@ impl DeskApp {
                 .filter(|f| !f.auto_sort && f.widget.is_none() && f.folder.is_none())
                 .map(|f| (f.id, if f.name.trim().is_empty() { t("(no name)").to_string() } else { f.name.clone() }))
                 .collect();
+            // Only the tabs page shows the rule counts: no list is built for the other pages.
+            let claimed = if section == Page::AutoTabs { Some(self.claimed_and_targets(layout_fingerprint(&self.layout).0).0) } else { None };
+            let rule_items: Vec<&DeskItem> = match &claimed {
+                Some(c) => self.items.iter().filter(|(k, it)| it.on_desktop && !c.contains(*k)).map(|(_, it)| it).collect(),
+                None => Vec::new(),
+            };
             let view = SettingsView {
                 plain_boxes,
                 has_auto: self.layout.has_auto_box(),
@@ -485,6 +491,7 @@ impl DeskApp {
                 fence_monitors: self.layout.fences.iter().map(|f| (f.monitor_role, f.monitor_name.as_str())).collect(),
                 backups: &self.backups,
                 items_len: self.items.len(),
+                rule_items,
             };
             let s = &mut self.layout.settings;
             match section {
@@ -551,6 +558,8 @@ struct SettingsView<'a> {
     fence_monitors: Vec<(usize, &'a str)>,
     backups: &'a [PathBuf],
     items_len: usize,
+    /// The desktop items an auto-sort box would sort now (on the desktop, in no other box).
+    rule_items: Vec<&'a DeskItem>,
 }
 
 /// What the settings sections ask the app to do afterwards (see `apply_settings_outcome`).
@@ -819,7 +828,7 @@ fn settings_monitors(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &S
 }
 
 /// "Auto-sort tabs": the default tab rules.
-fn settings_auto_tabs(ui: &mut egui::Ui, s: &mut crate::model::Settings, _view: &SettingsView, out: &mut SettingsOut) {
+fn settings_auto_tabs(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &SettingsView, out: &mut SettingsOut) {
     let mut dirty = false;
     ui.add_space(10.0);
     ui.heading(t("Auto-sort tabs"));
@@ -828,7 +837,7 @@ fn settings_auto_tabs(ui: &mut egui::Ui, s: &mut crate::model::Settings, _view: 
             .color(crate::theme::faint())
             .size(12.0),
     );
-    dirty |= rules_editor(ui, "cats", &mut s.categories);
+    dirty |= rules_editor(ui, "cats", &mut s.categories, &view.rule_items);
     ui.horizontal(|ui| {
         if ui.button(t("Add tab rule")).clicked() {
             s.categories.push(crate::model::CategoryRule { name: t("New tab").into(), ..Default::default() });
@@ -957,9 +966,13 @@ struct RuleDrag(usize, egui::Id);
 
 /// The list of auto-sort tab rules: one row per rule with a drag handle (change the order), name,
 /// file types, name pattern, age and Remove. Returns true when anything changed.
-pub(super) fn rules_editor(ui: &mut egui::Ui, salt: &str, rules: &mut Vec<crate::model::CategoryRule>) -> bool {
+/// `items`: the desktop items these rules would sort now, to show under each rule how many it
+/// takes (with the first names on hover).
+pub(super) fn rules_editor(ui: &mut egui::Ui, salt: &str, rules: &mut Vec<crate::model::CategoryRule>, items: &[&DeskItem]) -> bool {
     let mut dirty = false;
     let mut remove = None;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let preview = crate::model::rule_preview(rules, items.iter().copied(), now);
     let editor_id = egui::Id::new(("rules-editor", salt));
     let mut rects: Vec<egui::Rect> = Vec::with_capacity(rules.len());
     for (i, r) in rules.iter_mut().enumerate() {
@@ -993,6 +1006,17 @@ pub(super) fn rules_editor(ui: &mut egui::Ui, salt: &str, rules: &mut Vec<crate:
             }
         });
         rects.push(row.response.rect);
+        if let Some(p) = preview.get(i) {
+            let text = if p.count == 0 { t("Takes nothing now").to_string() } else { tf("Takes {} items now", &[&p.count]) };
+            ui.horizontal(|ui| {
+                ui.add_space(22.0);
+                let l = ui.label(egui::RichText::new(text).size(11.5).color(crate::theme::faint()));
+                if !p.sample.is_empty() {
+                    let more = if p.count > p.sample.len() { "\n…" } else { "" };
+                    l.on_hover_text(format!("{}{}", p.sample.join("\n"), more));
+                }
+            });
+        }
     }
     // Drag and drop: where would the rule go, show a line there, move it on release.
     let ctx = ui.ctx().clone();

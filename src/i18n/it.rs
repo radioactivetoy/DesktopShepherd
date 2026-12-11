@@ -677,4 +677,6 @@ pub(super) static IT: &[(&str, &str)] = &[
     ("Quick search also finds Windows settings", "La ricerca rapida trova anche le impostazioni di Windows"),
     ("Quick reveal boxes", "Mostra i riquadri un istante"),
     ("Quick reveal (boxes above the windows for a moment):", "Anteprima rapida (riquadri sopra le finestre per un istante):"),
+    ("Takes nothing now", "Al momento non raccoglie nulla"),
+    ("Takes {} items now", "Al momento raccoglie {} elementi"),
 ];
