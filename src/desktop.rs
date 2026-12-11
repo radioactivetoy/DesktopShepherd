@@ -206,7 +206,7 @@ pub fn open_item(path: &str) {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
             // The Recycle Bin (a shell item, no file) opens through its shell name.
             let file = if is_virtual(&path) { HSTRING::from(format!("shell:{path}")) } else { HSTRING::from(path.as_str()) };
-            let dir = if is_virtual(&path) { HSTRING::new() } else { Path::new(&path).parent().map(|p| HSTRING::from(p.as_os_str())).unwrap_or_default() };
+            let dir = if is_virtual(&path) || crate::settings_links::is_setting(&path) { HSTRING::new() } else { Path::new(&path).parent().map(|p| HSTRING::from(p.as_os_str())).unwrap_or_default() };
             let r = ShellExecuteW(
                 HWND::default(),
                 w!("open"),
@@ -599,6 +599,43 @@ fn desktop_window() -> Option<windows::Win32::Foundation::HWND> {
     }
 }
 
+/// Quick Reveal is on: boxes are kept above the other windows (every restack goes there instead
+/// of just above the desktop, so nothing else has to know about it).
+static REVEAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Another program's window came to the front since the last call (the desktop itself doesn't count:
+/// a click on an icon gives the desktop the focus). Quick Reveal ends on it.
+static OTHER_FOREGROUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn take_other_foreground() -> bool {
+    OTHER_FOREGROUND.swap(false, std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Quick Reveal on or off for these boxes (their window handles). On: the boxes (and their
+/// shadows) go above every window, without taking the focus. Off: they go back just above the
+/// desktop. Only posts asynchronous window moves, never waits on anyone.
+pub fn set_boxes_on_top(hwnds: &[isize], on: bool) {
+    REVEAL.store(on, std::sync::atomic::Ordering::SeqCst);
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, HWND_NOTOPMOST, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE};
+        for h in hwnds {
+            if !on {
+                // Not topmost first (the shadow too), then back into place just above the desktop.
+                let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS;
+                let _ = SetWindowPos(HWND(*h as *mut _), HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+                if let Some(sh) = crate::shadow::window_of(*h) {
+                    let _ = SetWindowPos(HWND(sh as *mut _), HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+                }
+            }
+            send_to_bottom(*h);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = hwnds;
+}
+
 /// One request to put a box behind all windows but just above the desktop (asynchronous:
 /// never waits on anyone). Normally the desktop is at the very bottom, so this is "behind
 /// every app"; after Win+D the desktop sits on top, and the boxes go on top with it. Windows
@@ -625,6 +662,7 @@ fn send_to_bottom_with(desk: Option<windows::Win32::Foundation::HWND>, hwnd: isi
         };
         let me = GetCurrentProcessId();
         let after = match desk {
+            _ if REVEAL.load(std::sync::atomic::Ordering::SeqCst) => windows::Win32::UI::WindowsAndMessaging::HWND_TOPMOST,
             None => HWND_BOTTOM,
             Some(desk) => {
                 // The nearest window above the desktop that isn't ours: the box goes just below it.
@@ -744,6 +782,7 @@ pub fn watch_show_desktop() {
             let n = GetClassNameW(hwnd, &mut buf);
             let class = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
             if class != "Progman" && class != "WorkerW" {
+                OTHER_FOREGROUND.store(true, std::sync::atomic::Ordering::SeqCst);
                 return;
             }
             let boxes: Vec<isize> = match BOX_HWNDS.lock() {

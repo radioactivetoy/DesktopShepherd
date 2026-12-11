@@ -52,6 +52,19 @@ pub struct WidgetConfig {
     pub data: serde_json::Value,
 }
 
+/// Where a box was, how big and how it looked, remembered while it is in a group.
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Place {
+    pub rect: [f32; 4],
+    pub monitor_role: usize,
+    pub monitor_name: String,
+    pub monitor_offset: [f32; 2],
+    /// A Fence used only for its look fields, as in `LookPreset`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub look: Option<Box<Fence>>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Fence {
@@ -186,12 +199,62 @@ pub struct Fence {
     pub square_corners: u8,
     /// How much darker the box gets between the night times of Settings, 0..100 (0 = off).
     pub night_dim: u8,
+    /// The box's own place, size and look from before it joined a group (None = not in one);
+    /// they come back when it leaves.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before_group: Option<Place>,
 }
 
 impl Fence {
+    /// Remembers the present place, size and look, unless they are remembered already.
+    fn remember_place(&mut self) {
+        if self.before_group.is_none() {
+            self.before_group = Some(Place {
+                rect: self.rect,
+                monitor_role: self.monitor_role,
+                monitor_name: self.monitor_name.clone(),
+                monitor_offset: self.monitor_offset,
+                look: Some(Box::new(LookPreset::from_fence("", self).look)),
+            });
+        }
+    }
+
+    /// Goes back to the remembered place, size and look. False when none was remembered.
+    fn restore_place(&mut self) -> bool {
+        let Some(p) = self.before_group.take() else { return false };
+        self.rect = p.rect;
+        self.monitor_role = p.monitor_role;
+        self.monitor_name = p.monitor_name;
+        self.monitor_offset = p.monitor_offset;
+        if let Some(look) = p.look {
+            self.copy_look_from(&look);
+        }
+        true
+    }
+
     /// The folder a folder box shows now: a subfolder opened in it, or its own folder.
     pub fn shown_folder(&self) -> Option<&String> {
         self.folder.as_ref().map(|f| self.browse.as_ref().unwrap_or(f))
+    }
+
+    /// Takes the place, size, page and monitor of `src` (boxes in one group share them).
+    pub fn copy_place_from(&mut self, src: &Fence) {
+        self.rect = src.rect;
+        self.expanded = src.expanded;
+        self.page = src.page;
+        self.monitor_role = src.monitor_role;
+        self.monitor_name = src.monitor_name.clone();
+        self.monitor_offset = src.monitor_offset;
+    }
+
+    /// Whether this box already has the place, size, page and monitor of `src`.
+    pub fn has_place_of(&self, src: &Fence) -> bool {
+        self.rect == src.rect
+            && self.expanded == src.expanded
+            && self.page == src.page
+            && self.monitor_role == src.monitor_role
+            && self.monitor_name == src.monitor_name
+            && self.monitor_offset == src.monitor_offset
     }
 
     /// True when this box's tabs come from the tab rules: an auto-sort box, or a folder box
@@ -354,6 +417,7 @@ impl Default for Fence {
             border_style: 0,
             square_corners: 0,
             night_dim: 0,
+            before_group: None,
         }
     }
 }
@@ -478,6 +542,8 @@ pub struct Settings {
     pub desktop_typing: u8,
     /// Hide/show-all-boxes shortcut: index into `runloop::SEARCH_HOTKEYS` (0 = off; 5 = Ctrl+Alt+D).
     pub hide_hotkey: usize,
+    /// Quick Reveal shortcut (boxes above the windows for a moment): index into `runloop::SEARCH_HOTKEYS`, 0 = off.
+    pub reveal_hotkey: usize,
     /// Remember box positions separately for each monitor setup (laptop alone, docked, …).
     pub per_setup: bool,
     /// With no auto-sort box, desktop items in no box (new downloads, installer shortcuts...)
@@ -490,6 +556,8 @@ pub struct Settings {
     pub desktop_menu: bool,
     /// Quick search also lists Start menu programs.
     pub search_apps: bool,
+    /// Quick search also lists Windows settings pages (Display, Bluetooth...).
+    pub search_settings: bool,
     /// Boxes fade while the mouse is away from them.
     pub fade_idle: bool,
     /// How visible a faded box stays (percent) and after how many seconds away it fades.
@@ -544,11 +612,13 @@ impl Default for Settings {
             search_hotkey: 1,
             desktop_typing: 1,
             hide_hotkey: 5,
+            reveal_hotkey: 0,
             per_setup: false,
             default_box: None,
             hide_shortcut_ext: true,
             desktop_menu: true,
             search_apps: true,
+            search_settings: true,
             fade_idle: false,
             fade_opacity: 30,
             fade_delay: 3,
@@ -585,6 +655,22 @@ pub struct Layout {
     pub current_page: u32,
     /// The person's own saved looks (Personalize > Presets). Built-in ones live in code.
     pub look_presets: Vec<LookPreset>,
+    /// Boxes merged into one place: only the active one shows, a strip of names switches
+    /// (Box menu > Group with...). Older layouts have none.
+    pub groups: Vec<BoxGroup>,
+}
+
+/// Two or more boxes that share one place on the desktop. They keep their own icons, look and
+/// widgets; the group only decides which one is shown. All members always have the active
+/// member's place, size, page and monitor (`Layout::sync_group_places`).
+#[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct BoxGroup {
+    pub id: u64,
+    /// Box ids, in the order the strip shows them.
+    pub members: Vec<u64>,
+    /// The member shown now.
+    pub active: u64,
 }
 
 /// A saved box look. `look` is a Fence used only for its look fields (no items, no widget).
@@ -709,6 +795,127 @@ pub fn builtin_look_presets() -> Vec<LookPreset> {
 }
 
 impl Layout {
+    /// The index of the group box `id` belongs to.
+    pub fn group_index(&self, id: u64) -> Option<usize> {
+        self.groups.iter().position(|g| g.members.contains(&id))
+    }
+
+    /// Boxes that are in a group but not its active member: not shown.
+    pub fn inactive_members(&self) -> std::collections::HashSet<u64> {
+        self.groups.iter().flat_map(|g| g.members.iter().copied().filter(move |m| *m != g.active)).collect()
+    }
+
+    /// Makes the groups consistent after any change to the boxes (a box deleted, a layout loaded):
+    /// members that no longer exist go, a box stays in the first group that lists it, a group
+    /// left with fewer than two boxes is dissolved, and the active member is one of the members.
+    pub fn repair_groups(&mut self) {
+        let ids: std::collections::HashSet<u64> = self.fences.iter().map(|f| f.id).collect();
+        let mut taken = std::collections::HashSet::new();
+        for g in &mut self.groups {
+            g.members.retain(|m| ids.contains(m) && taken.insert(*m));
+            if !g.members.contains(&g.active) {
+                g.active = g.members.first().copied().unwrap_or(0);
+            }
+        }
+        self.groups.retain(|g| g.members.len() >= 2);
+        let grouped: std::collections::HashSet<u64> = self.groups.iter().flat_map(|g| g.members.iter().copied()).collect();
+        for f in self.fences.iter_mut().filter(|f| !grouped.contains(&f.id)) {
+            f.before_group = None;
+        }
+    }
+
+    /// Box `join` joins box `keep`'s group (a new one when `keep` has none) and takes its place.
+    /// `keep` stays the active member. A box in another group leaves it first. False when either
+    /// box is missing or they are the same.
+    pub fn group_boxes(&mut self, keep: u64, join: u64) -> bool {
+        if keep == join || !self.fences.iter().any(|f| f.id == keep) || !self.fences.iter().any(|f| f.id == join) {
+            return false;
+        }
+        if self.group_index(join).is_some() && self.group_index(join) != self.group_index(keep) {
+            self.ungroup_box(join);
+        }
+        // A box already in the group has its place remembered, or is in a group saved without
+        // one; what it has now is the group's place, not its own.
+        let grouped = self.group_index(keep).is_some();
+        for f in self.fences.iter_mut().filter(|f| f.id == join || (f.id == keep && !grouped)) {
+            f.remember_place();
+        }
+        match self.group_index(keep) {
+            Some(i) => {
+                if !self.groups[i].members.contains(&join) {
+                    self.groups[i].members.push(join);
+                }
+                self.groups[i].active = keep;
+            }
+            None => {
+                let id = self.groups.iter().map(|g| g.id).max().unwrap_or(0) + 1;
+                self.groups.push(BoxGroup { id, members: vec![keep, join], active: keep });
+            }
+        }
+        self.sync_group_places();
+        true
+    }
+
+    /// Takes box `id` out of its group; it goes back to the place and size it had before joining
+    /// (without one remembered: beside the group). A group left with one box is dissolved, and
+    /// that box goes back too. False when the box was in no group.
+    pub fn ungroup_box(&mut self, id: u64) -> bool {
+        let Some(i) = self.group_index(id) else { return false };
+        self.groups[i].members.retain(|m| *m != id);
+        if self.groups[i].active == id {
+            self.groups[i].active = self.groups[i].members.first().copied().unwrap_or(0);
+        }
+        let last = match self.groups[i].members[..] {
+            [only] => Some(only),
+            _ => None,
+        };
+        for f in self.fences.iter_mut() {
+            if f.id == id && !f.restore_place() {
+                f.rect[0] += 40.0;
+                f.rect[1] += 40.0;
+            } else if Some(f.id) == last {
+                f.restore_place();
+            }
+        }
+        self.repair_groups();
+        true
+    }
+
+    /// Shows member `id` of its group (it takes the place the shown one had). True when the shown
+    /// box changed.
+    pub fn select_in_group(&mut self, id: u64) -> bool {
+        let Some(i) = self.group_index(id) else { return false };
+        if self.groups[i].active == id {
+            return false;
+        }
+        self.sync_group_places();
+        let from = self.groups[i].active;
+        if let Some(src) = self.fences.iter().find(|f| f.id == from).cloned() {
+            if let Some(f) = self.fences.iter_mut().find(|f| f.id == id) {
+                f.copy_place_from(&src);
+            }
+        }
+        self.groups[i].active = id;
+        true
+    }
+
+    /// Every member gets the active member's place, size, page and monitor. Returns the boxes
+    /// that changed (the app moves their windows).
+    pub fn sync_group_places(&mut self) -> Vec<u64> {
+        let mut changed = Vec::new();
+        for gi in 0..self.groups.len() {
+            let (active, members) = (self.groups[gi].active, self.groups[gi].members.clone());
+            let Some(src) = self.fences.iter().find(|f| f.id == active).cloned() else { continue };
+            for f in self.fences.iter_mut().filter(|f| f.id != active && members.contains(&f.id)) {
+                if !f.has_place_of(&src) {
+                    f.copy_place_from(&src);
+                    changed.push(f.id);
+                }
+            }
+        }
+        changed
+    }
+
     /// "Apply this look to all boxes": every other box gets the look of box `id`, keeping its own
     /// title symbol / title placement when the Settings "keep" options say so. False if there is
     /// no box `id`.
@@ -918,11 +1125,216 @@ pub fn default_categories() -> Vec<CategoryRule> {
 /// "Folders" and everything else to "Other" (original item kinds: 0x1801942f0).
 pub fn tab_name_for(item: &DeskItem, rules: &[CategoryRule]) -> String {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    // Folders only match rules without file types (name or date rules).
-    if let Some(r) = rules.iter().find(|r| (!item.is_dir || r.exts.is_empty()) && r.matches(item, now)) {
-        return r.name.clone();
+    match rule_index_for(item, rules, now) {
+        Some(i) => rules[i].name.clone(),
+        None if item.is_dir => "Folders".into(),
+        None => "Other".into(),
     }
-    if item.is_dir { "Folders".into() } else { "Other".into() }
+}
+
+/// The first rule that takes `item` (the one `tab_name_for` names), `now` in seconds since 1970.
+/// Folders only match rules without file types (name or date rules).
+pub fn rule_index_for(item: &DeskItem, rules: &[CategoryRule], now: u64) -> Option<usize> {
+    rules.iter().position(|r| (!item.is_dir || r.exts.is_empty()) && r.matches(item, now))
+}
+
+/// What one rule takes now: how many items and the first few names (see `rule_preview`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RulePreview {
+    pub count: usize,
+    pub sample: Vec<String>,
+}
+
+/// How many of `items` each rule takes, in the rules' order, with the same first-match-wins choice
+/// the tabs use. `sample` holds at most 5 names, in the order the items came.
+pub fn rule_preview<'a>(rules: &[CategoryRule], items: impl IntoIterator<Item = &'a DeskItem>, now: u64) -> Vec<RulePreview> {
+    let mut out = vec![RulePreview::default(); rules.len()];
+    for it in items {
+        if let Some(i) = rule_index_for(it, rules, now) {
+            out[i].count += 1;
+            if out[i].sample.len() < 5 {
+                out[i].sample.push(it.name.clone());
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod group_tests {
+    use super::*;
+
+    fn layout(n: u64) -> Layout {
+        let fences = (1..=n).map(|id| Fence { id, name: format!("B{id}"), rect: [id as f32 * 100.0, 50.0, 300.0, 200.0], ..Fence::default() }).collect();
+        Layout { fences, ..Layout::default() }
+    }
+
+    #[test]
+    fn grouping_two_boxes_hides_the_joiner_and_gives_it_the_place() {
+        let mut l = layout(3);
+        assert!(l.group_boxes(1, 2));
+        assert_eq!(l.groups.len(), 1);
+        assert_eq!(l.groups[0].active, 1);
+        assert_eq!(l.inactive_members().into_iter().collect::<Vec<_>>(), vec![2]);
+        assert_eq!(l.fences[1].rect, l.fences[0].rect);
+        // A third box joins the same group.
+        assert!(l.group_boxes(1, 3));
+        assert_eq!(l.groups[0].members, vec![1, 2, 3]);
+        assert!(!l.group_boxes(1, 1));
+        assert!(!l.group_boxes(1, 99));
+    }
+
+    #[test]
+    fn a_box_is_only_ever_in_one_group() {
+        let mut l = layout(4);
+        l.group_boxes(1, 2);
+        l.group_boxes(3, 4);
+        l.group_boxes(3, 2); // 2 moves from the first group to the second
+        assert_eq!(l.groups.len(), 1, "the first group was left with one box");
+        assert_eq!(l.groups[0].members, vec![3, 4, 2]);
+    }
+
+    #[test]
+    fn selecting_a_member_moves_it_to_the_shown_place() {
+        let mut l = layout(2);
+        l.group_boxes(1, 2);
+        l.fences[0].rect = [500.0, 400.0, 320.0, 240.0]; // the shown box was moved and resized
+        assert!(l.select_in_group(2));
+        assert_eq!(l.groups[0].active, 2);
+        assert_eq!(l.fences[1].rect, [500.0, 400.0, 320.0, 240.0]);
+        assert!(!l.select_in_group(2), "already shown");
+        assert!(!l.select_in_group(7), "not in a group");
+    }
+
+    #[test]
+    fn sync_copies_the_active_place_to_the_others_and_reports_them() {
+        let mut l = layout(3);
+        l.group_boxes(1, 2);
+        l.group_boxes(1, 3);
+        l.fences[0].rect[0] = 900.0;
+        l.fences[0].page = 2;
+        assert_eq!(l.sync_group_places(), vec![2, 3]);
+        assert_eq!(l.fences[2].rect[0], 900.0);
+        assert_eq!(l.fences[1].page, 2);
+        assert!(l.sync_group_places().is_empty());
+    }
+
+    #[test]
+    fn leaving_a_group_dissolves_a_pair() {
+        let mut l = layout(2);
+        l.group_boxes(1, 2);
+        assert!(l.ungroup_box(2));
+        assert!(l.groups.is_empty());
+        assert!(l.inactive_members().is_empty());
+        assert!(!l.ungroup_box(2));
+        // The shown box leaves a group of three: another one is shown.
+        let mut l = layout(3);
+        l.group_boxes(1, 2);
+        l.group_boxes(1, 3);
+        l.ungroup_box(1);
+        assert_eq!(l.groups[0].members, vec![2, 3]);
+        assert_eq!(l.groups[0].active, 2);
+    }
+
+    #[test]
+    fn ungrouping_gives_each_box_its_own_place_and_size_back() {
+        let mut l = layout(2);
+        l.fences[1].rect = [900.0, 600.0, 180.0, 420.0];
+        l.group_boxes(1, 2);
+        l.select_in_group(2);
+        l.fences[1].rect = [10.0, 20.0, 800.0, 500.0]; // the group was moved and resized
+        l.sync_group_places();
+        assert!(l.ungroup_box(2));
+        assert_eq!(l.fences[1].rect, [900.0, 600.0, 180.0, 420.0]);
+        // The other one is no longer grouped either, so it goes back too.
+        assert_eq!(l.fences[0].rect, [100.0, 50.0, 300.0, 200.0]);
+    }
+
+    #[test]
+    fn ungrouping_gives_each_box_its_own_look_back() {
+        let mut l = layout(2);
+        l.fences[1].color = [10, 20, 30];
+        l.fences[1].corner = 3.0;
+        l.group_boxes(1, 2);
+        // Both looks are changed while grouped.
+        for f in &mut l.fences {
+            f.color = [200, 0, 0];
+            f.corner = 16.0;
+            f.name = format!("new {}", f.id);
+        }
+        let json = serde_json::to_string(&l).expect("save");
+        let mut l: Layout = serde_json::from_str(&json).expect("load");
+        l.ungroup_box(2);
+        assert_eq!((l.fences[1].color, l.fences[1].corner), ([10, 20, 30], 3.0));
+        assert_eq!((l.fences[0].color, l.fences[0].corner), (Fence::default().color, 8.0));
+        // Only the look goes back: a new name stays.
+        assert_eq!(l.fences[1].name, "new 2");
+    }
+
+    #[test]
+    fn boxes_still_grouped_stay_where_the_group_is() {
+        let mut l = layout(3);
+        l.group_boxes(1, 2);
+        l.group_boxes(1, 3);
+        l.fences[0].rect = [700.0, 300.0, 400.0, 300.0];
+        l.sync_group_places();
+        l.ungroup_box(3);
+        assert_eq!(l.fences[2].rect, [300.0, 50.0, 300.0, 200.0]);
+        assert_eq!(l.fences[0].rect, [700.0, 300.0, 400.0, 300.0]);
+        assert_eq!(l.fences[1].rect, [700.0, 300.0, 400.0, 300.0]);
+    }
+
+    #[test]
+    fn the_original_place_survives_saving_and_changing_group() {
+        let mut l = layout(4);
+        l.group_boxes(1, 2);
+        l.group_boxes(3, 4);
+        l.group_boxes(3, 2); // 2 moves to the other group
+        // Box 1 was left alone, so it is back where it was.
+        assert_eq!(l.fences[0].rect, [100.0, 50.0, 300.0, 200.0]);
+        let json = serde_json::to_string(&l).expect("save");
+        let mut l: Layout = serde_json::from_str(&json).expect("load");
+        l.ungroup_box(2);
+        assert_eq!(l.fences[1].rect, [200.0, 50.0, 300.0, 200.0]);
+    }
+
+    #[test]
+    fn a_group_saved_without_original_places_sets_the_box_beside_the_other() {
+        let mut l = layout(2);
+        l.fences[1].rect = l.fences[0].rect;
+        l.groups = vec![BoxGroup { id: 1, members: vec![1, 2], active: 1 }];
+        l.ungroup_box(2);
+        assert_eq!(l.fences[1].rect, [140.0, 90.0, 300.0, 200.0]);
+        assert_eq!(l.fences[0].rect, [100.0, 50.0, 300.0, 200.0]);
+    }
+
+    #[test]
+    fn repair_drops_deleted_boxes_and_small_groups() {
+        let mut l = layout(3);
+        l.group_boxes(1, 2);
+        l.group_boxes(1, 3);
+        l.fences.retain(|f| f.id != 2);
+        l.repair_groups();
+        assert_eq!(l.groups[0].members, vec![1, 3]);
+        l.fences.retain(|f| f.id != 3);
+        l.repair_groups();
+        assert!(l.groups.is_empty());
+        // A saved group with a missing active member or a box listed twice is straightened out.
+        let mut l = layout(3);
+        l.groups = vec![BoxGroup { id: 1, members: vec![1, 2], active: 9 }, BoxGroup { id: 2, members: vec![2, 3], active: 2 }];
+        l.repair_groups();
+        assert_eq!(l.groups.len(), 1);
+        assert_eq!(l.groups[0].active, 1);
+    }
+
+    #[test]
+    fn a_layout_saved_before_groups_still_loads() {
+        let l: Layout = serde_json::from_str(r#"{"fences":[]}"#).expect("old layout");
+        assert!(l.groups.is_empty());
+        let json = serde_json::to_string(&layout(2)).expect("save");
+        let back: Layout = serde_json::from_str(&json).expect("load");
+        assert_eq!(back.fences.len(), 2);
+    }
 }
 
 #[cfg(test)]
@@ -940,6 +1352,44 @@ mod rule_tests {
         assert!(!wildcard("screenshot*", "my screenshot"));
         assert!(wildcard("a?c", "abc"));
         assert!(!wildcard("a?c", "abbc"));
+    }
+
+    #[test]
+    fn preview_counts_follow_first_match_wins() {
+        let now = 1_000_000_000;
+        let rules = vec![
+            CategoryRule { name: "Invoices".into(), pattern: "*invoice*".into(), ..Default::default() },
+            CategoryRule { name: "PDFs".into(), exts: vec!["pdf".into()], ..Default::default() },
+            CategoryRule { name: "Nothing".into(), ..Default::default() },
+        ];
+        let items = [item("March invoice", "pdf", 1), item("Manual", "pdf", 1), item("Notes", "txt", 1)];
+        let p = rule_preview(&rules, items.iter(), now);
+        assert_eq!(p.len(), 3);
+        assert_eq!((p[0].count, p[0].sample.clone()), (1, vec!["March invoice".to_string()]));
+        assert_eq!((p[1].count, p[1].sample.clone()), (1, vec!["Manual".to_string()]));
+        assert_eq!(p[2], RulePreview::default());
+    }
+
+    #[test]
+    fn preview_sample_holds_five_names_and_the_age_limit_uses_now() {
+        let now = 1_000_000_000;
+        let rules = vec![CategoryRule { name: "Week".into(), days: 7, ..Default::default() }];
+        let mut items: Vec<DeskItem> = (0..8).map(|i| item(&format!("n{i}"), "txt", 1)).collect();
+        items.push(item("old", "txt", 30));
+        let p = rule_preview(&rules, items.iter(), now);
+        assert_eq!(p[0].count, 8);
+        assert_eq!(p[0].sample.len(), 5);
+    }
+
+    #[test]
+    fn preview_agrees_with_the_tab_names() {
+        let now = 1_000_000_000;
+        let rules = vec![CategoryRule { name: "Zips".into(), exts: vec!["zip".into()], ..Default::default() }];
+        let mut folder = item("Stuff", "", 1);
+        folder.is_dir = true;
+        // A folder never matches a rule that lists file types.
+        assert_eq!(rule_index_for(&folder, &rules, now), None);
+        assert_eq!(rule_index_for(&item("a", "zip", 1), &rules, now), Some(0));
     }
 
     #[test]

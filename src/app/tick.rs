@@ -32,6 +32,7 @@ impl DeskApp {
                     // Register everything again as configured.
                     self.hotkey_applied = usize::MAX;
                     self.hide_hotkey_applied = usize::MAX;
+                    self.reveal_hotkey_applied = usize::MAX;
                     self.page_hotkeys_set = false;
                     self.cfg_fp = None;
                     ctx.request_repaint();
@@ -266,6 +267,11 @@ impl DeskApp {
                 let Some(i) = self.layout.fences.iter().position(|f| f.hotkey == n) else { continue };
                 let (page, id) = (self.layout.fences[i].page, self.layout.fences[i].id);
                 let mut shown = true;
+                // A box hidden in a group: the shortcut brings it forward in the group's place.
+                if self.layout.inactive_members().contains(&id) {
+                    self.act_group_select(id);
+                    shown = false;
+                }
                 if self.boxes_hidden {
                     self.set_boxes_hidden(false);
                     shown = false;
@@ -331,6 +337,7 @@ impl DeskApp {
             self.ui.current_page = self.layout.current_page;
             let want = (self.layout.current_page, self.boxes_hidden, self.layout.fences.iter().map(|f| (f.id, f.page, self.away.contains(&f.id))).collect::<Vec<_>>());
             if self.shown_for.as_ref() != Some(&want) {
+                self.end_reveal(); // the boxes shown changed: the new ones would not be on top
                 let mut shown_ids: HashSet<u64> = HashSet::new();
                 for f in &self.layout.fences {
                     let show = !self.boxes_hidden && f.page == self.layout.current_page && !self.away.contains(&f.id);
@@ -371,6 +378,71 @@ impl DeskApp {
                 self.set_boxes_hidden(!self.boxes_hidden);
             }
         }
+    }
+
+    /// Quick Reveal: the shortcut (or the tray entry) lifts every visible box above the other
+    /// windows; it ends on the next press, when another program's window comes to the front, after
+    /// 8 seconds, or when the boxes shown change (page, hide all).
+    pub(super) fn handle_reveal(&mut self) {
+        // A Ctrl + drag moved several boxes: they were not redrawn, so read where they ended up
+        // now and once more shortly after (the last window moves are asynchronous).
+        if std::mem::take(&mut self.ui.group_moved) {
+            self.redraw_all = true;
+            self.group_redraw_at = Some(Instant::now() + Duration::from_millis(300));
+            crate::runloop::wake_after(Duration::from_millis(350));
+        }
+        if self.group_redraw_at.is_some_and(|t| t <= Instant::now()) {
+            self.group_redraw_at = None;
+            self.redraw_all = true;
+        }
+        const REVEAL_SECS: u64 = 8;
+        #[cfg(windows)]
+        if self.persist {
+            let want = self.layout.settings.reveal_hotkey;
+            if self.reveal_hotkey_applied != want {
+                self.reveal_hotkey_ok = crate::runloop::set_reveal_hotkey(want);
+                self.reveal_hotkey_applied = want;
+            }
+            let pressed = crate::runloop::take_reveal_request() | std::mem::take(&mut self.ui.toggle_reveal);
+            let other_window = desktop::take_other_foreground();
+            match self.revealed {
+                None if pressed && !self.boxes_hidden && !self.fs_paused => {
+                    let hs = self.shown_box_hwnds();
+                    if !hs.is_empty() {
+                        desktop::set_boxes_on_top(&hs, true);
+                        self.revealed = Some(Instant::now());
+                        self.redraw_all = true; // boxes covered by windows were not being drawn
+                        crate::runloop::wake_after(Duration::from_secs(REVEAL_SECS) + Duration::from_millis(100));
+                    }
+                }
+                Some(since) if pressed || other_window || self.boxes_hidden || self.fs_paused || since.elapsed() >= Duration::from_secs(REVEAL_SECS) => {
+                    self.end_reveal();
+                }
+                Some(since) => {
+                    let left = Duration::from_secs(REVEAL_SECS).saturating_sub(since.elapsed());
+                    crate::runloop::wake_after(left + Duration::from_millis(100));
+                }
+                None => {}
+            }
+        }
+    }
+
+    /// Window handles of the boxes on screen now (this page, not hidden, monitor connected).
+    fn shown_box_hwnds(&self) -> Vec<isize> {
+        self.layout.fences.iter().filter(|f| f.page == self.layout.current_page && !self.away.contains(&f.id)).filter_map(|f| self.ui.hwnds.get(&f.id).copied()).collect()
+    }
+
+    /// Quick Reveal over: every box (shown or not) back just above the desktop, and once more
+    /// shortly after, as the shadows move on another thread.
+    pub(super) fn end_reveal(&mut self) {
+        if self.revealed.take().is_none() {
+            return;
+        }
+        let all: Vec<isize> = self.ui.hwnds.values().copied().collect();
+        desktop::set_boxes_on_top(&all, false);
+        self.restack_at.push(Instant::now() + Duration::from_millis(300));
+        self.redraw_all = true;
+        crate::runloop::wake_after(Duration::from_millis(350));
     }
 
     /// The quick-search shortcut.
@@ -549,6 +621,7 @@ impl DeskApp {
                 TrayCmd::NewBox => self.actions.push(Act::NewFence { auto: false }),
                 TrayCmd::Search => self.ui.open_search = true,
                 TrayCmd::HideShow => self.ui.toggle_hidden = true,
+                TrayCmd::Reveal => self.ui.toggle_reveal = true,
                 TrayCmd::NextPage => self.ui.page_step += 1,
                 TrayCmd::DrawBox => self.ui.start_draw = true,
                 TrayCmd::UndoDelete => {

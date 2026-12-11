@@ -421,6 +421,13 @@ fn fence_menu(ui: &mut egui::Ui, fence: &mut Fence, st: &mut UiState, page: &mut
             if sub(ui, icon::TAB, t("Move to page")) {
                 *page = MenuPage::Pages;
             }
+            if st.box_names.len() > 1 && sub(ui, icon::GROUP, t("Group with…")) {
+                *page = MenuPage::GroupWith;
+            }
+            if st.groups.iter().any(|(members, _)| members.iter().any(|(id, _)| *id == fence.id)) && row(ui, icon::REMOVE, t("Remove from group"), None, true).clicked() {
+                actions.push(Act::Ungroup(fence.id));
+                close = true;
+            }
             if sub(ui, icon::CHEVRON, t("Keyboard shortcut")) {
                 *page = MenuPage::Shortcut;
             }
@@ -525,6 +532,20 @@ fn fence_menu(ui: &mut egui::Ui, fence: &mut Fence, st: &mut UiState, page: &mut
                 }
             }
             ui.label(egui::RichText::new(t("Brings the box into view; pressed again, rolls it up or down.")).size(11.5).color(crate::theme::faint()));
+        }
+        MenuPage::GroupWith => {
+            back(ui, page, t("Group with…"));
+            ui.label(egui::RichText::new(t("The box you pick joins this one and takes its place. A strip of names switches between them.")).size(11.5).color(crate::theme::faint()));
+            let mine = st.groups.iter().find(|(members, _)| members.iter().any(|(id, _)| *id == fence.id)).map(|(m, _)| m.clone()).unwrap_or_default();
+            for (id, name) in st.box_names.clone() {
+                if id == fence.id {
+                    continue;
+                }
+                if check(ui, mine.iter().any(|(m, _)| *m == id), &name) {
+                    actions.push(Act::GroupWith { keep: fence.id, join: id });
+                    close = true;
+                }
+            }
         }
         MenuPage::Pages => {
             back(ui, page, t("Move to page"));

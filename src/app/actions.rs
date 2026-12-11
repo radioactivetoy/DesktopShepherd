@@ -19,6 +19,50 @@ impl DeskApp {
         self.redraw_all = true;
     }
 
+    /// Box menu > Group with...: `join` joins `keep`'s group and takes its place.
+    pub(super) fn act_group_with(&mut self, keep: u64, join: u64) {
+        // A group `join` leaves behind may be dissolved, which moves its last box.
+        let mut ids = self.group_members(join);
+        if self.layout.group_boxes(keep, join) {
+            storage::log_line(&format!("boxes {keep} and {join} grouped"));
+            ids.extend([keep, join]);
+            self.after_group_change(&ids);
+        }
+    }
+
+    /// Box menu > Remove from group.
+    pub(super) fn act_ungroup(&mut self, id: u64) {
+        // All of them: when only one is left it goes back to its own place too.
+        let ids = self.group_members(id);
+        if self.layout.ungroup_box(id) {
+            self.after_group_change(&ids);
+        }
+    }
+
+    /// The boxes in the same group as `id` (itself included); empty when it is in none.
+    fn group_members(&self, id: u64) -> Vec<u64> {
+        self.layout.group_index(id).map(|i| self.layout.groups[i].members.clone()).unwrap_or_default()
+    }
+
+    /// A name in a group's strip: show that box (also for a box shortcut).
+    pub(super) fn act_group_select(&mut self, id: u64) {
+        if self.layout.select_in_group(id) {
+            self.after_group_change(&[id]);
+        }
+    }
+
+    /// After the groups changed: which boxes are shown, and the windows of the boxes involved go
+    /// to their places.
+    fn after_group_change(&mut self, ids: &[u64]) {
+        self.update_away();
+        for id in ids {
+            self.place_box(*id);
+        }
+        // Just-shown boxes read their place from their window, so make sure it is up to date.
+        self.ui.rebind.extend(ids.iter().copied());
+        self.mark_dirty();
+    }
+
     pub(super) fn act_drop_files(&mut self, paths: Vec<String>, to: u64, tab: usize, op: u8, folder: Option<String>) {
         // (`op`: 0 like the desktop, 1 move, 2 copy, 3 shortcut; see `drop_op_code`.)
         // Into a folder (a folder icon in a box, or a folder box): the folder shows them.
@@ -125,6 +169,8 @@ impl DeskApp {
         }
         self.layout.fences.retain(|f| f.id != id);
         self.forget_box_state(id);
+        // A box in a group: the group (and which of its boxes show) is worked out again.
+        self.update_away();
         self.mark_dirty();
     }
 

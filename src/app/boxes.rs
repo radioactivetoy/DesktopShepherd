@@ -46,6 +46,29 @@ impl DeskApp {
             self.ui.glass = hosts.has_glass();
             self.ui.snap_on = self.layout.settings.snap;
             self.ui.snap_gap = self.layout.settings.snap_gap;
+            let movable: Vec<(u64, isize)> = {
+                let hwnds = &self.ui.hwnds;
+                self.layout
+                    .fences
+                    .iter()
+                    .filter(|f| !f.locked && !self.boxes_hidden && f.page == self.layout.current_page && !self.away.contains(&f.id))
+                    .filter_map(|f| hwnds.get(&f.id).map(|h| (f.id, *h)))
+                    .collect()
+            };
+            self.ui.movable = movable;
+            // For the "Group with..." list and the strip of names on grouped boxes.
+            let name_of = |f: &Fence| if f.name.trim().is_empty() { t("(no name)").to_string() } else { f.name.clone() };
+            let box_names: Vec<(u64, String)> = self.layout.fences.iter().map(|f| (f.id, name_of(f))).collect();
+            let groups: Vec<(Vec<(u64, String)>, u64)> = self
+                .layout
+                .groups
+                .iter()
+                .map(|g| (g.members.iter().filter_map(|m| box_names.iter().find(|(id, _)| id == m).cloned()).collect(), g.active))
+                .collect();
+            if box_names != self.ui.box_names || groups != self.ui.groups {
+                self.ui.box_names = box_names;
+                self.ui.groups = groups;
+            }
             self.ui.snap_grid = if self.layout.settings.snap_grid { self.layout.settings.grid_size.clamp(4.0, 200.0) } else { 0.0 };
             let ids: Vec<u64> = self.layout.fences.iter().map(|f| f.id).collect();
             hosts.retain(&ids);
@@ -74,7 +97,8 @@ impl DeskApp {
                 // locked: not drawn, no timers.
                 let under_windows = box_under_windows(fence, &self.other_windows);
                 covered += under_windows as usize;
-                if under_windows || box_is_hidden_from_view(fence, self.asleep, self.occ_rect) {
+                // (Quick Reveal: the boxes are above the windows, so they are seen and drawn.)
+                if self.revealed.is_none() && (under_windows || box_is_hidden_from_view(fence, self.asleep, self.occ_rect)) {
                     crate::boxpic::release(&mut self.ui.box_pics, fence.id);
                     if self.occluded.insert(fence.id) {
                         hosts.set_occluded(fence.id);

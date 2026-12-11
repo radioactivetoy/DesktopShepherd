@@ -41,11 +41,12 @@ impl DeskApp {
         let key = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            (&s.query, self.items_rev, layout_fingerprint(&self.layout).0, Arc::as_ptr(&apps) as usize, apps.len(), self.layout.settings.search_apps).hash(&mut h);
+            (&s.query, self.items_rev, layout_fingerprint(&self.layout).0, Arc::as_ptr(&apps) as usize, apps.len(), self.layout.settings.search_apps, self.layout.settings.search_settings, crate::i18n::lang() as u8).hash(&mut h);
             h.finish()
         };
         if self.search_cache.as_ref().map(|c| c.key) != Some(key) {
-            let pool = crate::apps::search_pool(self.items.values(), &apps, self.layout.settings.search_apps);
+            let settings = if self.layout.settings.search_settings { crate::settings_links::items() } else { Vec::new() };
+            let pool = crate::apps::search_pool(self.items.values(), &apps, self.layout.settings.search_apps, &settings);
             let results: Vec<DeskItem> = crate::search::rank(pool, &s.query, 12).into_iter().cloned().collect();
             let app_paths: HashSet<String> = apps.iter().map(|a| a.path.to_lowercase()).collect();
             self.search_cache = Some(SearchCache { key, results: Arc::new(results), homes: Arc::new(self.item_homes()), app_paths: Arc::new(app_paths) });
@@ -134,16 +135,30 @@ impl DeskApp {
                             p.rect_filled(rect, egui::CornerRadius::same(5), accent().linear_multiply(0.28));
                         }
                         let ir = Rect::from_min_size(Pos2::new(rect.min.x + 6.0, rect.center().y - 11.0), Vec2::splat(22.0));
-                        match icons.get(&it.path, (22.0 * ppp).round() as u32) {
-                            Some(t) => {
-                                p.image(t, ir, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-                            }
-                            None => {
-                                p.rect_filled(ir.shrink(3.0), egui::CornerRadius::same(3), crate::theme::disabled());
+                        let is_setting = crate::settings_links::is_setting(&it.path);
+                        if is_setting {
+                            // A settings page has no icon of its own: a gear.
+                            p.text(ir.center(), egui::Align2::CENTER_CENTER, icon::SETTINGS.to_string(), FontId::proportional(17.0), crate::theme::soft());
+                        } else {
+                            match icons.get(&it.path, (22.0 * ppp).round() as u32) {
+                                Some(t) => {
+                                    p.image(t, ir, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                                }
+                                None => {
+                                    p.rect_filled(ir.shrink(3.0), egui::CornerRadius::same(3), crate::theme::disabled());
+                                }
                             }
                         }
                         let key = it.path.to_lowercase();
-                        let home = homes.get(&key).cloned().unwrap_or_else(|| if app_paths.contains(&key) { t("Program").to_string() } else { other.clone() });
+                        let home = homes.get(&key).cloned().unwrap_or_else(|| {
+                            if is_setting {
+                                t("Windows setting").to_string()
+                            } else if app_paths.contains(&key) {
+                                t("Program").to_string()
+                            } else {
+                                other.clone()
+                            }
+                        });
                         p.text(Pos2::new(rect.min.x + 38.0, rect.center().y), egui::Align2::LEFT_CENTER, &it.name, FontId::proportional(14.5), crate::theme::text());
                         p.text(Pos2::new(rect.max.x - 8.0, rect.center().y), egui::Align2::RIGHT_CENTER, home, FontId::proportional(12.0), crate::theme::faint());
                         if resp.clicked() {
@@ -264,7 +279,7 @@ pub(super) fn search_widget(ui: &mut egui::Ui, id: u64, desk: &DeskState, icons:
         match cache.get(&id) {
             Some((k, r)) if *k == key => r.clone(),
             _ => {
-                let r: Arc<Vec<DeskItem>> = Arc::new(crate::search::rank(crate::apps::search_pool(desk.items.values(), &apps, crate::apps::enabled()), &q, fits).into_iter().cloned().collect());
+                let r: Arc<Vec<DeskItem>> = Arc::new(crate::search::rank(crate::apps::search_pool(desk.items.values(), &apps, crate::apps::enabled(), &[]), &q, fits).into_iter().cloned().collect());
                 cache.insert(id, (key, r.clone()));
                 r
             }

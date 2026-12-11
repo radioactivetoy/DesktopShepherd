@@ -342,7 +342,7 @@ impl DeskApp {
             .layout
             .fences
             .iter()
-            .filter(|f| self.away.contains(&f.id) || self.visiting.contains(&f.id))
+            .filter(|f| self.monitor_away.contains(&f.id) || self.visiting.contains(&f.id))
             .map(|f| (f.id, f.name.clone(), self.visiting.contains(&f.id)))
             .collect();
         missing.sort_by_key(|a| a.1.to_lowercase());
@@ -471,6 +471,12 @@ impl DeskApp {
                 .filter(|f| !f.auto_sort && f.widget.is_none() && f.folder.is_none())
                 .map(|f| (f.id, if f.name.trim().is_empty() { t("(no name)").to_string() } else { f.name.clone() }))
                 .collect();
+            // Only the tabs page shows the rule counts: no list is built for the other pages.
+            let claimed = if section == Page::AutoTabs { Some(self.claimed_and_targets(layout_fingerprint(&self.layout).0).0) } else { None };
+            let rule_items: Vec<&DeskItem> = match &claimed {
+                Some(c) => self.items.iter().filter(|(k, it)| it.on_desktop && !c.contains(*k)).map(|(_, it)| it).collect(),
+                None => Vec::new(),
+            };
             let view = SettingsView {
                 plain_boxes,
                 has_auto: self.layout.has_auto_box(),
@@ -479,11 +485,13 @@ impl DeskApp {
                 current_setup: &self.current_setup,
                 hotkey_ok: self.hotkey_ok,
                 hide_hotkey_ok: self.hide_hotkey_ok,
+                reveal_hotkey_ok: self.reveal_hotkey_ok,
                 persist: self.persist,
                 monitors: &self.monitors,
                 fence_monitors: self.layout.fences.iter().map(|f| (f.monitor_role, f.monitor_name.as_str())).collect(),
                 backups: &self.backups,
                 items_len: self.items.len(),
+                rule_items,
             };
             let s = &mut self.layout.settings;
             match section {
@@ -543,12 +551,15 @@ struct SettingsView<'a> {
     current_setup: &'a str,
     hotkey_ok: bool,
     hide_hotkey_ok: bool,
+    reveal_hotkey_ok: bool,
     persist: bool,
     monitors: &'a [desktop::Monitor],
     /// (monitor_role, monitor_name) of every box, to count the boxes on each monitor.
     fence_monitors: Vec<(usize, &'a str)>,
     backups: &'a [PathBuf],
     items_len: usize,
+    /// The desktop items an auto-sort box would sort now (on the desktop, in no other box).
+    rule_items: Vec<&'a DeskItem>,
 }
 
 /// What the settings sections ask the app to do afterwards (see `apply_settings_outcome`).
@@ -689,6 +700,7 @@ fn settings_desktop(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &Se
         }
     });
     dirty |= ui.checkbox(&mut s.search_apps, t("Quick search also finds programs (from the Start menu)")).changed();
+    dirty |= ui.checkbox(&mut s.search_settings, t("Quick search also finds Windows settings")).changed();
     #[cfg(windows)]
     ui.horizontal_wrapped(|ui| {
         ui.label(t("Quick search shortcut:"));
@@ -715,6 +727,20 @@ fn settings_desktop(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &Se
     });
     #[cfg(windows)]
     if !view.hide_hotkey_ok {
+        ui.label(egui::RichText::new(t("That shortcut is already used by another program: pick another one.")).color(crate::theme::warn()).size(12.0));
+    }
+    #[cfg(windows)]
+    ui.horizontal_wrapped(|ui| {
+        ui.label(t("Quick reveal (boxes above the windows for a moment):"));
+        for (i, (label, _, _)) in crate::runloop::SEARCH_HOTKEYS.iter().enumerate() {
+            if ui.selectable_label(s.reveal_hotkey == i, t(label)).clicked() && s.reveal_hotkey != i {
+                s.reveal_hotkey = i;
+                dirty = true;
+            }
+        }
+    });
+    #[cfg(windows)]
+    if !view.reveal_hotkey_ok {
         ui.label(egui::RichText::new(t("That shortcut is already used by another program: pick another one.")).color(crate::theme::warn()).size(12.0));
     }
     #[cfg(windows)]
@@ -802,7 +828,7 @@ fn settings_monitors(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &S
 }
 
 /// "Auto-sort tabs": the default tab rules.
-fn settings_auto_tabs(ui: &mut egui::Ui, s: &mut crate::model::Settings, _view: &SettingsView, out: &mut SettingsOut) {
+fn settings_auto_tabs(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &SettingsView, out: &mut SettingsOut) {
     let mut dirty = false;
     ui.add_space(10.0);
     ui.heading(t("Auto-sort tabs"));
@@ -811,7 +837,7 @@ fn settings_auto_tabs(ui: &mut egui::Ui, s: &mut crate::model::Settings, _view: 
             .color(crate::theme::faint())
             .size(12.0),
     );
-    dirty |= rules_editor(ui, "cats", &mut s.categories);
+    dirty |= rules_editor(ui, "cats", &mut s.categories, &view.rule_items);
     ui.horizontal(|ui| {
         if ui.button(t("Add tab rule")).clicked() {
             s.categories.push(crate::model::CategoryRule { name: t("New tab").into(), ..Default::default() });
@@ -940,9 +966,13 @@ struct RuleDrag(usize, egui::Id);
 
 /// The list of auto-sort tab rules: one row per rule with a drag handle (change the order), name,
 /// file types, name pattern, age and Remove. Returns true when anything changed.
-pub(super) fn rules_editor(ui: &mut egui::Ui, salt: &str, rules: &mut Vec<crate::model::CategoryRule>) -> bool {
+/// `items`: the desktop items these rules would sort now, to show under each rule how many it
+/// takes (with the first names on hover).
+pub(super) fn rules_editor(ui: &mut egui::Ui, salt: &str, rules: &mut Vec<crate::model::CategoryRule>, items: &[&DeskItem]) -> bool {
     let mut dirty = false;
     let mut remove = None;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let preview = crate::model::rule_preview(rules, items.iter().copied(), now);
     let editor_id = egui::Id::new(("rules-editor", salt));
     let mut rects: Vec<egui::Rect> = Vec::with_capacity(rules.len());
     for (i, r) in rules.iter_mut().enumerate() {
@@ -976,6 +1006,17 @@ pub(super) fn rules_editor(ui: &mut egui::Ui, salt: &str, rules: &mut Vec<crate:
             }
         });
         rects.push(row.response.rect);
+        if let Some(p) = preview.get(i) {
+            let text = if p.count == 0 { t("Takes nothing now").to_string() } else { tf("Takes {} items now", &[&p.count]) };
+            ui.horizontal(|ui| {
+                ui.add_space(22.0);
+                let l = ui.label(egui::RichText::new(text).size(11.5).color(crate::theme::faint()));
+                if !p.sample.is_empty() {
+                    let more = if p.count > p.sample.len() { "\n…" } else { "" };
+                    l.on_hover_text(format!("{}{}", p.sample.join("\n"), more));
+                }
+            });
+        }
     }
     // Drag and drop: where would the rule go, show a line there, move it on release.
     let ctx = ui.ctx().clone();

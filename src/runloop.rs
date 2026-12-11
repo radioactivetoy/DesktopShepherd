@@ -58,6 +58,14 @@ pub const SEARCH_HOTKEYS: &[(&str, u32, u32)] = &[
     ("Ctrl+Shift+H", 0x0002 | 0x0004, 0x48),
 ];
 
+/// The Quick Reveal shortcut was pressed.
+static REVEAL_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+/// True once after each press of the Quick Reveal shortcut.
+pub fn take_reveal_request() -> bool {
+    REVEAL_REQUESTED.swap(false, Ordering::SeqCst)
+}
+
 /// The hide/show-all-boxes shortcut was pressed.
 static HIDE_REQUESTED: AtomicBool = AtomicBool::new(false);
 
@@ -186,7 +194,7 @@ pub fn set_hotkeys_paused(paused: bool) {
     }
     let hwnd = HWND(h as *mut _);
     unsafe {
-        for id in 1..=5 {
+        for id in 1..=6 {
             let _ = UnregisterHotKey(hwnd, id);
         }
         if let Ok(mut set) = BOX_KEYS_SET.lock() {
@@ -245,6 +253,11 @@ pub fn set_search_hotkey(index: usize) -> bool {
 /// (Re)registers the hide/show-all-boxes shortcut (index into SEARCH_HOTKEYS, 0 = off).
 pub fn set_hide_hotkey(index: usize) -> bool {
     set_hotkey(2, "hide boxes", index)
+}
+
+/// (Re)registers the Quick Reveal shortcut (index into SEARCH_HOTKEYS, 0 = off).
+pub fn set_reveal_hotkey(index: usize) -> bool {
+    set_hotkey(6, "quick reveal", index)
 }
 
 fn set_hotkey(id: i32, what: &str, index: usize) -> bool {
@@ -467,6 +480,8 @@ unsafe extern "system" fn main_wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) 
                 DRAW_REQUESTED.store(true, Ordering::SeqCst);
             } else if id == 3 || id == 4 {
                 PAGE_STEP.fetch_add(if id == 3 { 1 } else { -1 }, Ordering::SeqCst);
+            } else if id == 6 {
+                REVEAL_REQUESTED.store(true, Ordering::SeqCst);
             } else if id == 2 {
                 HIDE_REQUESTED.store(true, Ordering::SeqCst);
             } else {

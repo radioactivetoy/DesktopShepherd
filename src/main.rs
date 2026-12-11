@@ -32,6 +32,7 @@ mod icons;
 mod import_original;
 mod model;
 mod search;
+mod settings_links;
 #[cfg(windows)]
 mod fileops;
 #[cfg(windows)]

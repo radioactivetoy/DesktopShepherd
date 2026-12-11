@@ -567,6 +567,9 @@ impl DeskApp {
             let mut close = false;
             let mut cancel = false;
             let mut dirty = false;
+            // For the tab rules' counts: the items an auto-sort box sorts (on the desktop, in no other box).
+            let (claimed, _) = self.claimed_and_targets(layout_fingerprint(&self.layout).0);
+            let all_items = &self.items;
             let fences = &mut self.layout.fences;
             let presets = &mut self.layout.look_presets;
             let settings = &mut self.layout.settings;
@@ -678,9 +681,17 @@ impl DeskApp {
                                     fence.categories = Some(default_rules.clone());
                                     dirty = true;
                                 }
+                                let rule_items: Vec<&DeskItem> = match fence.shown_folder() {
+                                    // A folder box sorts what is in its folder; an auto-sort box what no box holds.
+                                    Some(dir) => {
+                                        let dir_l = dir.trim_end_matches(['\\', '/']).to_lowercase();
+                                        all_items.values().filter(|it| std::path::Path::new(&it.path).parent().map(|p| p.to_string_lossy().to_lowercase() == dir_l).unwrap_or(false)).collect()
+                                    }
+                                    None => all_items.iter().filter(|(k, it)| it.on_desktop && !claimed.contains(*k)).map(|(_, it)| it).collect(),
+                                };
                                 if let Some(rules) = fence.categories.as_mut() {
                                     ui.add_space(4.0);
-                                    dirty |= rules_editor(ui, "box-rules", rules);
+                                    dirty |= rules_editor(ui, "box-rules", rules, &rule_items);
                                     ui.horizontal(|ui| {
                                         if ui.button(t("Add tab rule")).clicked() {
                                             rules.push(crate::model::CategoryRule { name: t("New tab").into(), ..Default::default() });
