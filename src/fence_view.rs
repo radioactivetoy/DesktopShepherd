@@ -611,11 +611,6 @@ pub fn border_colours(fence: &Fence) -> (Color32, Color32) {
     (Color32::from_rgba_unmultiplied(br, bg, bb, ba), accent)
 }
 
-fn luminance(c: Color32) -> f32 {
-    let [r, g, b, _] = c.to_srgba_unmultiplied();
-    0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32
-}
-
 /// The box border (colour, thickness; none at thickness 0) with the optional accent colour and hover lift (brighter while the mouse is over).
 pub fn border_stroke_h(fence: &Fence, scale: f32, hover: bool) -> Stroke {
     let [mut br, mut bg, mut bb, mut ba] = fence.border_color;
@@ -749,11 +744,7 @@ pub fn paint_title_x(painter: &egui::Painter, fence: &Fence, expanded: bool, tit
         return;
     }
     if expanded {
-        // Tabs sharing the title row as shapes and starting at the left: no separator line under them (it clashed
-        // with the pills). Right-aligned tabs keep it and line up with its end.
-        if !(hide_text && fence.tab_style > 0 && fence.tab_align == 0) {
-            paint_header(painter, fence, title, scale);
-        }
+        paint_header(painter, fence, title, scale);
     }
     let show_text = !hide_text && !(fence.title_on_hover && expanded && !box_hover);
     if show_text {
@@ -833,9 +824,13 @@ pub fn paint_tabs(painter: &egui::Painter, fence: &Fence, strip: Rect, names: &[
                 Rect::from_min_size(Pos2::new(strip.min.x, strip.min.y + i as f32 * h), Vec2::new(strip.width(), h))
             }
             TabPos::Top => {
-                let w = (strip.width() / n).min(if fence.tab_icons { 120.0 } else { 90.0 } * scale);
+                // Shaped tabs use the same side insets as the header's separator line (8), so the row
+                // and the line start and end together.
+                let inset = if fence.tab_style > 0 { 8.0 * scale } else { 0.0 };
+                let (x0, x1) = (strip.min.x + inset, strip.max.x - inset);
+                let w = ((x1 - x0) / n).min(if fence.tab_icons { 120.0 } else { 90.0 } * scale);
                 // Right aligned: the group of tabs ends at the strip's right end.
-                let start = if fence.tab_align == 1 { strip.max.x - w * names.len() as f32 } else { strip.min.x };
+                let start = if fence.tab_align == 1 { x1 - w * names.len() as f32 } else { x0 };
                 Rect::from_min_size(Pos2::new(start + i as f32 * w, strip.min.y), Vec2::new(w, strip.height()))
             }
         };
