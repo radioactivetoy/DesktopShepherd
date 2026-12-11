@@ -121,7 +121,7 @@ smaller, so the debug build, which is opt-level 3, is fine for daily use.)
 
 - Adaptive text (dark ink on bright wallpapers) → `src/backdrop.rs` (wallpaper brightness grid per
   monitor, helper thread) + `src/ink.rs` (palette for text drawn on boxes; `ink::set` per box in
-  the box loop of `show_fences` in `src/app/boxes.rs`; the dark/light decision is the pure `decide_ink` there: on above 0.60, off below 0.50, always seen through the box's tint (a background picture covers the tint by day); the maps are `InkCache` = `self.ink` in mod.rs). New text/line colours on boxes must use `ink::` (or `ink::adapt`,
+  the box loop of `show_fences` in `src/app/boxes.rs`; the dark/light decision is the pure `decide_ink` there: dark text above 0.60 with no memory of the last answer (same spot, same colour), always seen through the box's tint (a background picture covers the tint by day); the maps are `InkCache` = `self.ink` in mod.rs). New text/line colours on boxes must use `ink::` (or `ink::adapt`,
   which darkens colours on bright backdrops). Widget accents use `ink::accent_or(default)`; the box
   loop sets it per box with `ink::set_accent` (the wallpaper's intense shade when the box's background colour
   comes from the wallpaper, `wallpaper_tint`; not for the border alone).
