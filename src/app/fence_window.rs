@@ -72,18 +72,6 @@ pub(super) fn fence_window(
             if tabs_strip(ctx, ui, &painter, fence, desk, st, strip, tabs, sel) {
                 dirty = true;
             }
-            // Tabs in the title row: a "…" button at the right opens the box menu.
-            if fv::tabs_in_title_row(fence, tabs.len()) {
-                let b = Rect::from_min_max(Pos2::new(strip.max.x, strip.min.y), Pos2::new(a.title.max.x, a.title.max.y));
-                let resp = ui.interact(b, ui.id().with(("title-menu", fence.id)), Sense::click());
-                let col = crate::ink::text().linear_multiply(if resp.hovered() { 1.0 } else { 0.65 });
-                for dx in [-5.0_f32, 0.0, 5.0] {
-                    painter.circle_filled(b.center() + Vec2::new(dx, 0.0), 1.4, col);
-                }
-                if resp.clicked() {
-                    open_menu(ctx, st, MenuTarget::Fence(fence.id));
-                }
-            }
         }
 
         // Widget content.
@@ -1006,7 +994,7 @@ fn group_row(ctx: &egui::Context, ui: &mut egui::Ui, id: u64, (tab_style, dots):
     let mut x = row.min.x + 4.0;
     for (mid, name) in members {
         let is_active = mid == active;
-        let color = if is_active { crate::ink::text() } else { crate::ink::text().linear_multiply(0.65) };
+        let color = if is_active && tab_style > 0 { egui::Color32::WHITE } else if is_active { crate::ink::text() } else { crate::ink::text().linear_multiply(0.8) };
         let galley = ctx.fonts(|f| f.layout_no_wrap(name.clone(), FontId::proportional(13.0), color));
         let r = Rect::from_min_size(Pos2::new(x, row.min.y), Vec2::new(galley.size().x + 16.0, row.height()));
         if r.max.x > row.max.x {
@@ -1016,7 +1004,8 @@ fn group_row(ctx: &egui::Context, ui: &mut egui::Ui, id: u64, (tab_style, dots):
         let p = ui.painter();
         let radius = if tab_style == 2 { (r.height() / 2.0) as u8 } else { 5 };
         if tab_style > 0 && is_active {
-            p.rect_filled(r.shrink2(Vec2::new(0.0, 1.0)), egui::CornerRadius::same(radius), crate::ink::text().linear_multiply(0.14));
+            let acc = accent();
+            p.rect_filled(r.shrink2(Vec2::new(0.0, 1.0)), egui::CornerRadius::same(radius), egui::Color32::from_rgba_unmultiplied(acc.r(), acc.g(), acc.b(), 215));
         } else if resp.hovered() && !is_active {
             p.rect_filled(r, egui::CornerRadius::same(radius), accent().linear_multiply(0.18));
         }
