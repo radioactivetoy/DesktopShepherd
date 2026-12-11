@@ -203,6 +203,8 @@ pub struct Fence {
     /// Tabs on the right side: 0 sideways text, 1 upright short label, 2 icon only (a coloured
     /// square with the first letter).
     pub side_tabs: u8,
+    /// Tabs on top: 0 start at the left, 1 line up at the right end of the strip.
+    pub tab_align: u8,
     /// Border line: 0 solid, 1 dashed, 2 dotted, 3 double.
     pub border_style: u8,
     /// Corners drawn square instead of round (bits: 1 top left, 2 top right, 4 bottom right,
@@ -430,6 +432,7 @@ impl Default for Fence {
             tabs_in_title: false,
             tab_icons: false,
             side_tabs: 0,
+            tab_align: 0,
             border_style: 0,
             square_corners: 0,
             night_dim: 0,
@@ -489,6 +492,7 @@ impl Fence {
         self.tabs_in_title = o.tabs_in_title;
         self.tab_icons = o.tab_icons;
         self.side_tabs = o.side_tabs;
+        self.tab_align = o.tab_align;
         self.border_style = o.border_style;
         self.square_corners = o.square_corners;
         self.night_dim = o.night_dim;
@@ -1524,6 +1528,7 @@ mod move_tests {
         src.tabs_in_title = !src.tabs_in_title;
         src.tab_icons = !src.tab_icons;
         src.side_tabs = 2;
+        src.tab_align = 1;
         src.border_style = 3;
         src.square_corners = 0b0110;
         src.night_dim = 55;

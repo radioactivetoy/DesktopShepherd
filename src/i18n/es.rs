@@ -642,6 +642,7 @@ pub(super) static ES: &[(&str, &str)] = &[
     ("Rounded", "Redondeado"),
     ("Pill", "Píldora"),
     ("Dots and counter in groups", "Puntos y contador en grupos"),
+    ("Tab alignment", "Alineación de pestañas"),
     ("Side tab text", "Texto de pestañas laterales"),
     ("Sideways", "De lado"),
     ("Upright short", "Corto en vertical"),
