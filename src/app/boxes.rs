@@ -110,11 +110,14 @@ impl DeskApp {
                 if self.layout.settings.auto_ink && (hosts.has_glass() || pic_bright.is_some()) {
                     let px = [(rect[0] * sc).round() as i32, (rect[1] * sc).round() as i32, ((rect[0] + rect[2]) * sc).round() as i32, ((rect[1] + rect[3]) * sc).round() as i32];
                     let was = self.ink.dark.get(&id).copied();
-                    if was.is_none() || self.ink.gen.get(&id) != Some(&ink_gen_now) || self.ink.rects.get(&id) != Some(&px) || self.ink.pic.get(&id) != Some(&pic_sig) || self.ink.night.get(&id) != Some(&night_dim) {
+                    if was.is_none() || self.ink.gen.get(&id) != Some(&ink_gen_now) || self.ink.rects.get(&id) != Some(&px) || self.ink.pic.get(&id) != Some(&pic_sig) || self.ink.tint.get(&id) != Some(&look.tint) {
                         let prev = was.unwrap_or(false);
                         self.ink.pic.insert(id, pic_sig);
-                        self.ink.night.insert(id, night_dim);
-                        let now = decide_ink(prev, pic_bright.or_else(|| crate::backdrop::brightness(px)), night_dim, look.tint);
+                        self.ink.tint.insert(id, look.tint);
+                        // A picture is drawn over the tint, so by day the tint doesn't change what the
+                        // text sits on; the wallpaper is always seen through it.
+                        let over = if pic_bright.is_some() && night_dim == 0 { [0; 4] } else { look.tint };
+                        let now = decide_ink(prev, pic_bright.or_else(|| crate::backdrop::brightness(px)), over);
                         if debug_flag(1) {
                             storage::log_line(&format!("ink: box {id} {px:?} brightness {:?} dark {now}", crate::backdrop::brightness(px)));
                         }
@@ -331,13 +334,10 @@ fn box_look(fence: &Fence, settings: &crate::model::Settings, ink_dark: &HashMap
 
 /// Adaptive text: does the box draw dark ink? `prev` is the last decision (hysteresis: on above
 /// 0.60 brightness, off again only below 0.50); `brightness` is what is behind the box (its picture
-/// or the wallpaper), None = unknown = light ink. At night (`night_dim` > 0) the darker, stronger
-/// tint sits between the wallpaper and the text, so the brightness is the wallpaper's seen through it.
-fn decide_ink(prev: bool, brightness: Option<f32>, night_dim: u8, tint: [u8; 4]) -> bool {
+/// or the wallpaper), None = unknown = light ink. The box's `tint` sits between that and the text,
+/// so what counts is the brightness seen through it (clear = [0, 0, 0, 0]).
+fn decide_ink(prev: bool, brightness: Option<f32>, tint: [u8; 4]) -> bool {
     let under_tint = |b: f32| {
-        if night_dim == 0 {
-            return b;
-        }
         let a = tint[3] as f32 / 255.0;
         let lum = (0.2126 * tint[0] as f32 + 0.7152 * tint[1] as f32 + 0.0722 * tint[2] as f32) / 255.0;
         b * (1.0 - a) + lum * a
@@ -457,27 +457,26 @@ mod tests {
     fn ink_turns_on_above_060_and_off_below_050() {
         let tint = [0, 0, 0, 0];
         // Not dark yet: needs more than 0.60.
-        assert!(!decide_ink(false, Some(0.60), 0, tint));
-        assert!(decide_ink(false, Some(0.61), 0, tint));
+        assert!(!decide_ink(false, Some(0.60), tint));
+        assert!(decide_ink(false, Some(0.61), tint));
         // Already dark: stays on down to 0.50 (exclusive).
-        assert!(decide_ink(true, Some(0.55), 0, tint));
-        assert!(decide_ink(true, Some(0.51), 0, tint));
-        assert!(!decide_ink(true, Some(0.50), 0, tint));
+        assert!(decide_ink(true, Some(0.55), tint));
+        assert!(decide_ink(true, Some(0.51), tint));
+        assert!(!decide_ink(true, Some(0.50), tint));
         // Unknown brightness = light ink, whatever it was.
-        assert!(!decide_ink(true, None, 0, tint));
-        assert!(!decide_ink(false, None, 0, tint));
+        assert!(!decide_ink(true, None, tint));
+        assert!(!decide_ink(false, None, tint));
     }
 
     #[test]
-    fn ink_at_night_looks_through_the_tint() {
-        // A black tint at 50 % opacity halves the brightness: 0.9 becomes about 0.45.
-        let tint = [0, 0, 0, 128];
-        assert!(decide_ink(false, Some(0.9), 0, tint)); // by day the tint is ignored
-        assert!(!decide_ink(false, Some(0.9), 40, tint)); // 0.9 * (1 - 0.502) = 0.448
+    fn ink_looks_through_the_tint() {
+        // A dark box on a bright wallpaper keeps white text: black at about 53 % over 0.9 looks 0.42.
+        assert!(!decide_ink(false, Some(0.9), [0, 0, 0, 135]));
+        // A nearly clear box lets the bright wallpaper through: dark text.
+        assert!(decide_ink(false, Some(0.9), [0, 0, 0, 50])); // 0.9 * (1 - 0.196) = 0.72
         // A white tint raises it: 0.4 behind a half-opaque white tint is about 0.70.
-        let white = [255, 255, 255, 128];
-        assert!(decide_ink(false, Some(0.4), 40, white));
-        assert!(!decide_ink(false, Some(0.4), 0, white));
+        assert!(decide_ink(false, Some(0.4), [255, 255, 255, 128]));
+        assert!(!decide_ink(false, Some(0.4), [0, 0, 0, 0]));
     }
 
     #[test]

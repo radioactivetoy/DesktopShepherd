@@ -152,7 +152,7 @@ impl DeskApp {
         ink.rects.remove(&id);
         ink.gen.remove(&id);
         ink.pic.remove(&id);
-        ink.night.remove(&id);
+        ink.tint.remove(&id);
     }
 
     pub(super) fn act_restore_deleted(&mut self, id: u64) {
