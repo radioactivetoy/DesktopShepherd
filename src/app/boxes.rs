@@ -46,6 +46,16 @@ impl DeskApp {
             self.ui.glass = hosts.has_glass();
             self.ui.snap_on = self.layout.settings.snap;
             self.ui.snap_gap = self.layout.settings.snap_gap;
+            let movable: Vec<(u64, isize)> = {
+                let hwnds = &self.ui.hwnds;
+                self.layout
+                    .fences
+                    .iter()
+                    .filter(|f| !f.locked && !self.boxes_hidden && f.page == self.layout.current_page && !self.away.contains(&f.id))
+                    .filter_map(|f| hwnds.get(&f.id).map(|h| (f.id, *h)))
+                    .collect()
+            };
+            self.ui.movable = movable;
             self.ui.snap_grid = if self.layout.settings.snap_grid { self.layout.settings.grid_size.clamp(4.0, 200.0) } else { 0.0 };
             let ids: Vec<u64> = self.layout.fences.iter().map(|f| f.id).collect();
             hosts.retain(&ids);

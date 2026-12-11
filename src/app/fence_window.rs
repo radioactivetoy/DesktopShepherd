@@ -717,13 +717,22 @@ fn title_bar(
                 // the mouse was once egui recognised the drag a few pixels later).
                 let local = ctx.input(|i| i.pointer.press_origin()).unwrap_or(c - current.min.to_vec2());
                 let grab = (local.x * ppp, local.y * ppp);
+                // Ctrl: every other unlocked box on this page moves along.
+                st.move_group = if ctx.input(|i| i.modifiers.ctrl) { st.movable.iter().map(|(id, _)| *id).filter(|id| *id != fence.id).collect() } else { Vec::new() };
+                let followers: Vec<isize> = st.movable.iter().filter(|(id, _)| st.move_group.contains(id)).map(|(_, h)| *h).collect();
                 let snap = snap_targets(st, fence.id, 1.0);
-                crate::host::move_with_mouse(bh, (grab.0.round() as i32, grab.1.round() as i32), snap);
+                crate::host::move_with_mouse(bh, (grab.0.round() as i32, grab.1.round() as i32), snap, followers);
             }
         }
     }
     if title.drag_stopped() {
         st.drag = None;
+        // Boxes that moved along: their new places are remembered like the dragged box's own.
+        for id in std::mem::take(&mut st.move_group) {
+            st.moved_by_person.insert(id);
+            st.rebind.insert(id);
+            st.group_moved = true;
+        }
         // Remember the monitor the person left it on (by role or fixed monitor, per the
         // settings) right away, and once more when its final position arrives.
         st.moved_by_person.insert(fence.id);

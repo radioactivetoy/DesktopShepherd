@@ -217,6 +217,11 @@ struct UiState {
     glass: bool,
     /// Snapping while moving/resizing (from the settings) and the gap between boxes (points).
     snap_on: bool,
+    /// Boxes a Ctrl + drag can take along (shown, unlocked: id and window), the ones moving along
+    /// in the drag now, and whether such a drag just ended (their saved places are read next pass).
+    movable: Vec<(u64, isize)>,
+    move_group: Vec<u64>,
+    group_moved: bool,
     snap_gap: f32,
     /// Grid size in points (0 = grid snapping off).
     snap_grid: f32,
@@ -393,6 +398,7 @@ pub struct DeskApp {
     reveal_hotkey_applied: usize,
     reveal_hotkey_ok: bool,
     revealed: Option<Instant>,
+    group_redraw_at: Option<Instant>,
     boxes_hidden: bool,
     /// Boxes whose monitor isn't connected (by role or physical display, per the setting): not
     /// shown and not moved, back when that monitor returns. Never saved.
@@ -715,6 +721,7 @@ impl DeskApp {
             reveal_hotkey_applied: usize::MAX,
             reveal_hotkey_ok: true,
             revealed: None,
+            group_redraw_at: None,
             boxes_hidden: false,
             away: HashSet::new(),
             visiting: HashSet::new(),
@@ -1177,7 +1184,7 @@ fn snap_targets(st: &UiState, own: u64, px_per_unit: f32) -> Option<crate::snap:
     }
     let k = px_per_unit.max(0.1);
     let to = |r: [i32; 4]| crate::snap::R::new(r[0] as f32 / k, r[1] as f32 / k, r[2] as f32 / k, r[3] as f32 / k);
-    let boxes = st.hwnds.iter().filter(|(id, _)| **id != own).filter_map(|(_, h)| desktop::window_rect_px(*h)).map(to).collect();
+    let boxes = st.hwnds.iter().filter(|(id, _)| **id != own && !st.move_group.contains(*id)).filter_map(|(_, h)| desktop::window_rect_px(*h)).map(to).collect();
     let screens = desktop::work_areas_px().into_iter().map(to).collect();
     let s = desktop::system_scale();
     Some(crate::snap::Snap { boxes, screens, dist: 10.0 * s / k, gap: st.snap_gap.max(0.0) * s / k, grid: st.snap_grid * s / k })

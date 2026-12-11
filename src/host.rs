@@ -1388,13 +1388,22 @@ impl HostSystem {
 /// (the window is truly see-through, so moving needs no redrawing at all).
 /// `snap` (pixels): edges jump onto other boxes and the screen edges; holding Alt places the
 /// box freely.
-pub fn move_with_mouse(hwnd: isize, grab: (i32, i32), snap: Option<crate::snap::Snap>) {
+/// `followers`: other boxes (window handles) that move by the same distance (Ctrl + drag).
+pub fn move_with_mouse(hwnd: isize, grab: (i32, i32), snap: Option<crate::snap::Snap>, followers: Vec<isize>) {
     let _ = std::thread::Builder::new().name("box-move".into()).spawn(move || unsafe {
         let h = HWND(hwnd as *mut _);
         let mut last = (i32::MIN, i32::MIN);
         let mut wr = RECT::default();
         let _ = GetWindowRect(h, &mut wr);
         let (w, ht) = ((wr.right - wr.left) as f32, (wr.bottom - wr.top) as f32);
+        // Where each follower starts (pixels); a follower whose window is gone is left out.
+        let starts: Vec<(isize, i32, i32)> = followers
+            .iter()
+            .filter_map(|f| {
+                let mut r = RECT::default();
+                GetWindowRect(HWND(*f as *mut _), &mut r).ok().map(|_| (*f, r.left, r.top))
+            })
+            .collect();
         loop {
             let mut p = POINT::default();
             if GetCursorPos(&mut p).is_ok() {
@@ -1409,6 +1418,11 @@ pub fn move_with_mouse(hwnd: isize, grab: (i32, i32), snap: Option<crate::snap::
                     let _ = SetWindowPos(h, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
                     last = (x, y);
                     crate::shadow::follow(hwnd, x, y);
+                    let (dx, dy) = (x - wr.left, y - wr.top);
+                    for (f, fx, fy) in &starts {
+                        let _ = SetWindowPos(HWND(*f as *mut _), None, fx + dx, fy + dy, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+                        crate::shadow::follow(*f, fx + dx, fy + dy);
+                    }
                 }
             }
             if !crate::ghost::primary_button_down() {

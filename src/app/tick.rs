@@ -379,6 +379,17 @@ impl DeskApp {
     /// windows; it ends on the next press, when another program's window comes to the front, after
     /// 8 seconds, or when the boxes shown change (page, hide all).
     pub(super) fn handle_reveal(&mut self) {
+        // A Ctrl + drag moved several boxes: they were not redrawn, so read where they ended up
+        // now and once more shortly after (the last window moves are asynchronous).
+        if std::mem::take(&mut self.ui.group_moved) {
+            self.redraw_all = true;
+            self.group_redraw_at = Some(Instant::now() + Duration::from_millis(300));
+            crate::runloop::wake_after(Duration::from_millis(350));
+        }
+        if self.group_redraw_at.is_some_and(|t| t <= Instant::now()) {
+            self.group_redraw_at = None;
+            self.redraw_all = true;
+        }
         const REVEAL_SECS: u64 = 8;
         #[cfg(windows)]
         if self.persist {
