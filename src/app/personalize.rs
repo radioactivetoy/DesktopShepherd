@@ -466,6 +466,17 @@ fn tab_title(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
         fence.tab_pos = if right { TabPos::Right } else { TabPos::Top };
         dirty = true;
     }
+    if let Some(i) = pick_row(ui, t("Tab style"), &[t("Underline"), t("Rounded"), t("Pill")], fence.tab_style as usize, 74.0) {
+        fence.tab_style = i as u8;
+        dirty = true;
+    }
+    if let Some(i) = pick_row(ui, t("Side tab text"), &[t("Sideways"), t("Upright short"), t("Icon only")], fence.side_tabs as usize, 90.0) {
+        fence.side_tabs = i as u8;
+        dirty = true;
+    }
+    dirty |= check_row(ui, &mut fence.tab_icons, t("Icon before each tab name"));
+    dirty |= check_row(ui, &mut fence.tabs_in_title, t("Tabs in the title row (top title, tabs on top)"));
+    dirty |= check_row(ui, &mut fence.group_dots, t("Dots and counter in groups"));
     dirty |= header_options(ui, fence);
     dirty
 }

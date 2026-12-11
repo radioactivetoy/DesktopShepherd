@@ -64,13 +64,25 @@ pub(super) fn fence_window(
         }
 
         // The strip of names when this box is in a group (takes its height off the top of the content).
-        group_row(ctx, ui, fence.id, st, actions, &mut a.content);
+        group_row(ctx, ui, fence.id, (fence.tab_style, fence.group_dots), st, actions, &mut a.content);
 
         // Tabs.
         let sel = fence.sel_tab.min(tabs.len().saturating_sub(1));
         if let Some(strip) = a.tabs {
             if tabs_strip(ctx, ui, &painter, fence, desk, st, strip, tabs, sel) {
                 dirty = true;
+            }
+            // Tabs in the title row: a "…" button at the right opens the box menu.
+            if fv::tabs_in_title_row(fence, tabs.len()) {
+                let b = Rect::from_min_max(Pos2::new(strip.max.x, strip.min.y), Pos2::new(a.title.max.x, a.title.max.y));
+                let resp = ui.interact(b, ui.id().with(("title-menu", fence.id)), Sense::click());
+                let col = crate::ink::text().linear_multiply(if resp.hovered() { 1.0 } else { 0.65 });
+                for dx in [-5.0_f32, 0.0, 5.0] {
+                    painter.circle_filled(b.center() + Vec2::new(dx, 0.0), 1.4, col);
+                }
+                if resp.clicked() {
+                    open_menu(ctx, st, MenuTarget::Fence(fence.id));
+                }
             }
         }
 
@@ -753,7 +765,7 @@ fn title_bar(
         open_menu(ctx, st, MenuTarget::Fence(fence.id));
     }
     let item_count = if fence.widget.is_some() { None } else { Some(tabs.iter().map(|t| t.1.len()).sum::<usize>()) };
-    fv::paint_title_x(painter, fence, showing_full, title_rect, 1.0, title.hovered(), pointer_inside, item_count);
+    fv::paint_title_x(painter, fence, showing_full, title_rect, 1.0, title.hovered(), pointer_inside, item_count, fv::tabs_in_title_row(fence, tabs.len()));
     dirty
 }
 
@@ -817,6 +829,12 @@ fn tabs_strip(
     let mut dropped: Option<usize> = None;
     for (i, r) in rects.iter().enumerate() {
         let resp = ui.interact(*r, ui.id().with(("tab", i)), if can_reorder { Sense::click_and_drag() } else { Sense::click() });
+        // Hover: a faint shape under the tab the mouse is over (not the shown one), matching the tab style.
+        if resp.hovered() && i != sel {
+            let inner = r.shrink2(Vec2::new(2.0, 2.0));
+            let rad = match fence.tab_style { 2 => (inner.width().min(inner.height()) / 2.0).min(255.0) as u8, _ => 6 };
+            painter.rect_filled(inner, egui::CornerRadius::same(rad), crate::ink::text().linear_multiply(0.08));
+        }
         if resp.clicked() && fence.sel_tab != i {
             fence.sel_tab = i;
             dirty = true;
@@ -981,7 +999,7 @@ fn grid_metrics(fence: &Fence, spacing: (f32, f32), content_w: f32) -> GridMetri
 
 /// Boxes in a group: a row of their names on top of the content; the shown one is underlined, a
 /// click on another shows that one (`Act::GroupSelect`). Takes its height off the top of `content`.
-fn group_row(ctx: &egui::Context, ui: &mut egui::Ui, id: u64, st: &UiState, actions: &mut Vec<Act>, content: &mut Rect) {
+fn group_row(ctx: &egui::Context, ui: &mut egui::Ui, id: u64, (tab_style, dots): (u8, bool), st: &UiState, actions: &mut Vec<Act>, content: &mut Rect) {
     let Some((members, active)) = st.groups.iter().find(|(m, _)| m.iter().any(|(mid, _)| *mid == id)) else { return };
     let row = Rect::from_min_size(content.min, Vec2::new(content.width(), 24.0));
     content.min.y += 28.0;
@@ -996,17 +1014,39 @@ fn group_row(ctx: &egui::Context, ui: &mut egui::Ui, id: u64, st: &UiState, acti
         }
         let resp = ui.interact(r, ui.id().with(("group-name", id, *mid)), Sense::click());
         let p = ui.painter();
-        if resp.hovered() && !is_active {
-            p.rect_filled(r, egui::CornerRadius::same(5), accent().linear_multiply(0.18));
+        let radius = if tab_style == 2 { (r.height() / 2.0) as u8 } else { 5 };
+        if tab_style > 0 && is_active {
+            p.rect_filled(r.shrink2(Vec2::new(0.0, 1.0)), egui::CornerRadius::same(radius), crate::ink::text().linear_multiply(0.14));
+        } else if resp.hovered() && !is_active {
+            p.rect_filled(r, egui::CornerRadius::same(radius), accent().linear_multiply(0.18));
         }
         p.galley(Pos2::new(r.min.x + 8.0, r.center().y - galley.size().y / 2.0), galley, color);
-        if is_active {
+        if is_active && tab_style == 0 {
             p.line_segment([Pos2::new(r.min.x + 6.0, r.max.y - 1.0), Pos2::new(r.max.x - 6.0, r.max.y - 1.0)], egui::Stroke::new(2.0_f32, accent()));
         }
         if resp.clicked() && !is_active {
             actions.push(Act::GroupSelect(*mid));
         }
         x = r.max.x + 2.0;
+    }
+    // Dots (the shown one is a short accent bar) and "1/3" at the right end of the row.
+    if dots {
+        let n = members.len();
+        let at = members.iter().position(|(mid, _)| mid == active).unwrap_or(0);
+        let col = crate::ink::text();
+        let g = ctx.fonts(|f| f.layout_no_wrap(format!("{}/{}", at + 1, n), FontId::proportional(12.0), col.linear_multiply(0.6)));
+        let right = row.max.x - 4.0;
+        let p = ui.painter();
+        let tx = right - g.size().x;
+        p.galley(Pos2::new(tx, row.center().y - g.size().y / 2.0), g, col);
+        let mut dx = tx - 10.0;
+        for i in (0..n).rev() {
+            let on = i == at;
+            let w = if on { 14.0 } else { 6.0 };
+            let r = Rect::from_min_size(Pos2::new(dx - w, row.center().y - 3.0), Vec2::new(w, 6.0));
+            p.rect_filled(r, egui::CornerRadius::same(3), if on { accent() } else { col.linear_multiply(0.3) });
+            dx -= w + 4.0;
+        }
     }
 }
 

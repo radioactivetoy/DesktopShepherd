@@ -226,6 +226,14 @@ pub struct FenceAreas {
     pub content: Rect,
 }
 
+/// Tabs share the title row (option, top title, top tabs, several tabs).
+pub fn tabs_in_title_row(fence: &Fence, tab_count: usize) -> bool {
+    fence.tabs_in_title && fence.title_pos == TitlePos::Top && fence.tab_pos == TabPos::Top && tab_count > 1
+}
+
+/// Width kept free at the right end of the title row for the menu button when tabs sit in it.
+pub const TITLE_ROW_BUTTON: f32 = 28.0;
+
 pub fn areas(fence: &Fence, rect: Rect, tab_count: usize, scale: f32) -> FenceAreas {
     areas_x(fence, fence.expanded, rect, tab_count, scale)
 }
@@ -256,7 +264,9 @@ pub fn areas_x(fence: &Fence, expanded: bool, rect: Rect, tab_count: usize, scal
             (Rect::from_min_max(rect.min, Pos2::new(rect.max.x, rect.min.y + g)), Rect::from_min_max(Pos2::new(rect.min.x, rect.min.y + g), rect.max))
         }
     };
-    let tabs = if tab_count > 1 {
+    let tabs = if tabs_in_title_row(fence, tab_count) {
+        Some(Rect::from_min_max(title.min, Pos2::new(title.max.x - TITLE_ROW_BUTTON * scale, title.max.y)))
+    } else if tab_count > 1 {
         Some(match fence.tab_pos {
             TabPos::Right => {
                 let r = Rect::from_min_max(Pos2::new(rest.max.x - tb, rest.min.y), rest.max);
@@ -656,7 +666,7 @@ fn vertical_galley(painter: &egui::Painter, strip: Rect, galley: std::sync::Arc<
 
 pub fn paint_title(painter: &egui::Painter, fence: &Fence, title: Rect, scale: f32, hovered: bool) {
     // (the layout preview has no mouse: a title that shows on hover is drawn)
-    paint_title_x(painter, fence, fence.expanded, title, scale, hovered, true, None)
+    paint_title_x(painter, fence, fence.expanded, title, scale, hovered, true, None, false)
 }
 
 /// The title's colour: the box's text colour (or the title's own), dimmed when not hovered
@@ -709,7 +719,7 @@ fn paint_header(painter: &egui::Painter, fence: &Fence, title: Rect, scale: f32)
 /// mouse is over the whole box (`box_hover`, for titles that only show on hover) and the number of
 /// items for the count badge (None = no badge).
 #[allow(clippy::too_many_arguments)]
-pub fn paint_title_x(painter: &egui::Painter, fence: &Fence, expanded: bool, title: Rect, scale: f32, hovered: bool, box_hover: bool, count: Option<usize>) {
+pub fn paint_title_x(painter: &egui::Painter, fence: &Fence, expanded: bool, title: Rect, scale: f32, hovered: bool, box_hover: bool, count: Option<usize>, hide_text: bool) {
     let color = title_color(fence, hovered);
     if expanded && fence.title_pos == TitlePos::Hidden {
         // No title: only a faint handle while the mouse is over the strip.
@@ -723,7 +733,7 @@ pub fn paint_title_x(painter: &egui::Painter, fence: &Fence, expanded: bool, tit
     if expanded {
         paint_header(painter, fence, title, scale);
     }
-    let show_text = !(fence.title_on_hover && expanded && !box_hover);
+    let show_text = !hide_text && !(fence.title_on_hover && expanded && !box_hover);
     if show_text {
         let font = FontId::new(fence.title_size * scale, family(fence));
         let mut text = if fence.title_caps { fence.name.to_uppercase() } else { fence.name.clone() };
@@ -801,17 +811,62 @@ pub fn paint_tabs(painter: &egui::Painter, fence: &Fence, strip: Rect, names: &[
                 Rect::from_min_size(Pos2::new(strip.min.x, strip.min.y + i as f32 * h), Vec2::new(strip.width(), h))
             }
             TabPos::Top => {
-                let w = (strip.width() / n).min(90.0 * scale);
+                let w = (strip.width() / n).min(if fence.tab_icons { 120.0 } else { 90.0 } * scale);
                 Rect::from_min_size(Pos2::new(strip.min.x + i as f32 * w, strip.min.y), Vec2::new(w, strip.height()))
             }
         };
         let active = i == sel;
         let color = if active { text_color(fence, 1.0) } else { text_color(fence, 0.67) };
         let mark = text_color(fence, 0.9);
+        // Rounded / pill tabs: the shown tab sits on a soft filled shape instead of an underline.
+        let filled = fence.tab_style > 0;
+        if filled && active {
+            let inner = r.shrink2(Vec2::new(2.0 * scale, 2.0 * scale));
+            let rad = if fence.tab_style == 2 { (inner.width().min(inner.height()) / 2.0).min(255.0) } else { 6.0 * scale };
+            painter.rect_filled(inner, CornerRadius::same(rad as u8), text_color(fence, 0.14));
+        }
         match fence.tab_pos {
             TabPos::Right => {
-                vertical_text(painter, r, name, font.clone(), color);
-                if active {
+                let accent = crate::ink::accent_or(Color32::from_rgb(90, 150, 255)).linear_multiply(if active { 1.0 } else { 0.6 });
+                let clip = painter.with_clip_rect(r);
+                match fence.side_tabs {
+                    // Icon only: a coloured rounded square with the tab's first letter.
+                    2 => {
+                        let side = (r.width() - 8.0 * scale).clamp(12.0, 20.0 * scale);
+                        let ir = Rect::from_center_size(r.center(), Vec2::splat(side));
+                        clip.rect_filled(ir, CornerRadius::same((4.0 * scale) as u8), accent);
+                        let letter: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+                        let g = painter.layout_no_wrap(letter, FontId::new(side * 0.6, family(fence)), Color32::from_white_alpha(if active { 245 } else { 200 }));
+                        clip.galley(ir.center() - g.size() / 2.0, g, Color32::WHITE);
+                    }
+                    // Upright short label: the first letters, written horizontally.
+                    1 => {
+                        let short: String = name.chars().take(3).collect();
+                        let mut f = font.clone();
+                        let mut g = painter.layout_no_wrap(short.clone(), f.clone(), color);
+                        let room = r.width() - 4.0 * scale;
+                        if g.size().x > room {
+                            f.size *= (room / g.size().x).max(0.5);
+                            g = painter.layout_no_wrap(short, f, color);
+                        }
+                        let off = if fence.tab_icons { 7.0 * scale } else { 0.0 };
+                        if fence.tab_icons {
+                            let ir = Rect::from_center_size(Pos2::new(r.center().x, r.center().y - g.size().y / 2.0 - 2.0 * scale), Vec2::splat(8.0 * scale));
+                            clip.rect_filled(ir, CornerRadius::same((2.0 * scale) as u8), accent);
+                        }
+                        clip.galley(Pos2::new(r.center().x - g.size().x / 2.0, r.center().y - g.size().y / 2.0 + off), g, color);
+                    }
+                    _ => {
+                        let mut tr = r;
+                        if fence.tab_icons {
+                            let ir = Rect::from_min_size(Pos2::new(r.center().x - 5.0 * scale, r.min.y + 8.0 * scale), Vec2::splat(10.0 * scale));
+                            clip.rect_filled(ir, CornerRadius::same((2.5 * scale) as u8), accent);
+                            tr.min.y += 16.0 * scale;
+                        }
+                        vertical_text(painter, tr, name, font.clone(), color);
+                    }
+                }
+                if active && !filled {
                     painter.line_segment(
                         [Pos2::new(r.min.x + 1.0, r.min.y + 4.0), Pos2::new(r.min.x + 1.0, r.max.y - 4.0)],
                         Stroke::new(1.5 * scale, mark),
@@ -820,9 +875,17 @@ pub fn paint_tabs(painter: &egui::Painter, fence: &Fence, strip: Rect, names: &[
             }
             TabPos::Top => {
                 let g = painter.layout_no_wrap(name.clone(), font.clone(), color);
-                let pos = Pos2::new(r.center().x - g.size().x / 2.0, r.center().y - g.size().y / 2.0);
+                // Optional small icon before the name: a little rounded square in the accent colour.
+                let icon_w = if fence.tab_icons { 14.0 * scale } else { 0.0 };
+                let total = g.size().x + icon_w;
+                let left = r.center().x - total / 2.0;
+                if fence.tab_icons {
+                    let ir = Rect::from_min_size(Pos2::new(left, r.center().y - 5.0 * scale), Vec2::splat(10.0 * scale));
+                    painter.with_clip_rect(r).rect_filled(ir, CornerRadius::same((2.5 * scale) as u8), crate::ink::accent_or(Color32::from_rgb(90, 150, 255)).linear_multiply(if active { 1.0 } else { 0.6 }));
+                }
+                let pos = Pos2::new(left + icon_w, r.center().y - g.size().y / 2.0);
                 painter.with_clip_rect(r).galley(pos, g, color);
-                if active {
+                if active && !filled {
                     painter.line_segment(
                         [Pos2::new(r.min.x + 6.0, r.max.y - 1.0), Pos2::new(r.max.x - 6.0, r.max.y - 1.0)],
                         Stroke::new(1.5 * scale, mark),
@@ -903,7 +966,7 @@ pub fn paint_static(painter: &egui::Painter, icons: &mut IconCache, fence: &Fenc
     }
     let tabs = visible_tabs(fence, desk);
     let a = areas(fence, rect, tabs.len(), scale);
-    paint_title(painter, fence, a.title, scale, false);
+    paint_title_x(painter, fence, fence.expanded, a.title, scale, false, true, None, tabs_in_title_row(fence, tabs.len()));
     if !fence.expanded {
         return;
     }
