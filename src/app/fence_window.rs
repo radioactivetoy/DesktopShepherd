@@ -72,18 +72,6 @@ pub(super) fn fence_window(
             if tabs_strip(ctx, ui, &painter, fence, desk, st, strip, tabs, sel) {
                 dirty = true;
             }
-            // Tabs in the title row: a "…" button at the right opens the box menu.
-            if fv::tabs_in_title_row(fence, tabs.len()) {
-                let b = Rect::from_min_max(Pos2::new(strip.max.x, strip.min.y), Pos2::new(a.title.max.x, a.title.max.y));
-                let resp = ui.interact(b, ui.id().with(("title-menu", fence.id)), Sense::click());
-                let col = crate::ink::text().linear_multiply(if resp.hovered() { 1.0 } else { 0.65 });
-                for dx in [-5.0_f32, 0.0, 5.0] {
-                    painter.circle_filled(b.center() + Vec2::new(dx, 0.0), 1.4, col);
-                }
-                if resp.clicked() {
-                    open_menu(ctx, st, MenuTarget::Fence(fence.id));
-                }
-            }
         }
 
         // Widget content.

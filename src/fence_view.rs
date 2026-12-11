@@ -231,9 +231,6 @@ pub fn tabs_in_title_row(fence: &Fence, tab_count: usize) -> bool {
     fence.tabs_in_title && fence.title_pos == TitlePos::Top && fence.tab_pos == TabPos::Top && tab_count > 1
 }
 
-/// Width kept free at the right end of the title row for the menu button when tabs sit in it.
-pub const TITLE_ROW_BUTTON: f32 = 28.0;
-
 pub fn areas(fence: &Fence, rect: Rect, tab_count: usize, scale: f32) -> FenceAreas {
     areas_x(fence, fence.expanded, rect, tab_count, scale)
 }
@@ -265,7 +262,7 @@ pub fn areas_x(fence: &Fence, expanded: bool, rect: Rect, tab_count: usize, scal
         }
     };
     let tabs = if tabs_in_title_row(fence, tab_count) {
-        Some(Rect::from_min_max(title.min, Pos2::new(title.max.x - TITLE_ROW_BUTTON * scale, title.max.y)))
+        Some(title)
     } else if tab_count > 1 {
         Some(match fence.tab_pos {
             TabPos::Right => {
