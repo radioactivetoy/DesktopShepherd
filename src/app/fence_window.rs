@@ -50,7 +50,7 @@ pub(super) fn fence_window(
         let tabs_data = tabs_for(fence, desk, st);
         let tabs = &tabs_data.tabs;
         let tab_count = if fence.widget.is_some() { 1 } else { tabs.len() };
-        let a = fv::areas_x(fence, showing_full, rect, tab_count, 1.0);
+        let mut a = fv::areas_x(fence, showing_full, rect, tab_count, 1.0);
 
         if title_bar(ctx, ui, &painter, fence, st, a.title, tabs, showing_full, pointer_inside, current, ppp) {
             dirty = true;
@@ -62,6 +62,9 @@ pub(super) fn fence_window(
         if !showing_full {
             return;
         }
+
+        // The strip of names when this box is in a group (takes its height off the top of the content).
+        group_row(ctx, ui, fence.id, st, actions, &mut a.content);
 
         // Tabs.
         let sel = fence.sel_tab.min(tabs.len().saturating_sub(1));
@@ -974,6 +977,37 @@ fn grid_metrics(fence: &Fence, spacing: (f32, f32), content_w: f32) -> GridMetri
     // "Pages with dots": one screenful of icons at a time; the wheel or the dots flip.
     let paged = fence.overflow == 1;
     GridMetrics { details, cell, group, style, icon, manual, paged }
+}
+
+/// Boxes in a group: a row of their names on top of the content; the shown one is underlined, a
+/// click on another shows that one (`Act::GroupSelect`). Takes its height off the top of `content`.
+fn group_row(ctx: &egui::Context, ui: &mut egui::Ui, id: u64, st: &UiState, actions: &mut Vec<Act>, content: &mut Rect) {
+    let Some((members, active)) = st.groups.iter().find(|(m, _)| m.iter().any(|(mid, _)| *mid == id)) else { return };
+    let row = Rect::from_min_size(content.min, Vec2::new(content.width(), 24.0));
+    content.min.y += 28.0;
+    let mut x = row.min.x + 4.0;
+    for (mid, name) in members {
+        let is_active = mid == active;
+        let color = if is_active { crate::ink::text() } else { crate::ink::text().linear_multiply(0.65) };
+        let galley = ctx.fonts(|f| f.layout_no_wrap(name.clone(), FontId::proportional(13.0), color));
+        let r = Rect::from_min_size(Pos2::new(x, row.min.y), Vec2::new(galley.size().x + 16.0, row.height()));
+        if r.max.x > row.max.x {
+            break; // no room for more names
+        }
+        let resp = ui.interact(r, ui.id().with(("group-name", id, *mid)), Sense::click());
+        let p = ui.painter();
+        if resp.hovered() && !is_active {
+            p.rect_filled(r, egui::CornerRadius::same(5), accent().linear_multiply(0.18));
+        }
+        p.galley(Pos2::new(r.min.x + 8.0, r.center().y - galley.size().y / 2.0), galley, color);
+        if is_active {
+            p.line_segment([Pos2::new(r.min.x + 6.0, r.max.y - 1.0), Pos2::new(r.max.x - 6.0, r.max.y - 1.0)], egui::Stroke::new(2.0_f32, accent()));
+        }
+        if resp.clicked() && !is_active {
+            actions.push(Act::GroupSelect(*mid));
+        }
+        x = r.max.x + 2.0;
+    }
 }
 
 /// A folder box showing a subfolder: a Back row on top ("‹ Downloads › Photos"), like a

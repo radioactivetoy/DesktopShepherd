@@ -255,20 +255,51 @@ impl DeskApp {
     /// Works out which boxes have no monitor now (`away`: hidden, never moved). With no
     /// monitors listed at all (a moment during a display change) nothing changes.
     pub(super) fn update_away(&mut self) {
-        if self.monitors.is_empty() {
+        // Boxes in a group that are not the one shown stay hidden too (kept apart from the
+        // monitor ones, which Settings lists).
+        self.layout.repair_groups();
+        if !self.monitors.is_empty() {
+            // Boxes no longer missing their monitor stop "visiting" the main screen.
+            let visiting: HashSet<u64> = self.layout.fences.iter().filter(|f| self.visiting.contains(&f.id) && self.home_monitor(f).is_none()).map(|f| f.id).collect();
+            self.visiting = visiting;
+            let away: HashSet<u64> = self.layout.fences.iter().filter(|f| self.home_monitor(f).is_none() && !self.visiting.contains(&f.id)).map(|f| f.id).collect();
+            if away != self.monitor_away {
+                if !away.is_empty() {
+                    let names: Vec<&str> = self.layout.fences.iter().filter(|f| away.contains(&f.id)).map(|f| f.name.as_str()).collect();
+                    storage::log_line(&format!("monitors: {} box(es) hidden until their monitor is back: {}", away.len(), names.join(", ")));
+                }
+                self.monitor_away = away;
+            }
+        }
+        let mut all = self.monitor_away.clone();
+        all.extend(self.layout.inactive_members());
+        if all != self.away {
+            self.away = all;
+            self.redraw_all = true;
+        }
+    }
+
+    /// Boxes in one group share the shown box's place: after the shown one was moved or resized
+    /// (or a layout was loaded) the others are moved to match, so any of them appears in the
+    /// right spot when picked.
+    pub(super) fn sync_groups(&mut self) {
+        // Which boxes are hidden by a group may be out of date (a layout was loaded or restored).
+        if !self.layout.groups.is_empty() || self.away.len() != self.monitor_away.len() {
+            let mut expected = self.monitor_away.clone();
+            expected.extend(self.layout.inactive_members());
+            if expected != self.away {
+                self.update_away();
+            }
+        }
+        if self.layout.groups.is_empty() {
             return;
         }
-        // Boxes no longer missing their monitor stop "visiting" the main screen.
-        let visiting: HashSet<u64> = self.layout.fences.iter().filter(|f| self.visiting.contains(&f.id) && self.home_monitor(f).is_none()).map(|f| f.id).collect();
-        self.visiting = visiting;
-        let away: HashSet<u64> = self.layout.fences.iter().filter(|f| self.home_monitor(f).is_none() && !self.visiting.contains(&f.id)).map(|f| f.id).collect();
-        if away != self.away {
-            if !away.is_empty() {
-                let names: Vec<&str> = self.layout.fences.iter().filter(|f| away.contains(&f.id)).map(|f| f.name.as_str()).collect();
-                storage::log_line(&format!("monitors: {} box(es) hidden until their monitor is back: {}", away.len(), names.join(", ")));
+        let moved = self.layout.sync_group_places();
+        if !moved.is_empty() {
+            for id in moved {
+                self.place_box(id);
             }
-            self.away = away;
-            self.redraw_all = true;
+            self.mark_dirty();
         }
     }
 

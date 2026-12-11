@@ -342,7 +342,7 @@ impl DeskApp {
             .layout
             .fences
             .iter()
-            .filter(|f| self.away.contains(&f.id) || self.visiting.contains(&f.id))
+            .filter(|f| self.monitor_away.contains(&f.id) || self.visiting.contains(&f.id))
             .map(|f| (f.id, f.name.clone(), self.visiting.contains(&f.id)))
             .collect();
         missing.sort_by_key(|a| a.1.to_lowercase());

@@ -56,6 +56,19 @@ impl DeskApp {
                     .collect()
             };
             self.ui.movable = movable;
+            // For the "Group with..." list and the strip of names on grouped boxes.
+            let name_of = |f: &Fence| if f.name.trim().is_empty() { t("(no name)").to_string() } else { f.name.clone() };
+            let box_names: Vec<(u64, String)> = self.layout.fences.iter().map(|f| (f.id, name_of(f))).collect();
+            let groups: Vec<(Vec<(u64, String)>, u64)> = self
+                .layout
+                .groups
+                .iter()
+                .map(|g| (g.members.iter().filter_map(|m| box_names.iter().find(|(id, _)| id == m).cloned()).collect(), g.active))
+                .collect();
+            if box_names != self.ui.box_names || groups != self.ui.groups {
+                self.ui.box_names = box_names;
+                self.ui.groups = groups;
+            }
             self.ui.snap_grid = if self.layout.settings.snap_grid { self.layout.settings.grid_size.clamp(4.0, 200.0) } else { 0.0 };
             let ids: Vec<u64> = self.layout.fences.iter().map(|f| f.id).collect();
             hosts.retain(&ids);

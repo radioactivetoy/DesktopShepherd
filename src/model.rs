@@ -194,6 +194,26 @@ impl Fence {
         self.folder.as_ref().map(|f| self.browse.as_ref().unwrap_or(f))
     }
 
+    /// Takes the place, size, page and monitor of `src` (boxes in one group share them).
+    pub fn copy_place_from(&mut self, src: &Fence) {
+        self.rect = src.rect;
+        self.expanded = src.expanded;
+        self.page = src.page;
+        self.monitor_role = src.monitor_role;
+        self.monitor_name = src.monitor_name.clone();
+        self.monitor_offset = src.monitor_offset;
+    }
+
+    /// Whether this box already has the place, size, page and monitor of `src`.
+    pub fn has_place_of(&self, src: &Fence) -> bool {
+        self.rect == src.rect
+            && self.expanded == src.expanded
+            && self.page == src.page
+            && self.monitor_role == src.monitor_role
+            && self.monitor_name == src.monitor_name
+            && self.monitor_offset == src.monitor_offset
+    }
+
     /// True when this box's tabs come from the tab rules: an auto-sort box, or a folder box
     /// split by kind.
     pub fn rule_tabs(&self) -> bool {
@@ -591,6 +611,22 @@ pub struct Layout {
     pub current_page: u32,
     /// The person's own saved looks (Personalize > Presets). Built-in ones live in code.
     pub look_presets: Vec<LookPreset>,
+    /// Boxes merged into one place: only the active one shows, a strip of names switches
+    /// (Box menu > Group with...). Older layouts have none.
+    pub groups: Vec<BoxGroup>,
+}
+
+/// Two or more boxes that share one place on the desktop. They keep their own icons, look and
+/// widgets; the group only decides which one is shown. All members always have the active
+/// member's place, size, page and monitor (`Layout::sync_group_places`).
+#[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(default)]
+pub struct BoxGroup {
+    pub id: u64,
+    /// Box ids, in the order the strip shows them.
+    pub members: Vec<u64>,
+    /// The member shown now.
+    pub active: u64,
 }
 
 /// A saved box look. `look` is a Fence used only for its look fields (no items, no widget).
@@ -715,6 +751,109 @@ pub fn builtin_look_presets() -> Vec<LookPreset> {
 }
 
 impl Layout {
+    /// The index of the group box `id` belongs to.
+    pub fn group_index(&self, id: u64) -> Option<usize> {
+        self.groups.iter().position(|g| g.members.contains(&id))
+    }
+
+    /// Boxes that are in a group but not its active member: not shown.
+    pub fn inactive_members(&self) -> std::collections::HashSet<u64> {
+        self.groups.iter().flat_map(|g| g.members.iter().copied().filter(move |m| *m != g.active)).collect()
+    }
+
+    /// Makes the groups consistent after any change to the boxes (a box deleted, a layout loaded):
+    /// members that no longer exist go, a box stays in the first group that lists it, a group
+    /// left with fewer than two boxes is dissolved, and the active member is one of the members.
+    pub fn repair_groups(&mut self) {
+        let ids: std::collections::HashSet<u64> = self.fences.iter().map(|f| f.id).collect();
+        let mut taken = std::collections::HashSet::new();
+        for g in &mut self.groups {
+            g.members.retain(|m| ids.contains(m) && taken.insert(*m));
+            if !g.members.contains(&g.active) {
+                g.active = g.members.first().copied().unwrap_or(0);
+            }
+        }
+        self.groups.retain(|g| g.members.len() >= 2);
+    }
+
+    /// Box `join` joins box `keep`'s group (a new one when `keep` has none) and takes its place.
+    /// `keep` stays the active member. A box in another group leaves it first. False when either
+    /// box is missing or they are the same.
+    pub fn group_boxes(&mut self, keep: u64, join: u64) -> bool {
+        if keep == join || !self.fences.iter().any(|f| f.id == keep) || !self.fences.iter().any(|f| f.id == join) {
+            return false;
+        }
+        if self.group_index(join).is_some() && self.group_index(join) != self.group_index(keep) {
+            self.ungroup_box(join);
+        }
+        match self.group_index(keep) {
+            Some(i) => {
+                if !self.groups[i].members.contains(&join) {
+                    self.groups[i].members.push(join);
+                }
+                self.groups[i].active = keep;
+            }
+            None => {
+                let id = self.groups.iter().map(|g| g.id).max().unwrap_or(0) + 1;
+                self.groups.push(BoxGroup { id, members: vec![keep, join], active: keep });
+            }
+        }
+        self.sync_group_places();
+        true
+    }
+
+    /// Takes box `id` out of its group. It stays where the group is, moved down and right a little
+    /// so it doesn't hide exactly behind it. A group left with one box is dissolved. False when
+    /// the box was in no group.
+    pub fn ungroup_box(&mut self, id: u64) -> bool {
+        let Some(i) = self.group_index(id) else { return false };
+        self.groups[i].members.retain(|m| *m != id);
+        if self.groups[i].active == id {
+            self.groups[i].active = self.groups[i].members.first().copied().unwrap_or(0);
+        }
+        self.repair_groups();
+        if let Some(f) = self.fences.iter_mut().find(|f| f.id == id) {
+            f.rect[0] += 40.0;
+            f.rect[1] += 40.0;
+        }
+        true
+    }
+
+    /// Shows member `id` of its group (it takes the place the shown one had). True when the shown
+    /// box changed.
+    pub fn select_in_group(&mut self, id: u64) -> bool {
+        let Some(i) = self.group_index(id) else { return false };
+        if self.groups[i].active == id {
+            return false;
+        }
+        self.sync_group_places();
+        let from = self.groups[i].active;
+        if let Some(src) = self.fences.iter().find(|f| f.id == from).cloned() {
+            if let Some(f) = self.fences.iter_mut().find(|f| f.id == id) {
+                f.copy_place_from(&src);
+            }
+        }
+        self.groups[i].active = id;
+        true
+    }
+
+    /// Every member gets the active member's place, size, page and monitor. Returns the boxes
+    /// that changed (the app moves their windows).
+    pub fn sync_group_places(&mut self) -> Vec<u64> {
+        let mut changed = Vec::new();
+        for gi in 0..self.groups.len() {
+            let (active, members) = (self.groups[gi].active, self.groups[gi].members.clone());
+            let Some(src) = self.fences.iter().find(|f| f.id == active).cloned() else { continue };
+            for f in self.fences.iter_mut().filter(|f| f.id != active && members.contains(&f.id)) {
+                if !f.has_place_of(&src) {
+                    f.copy_place_from(&src);
+                    changed.push(f.id);
+                }
+            }
+        }
+        changed
+    }
+
     /// "Apply this look to all boxes": every other box gets the look of box `id`, keeping its own
     /// title symbol / title placement when the Settings "keep" options say so. False if there is
     /// no box `id`.
@@ -957,6 +1096,112 @@ pub fn rule_preview<'a>(rules: &[CategoryRule], items: impl IntoIterator<Item = 
         }
     }
     out
+}
+
+#[cfg(test)]
+mod group_tests {
+    use super::*;
+
+    fn layout(n: u64) -> Layout {
+        let fences = (1..=n).map(|id| Fence { id, name: format!("B{id}"), rect: [id as f32 * 100.0, 50.0, 300.0, 200.0], ..Fence::default() }).collect();
+        Layout { fences, ..Layout::default() }
+    }
+
+    #[test]
+    fn grouping_two_boxes_hides_the_joiner_and_gives_it_the_place() {
+        let mut l = layout(3);
+        assert!(l.group_boxes(1, 2));
+        assert_eq!(l.groups.len(), 1);
+        assert_eq!(l.groups[0].active, 1);
+        assert_eq!(l.inactive_members().into_iter().collect::<Vec<_>>(), vec![2]);
+        assert_eq!(l.fences[1].rect, l.fences[0].rect);
+        // A third box joins the same group.
+        assert!(l.group_boxes(1, 3));
+        assert_eq!(l.groups[0].members, vec![1, 2, 3]);
+        assert!(!l.group_boxes(1, 1));
+        assert!(!l.group_boxes(1, 99));
+    }
+
+    #[test]
+    fn a_box_is_only_ever_in_one_group() {
+        let mut l = layout(4);
+        l.group_boxes(1, 2);
+        l.group_boxes(3, 4);
+        l.group_boxes(3, 2); // 2 moves from the first group to the second
+        assert_eq!(l.groups.len(), 1, "the first group was left with one box");
+        assert_eq!(l.groups[0].members, vec![3, 4, 2]);
+    }
+
+    #[test]
+    fn selecting_a_member_moves_it_to_the_shown_place() {
+        let mut l = layout(2);
+        l.group_boxes(1, 2);
+        l.fences[0].rect = [500.0, 400.0, 320.0, 240.0]; // the shown box was moved and resized
+        assert!(l.select_in_group(2));
+        assert_eq!(l.groups[0].active, 2);
+        assert_eq!(l.fences[1].rect, [500.0, 400.0, 320.0, 240.0]);
+        assert!(!l.select_in_group(2), "already shown");
+        assert!(!l.select_in_group(7), "not in a group");
+    }
+
+    #[test]
+    fn sync_copies_the_active_place_to_the_others_and_reports_them() {
+        let mut l = layout(3);
+        l.group_boxes(1, 2);
+        l.group_boxes(1, 3);
+        l.fences[0].rect[0] = 900.0;
+        l.fences[0].page = 2;
+        assert_eq!(l.sync_group_places(), vec![2, 3]);
+        assert_eq!(l.fences[2].rect[0], 900.0);
+        assert_eq!(l.fences[1].page, 2);
+        assert!(l.sync_group_places().is_empty());
+    }
+
+    #[test]
+    fn leaving_a_group_dissolves_a_pair_and_shows_the_box_beside_the_other() {
+        let mut l = layout(2);
+        l.group_boxes(1, 2);
+        assert!(l.ungroup_box(2));
+        assert!(l.groups.is_empty());
+        assert!(l.inactive_members().is_empty());
+        assert_eq!(l.fences[1].rect[0], l.fences[0].rect[0] + 40.0);
+        assert!(!l.ungroup_box(2));
+        // The shown box leaves a group of three: another one is shown.
+        let mut l = layout(3);
+        l.group_boxes(1, 2);
+        l.group_boxes(1, 3);
+        l.ungroup_box(1);
+        assert_eq!(l.groups[0].members, vec![2, 3]);
+        assert_eq!(l.groups[0].active, 2);
+    }
+
+    #[test]
+    fn repair_drops_deleted_boxes_and_small_groups() {
+        let mut l = layout(3);
+        l.group_boxes(1, 2);
+        l.group_boxes(1, 3);
+        l.fences.retain(|f| f.id != 2);
+        l.repair_groups();
+        assert_eq!(l.groups[0].members, vec![1, 3]);
+        l.fences.retain(|f| f.id != 3);
+        l.repair_groups();
+        assert!(l.groups.is_empty());
+        // A saved group with a missing active member or a box listed twice is straightened out.
+        let mut l = layout(3);
+        l.groups = vec![BoxGroup { id: 1, members: vec![1, 2], active: 9 }, BoxGroup { id: 2, members: vec![2, 3], active: 2 }];
+        l.repair_groups();
+        assert_eq!(l.groups.len(), 1);
+        assert_eq!(l.groups[0].active, 1);
+    }
+
+    #[test]
+    fn a_layout_saved_before_groups_still_loads() {
+        let l: Layout = serde_json::from_str(r#"{"fences":[]}"#).expect("old layout");
+        assert!(l.groups.is_empty());
+        let json = serde_json::to_string(&layout(2)).expect("save");
+        let back: Layout = serde_json::from_str(&json).expect("load");
+        assert_eq!(back.fences.len(), 2);
+    }
 }
 
 #[cfg(test)]

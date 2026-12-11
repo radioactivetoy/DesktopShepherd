@@ -132,6 +132,12 @@ enum Act {
     NewFence { auto: bool },
     NewWidget(&'static str),
     DeleteFence(u64),
+    /// Box menu > Group with...: box `join` joins `keep`'s group (a new one if `keep` has none).
+    GroupWith { keep: u64, join: u64 },
+    /// Box menu > Remove from group.
+    Ungroup(u64),
+    /// A name in a group's strip was clicked: show that box.
+    GroupSelect(u64),
     OpenManager,
     RestoreBackup(PathBuf),
     /// Give every box the look of this one (Personalize > Apply this look to all boxes).
@@ -220,6 +226,10 @@ struct UiState {
     /// Boxes a Ctrl + drag can take along (shown, unlocked: id and window), the ones moving along
     /// in the drag now, and whether such a drag just ended (their saved places are read next pass).
     movable: Vec<(u64, isize)>,
+    /// Every box (id, name) for the "Group with..." list, and the groups (members with names, and
+    /// the shown one) for the strip of names; both refreshed each pass.
+    box_names: Vec<(u64, String)>,
+    groups: Vec<(Vec<(u64, String)>, u64)>,
     move_group: Vec<u64>,
     group_moved: bool,
     snap_gap: f32,
@@ -403,6 +413,9 @@ pub struct DeskApp {
     /// Boxes whose monitor isn't connected (by role or physical display, per the setting): not
     /// shown and not moved, back when that monitor returns. Never saved.
     away: HashSet<u64>,
+    /// The part of `away` that is boxes whose monitor isn't connected (the rest of `away` is
+    /// boxes in a group that are not the one shown).
+    monitor_away: HashSet<u64>,
     /// Boxes whose monitor isn't connected but that the person chose to show on the main screen
     /// for now (Layout page). Their monitor assignment is kept; cleared when monitors change.
     visiting: HashSet<u64>,
@@ -724,6 +737,7 @@ impl DeskApp {
             group_redraw_at: None,
             boxes_hidden: false,
             away: HashSet::new(),
+            monitor_away: HashSet::new(),
             visiting: HashSet::new(),
             current_setup: String::new(),
             shown_for: None,
@@ -896,6 +910,9 @@ impl DeskApp {
                 Act::NewFence { auto } => self.act_new_box(auto),
                 Act::NewWidget(kind) => self.act_new_widget(kind),
                 Act::DeleteFence(id) => self.act_delete_box(id),
+                Act::GroupWith { keep, join } => self.act_group_with(keep, join),
+                Act::Ungroup(id) => self.act_ungroup(id),
+                Act::GroupSelect(id) => self.act_group_select(id),
                 Act::RestoreDeleted(id) => self.act_restore_deleted(id),
                 Act::ExportLayout => self.act_export_layout(),
                 Act::ImportLayout => self.act_import_layout(),
@@ -974,6 +991,7 @@ impl DeskApp {
         self.update_pages();
         self.handle_hide_hotkey();
         self.handle_reveal();
+        self.sync_groups();
         self.handle_search_hotkey();
         self.update_icon_sizes(cfg_changed);
         let colour_changed = self.refresh_colours();
@@ -1127,6 +1145,7 @@ pub enum MenuPage {
     Group,
     New,
     MoveTo,
+    GroupWith,
     MoveToTabs(u64),
     Pages,
     Shortcut,

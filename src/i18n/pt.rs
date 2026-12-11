@@ -679,4 +679,7 @@ pub(super) static PT: &[(&str, &str)] = &[
     ("Quick reveal (boxes above the windows for a moment):", "Vista rápida (caixas sobre as janelas por um momento):"),
     ("Takes nothing now", "De momento não recolhe nada"),
     ("Takes {} items now", "De momento recolhe {} itens"),
+    ("Group with…", "Agrupar com…"),
+    ("Remove from group", "Remover do grupo"),
+    ("The box you pick joins this one and takes its place. A strip of names switches between them.", "A caixa escolhida junta-se a esta e ocupa o seu lugar. Uma barra de nomes permite alternar entre elas."),
 ];

@@ -679,4 +679,7 @@ pub(super) static FR: &[(&str, &str)] = &[
     ("Quick reveal (boxes above the windows for a moment):", "Aperçu rapide (cadres au-dessus des fenêtres un instant) :"),
     ("Takes nothing now", "Ne prend rien pour l'instant"),
     ("Takes {} items now", "Prend {} éléments pour l'instant"),
+    ("Group with…", "Regrouper avec…"),
+    ("Remove from group", "Retirer du groupe"),
+    ("The box you pick joins this one and takes its place. A strip of names switches between them.", "Le cadre choisi rejoint celui-ci et prend sa place. Une barre de noms permet de passer de l'un à l'autre."),
 ];

@@ -267,6 +267,11 @@ impl DeskApp {
                 let Some(i) = self.layout.fences.iter().position(|f| f.hotkey == n) else { continue };
                 let (page, id) = (self.layout.fences[i].page, self.layout.fences[i].id);
                 let mut shown = true;
+                // A box hidden in a group: the shortcut brings it forward in the group's place.
+                if self.layout.inactive_members().contains(&id) {
+                    self.act_group_select(id);
+                    shown = false;
+                }
                 if self.boxes_hidden {
                     self.set_boxes_hidden(false);
                     shown = false;

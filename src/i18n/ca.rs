@@ -679,4 +679,7 @@ pub(super) static CA: &[(&str, &str)] = &[
     ("Quick reveal (boxes above the windows for a moment):", "Vista ràpida (caixes sobre les finestres un moment):"),
     ("Takes nothing now", "Ara no recull res"),
     ("Takes {} items now", "Ara recull {} elements"),
+    ("Group with…", "Agrupa amb…"),
+    ("Remove from group", "Treu del grup"),
+    ("The box you pick joins this one and takes its place. A strip of names switches between them.", "La caixa que triïs s'uneix a aquesta i ocupa el seu lloc. Una barra de noms permet canviar entre elles."),
 ];
