@@ -843,17 +843,19 @@ pub fn paint_tabs(painter: &egui::Painter, fence: &Fence, strip: Rect, names: &[
         if filled {
             let inner = r.shrink2(Vec2::new(2.0 * scale, 2.0 * scale));
             let rad = CornerRadius::same(if fence.tab_style == 2 { (inner.width().min(inner.height()) / 2.0).min(255.0) as u8 } else { (6.0 * scale) as u8 });
-            // The border's own two colours: accented for the shown tab, plain for the others. Text on
-            // each is chosen to contrast with it.
+            // The border's own two colours as light tints, like the glass itself: the accented one for
+            // the shown tab (with a thin edge), the plain one, fainter, for the others. The text keeps
+            // the box's own (adaptive) colour, so it reads as it does elsewhere on the box.
             let (plain, acc) = border_colours(fence);
             if active {
                 let [ar, ag, ab, _] = acc.to_srgba_unmultiplied();
-                painter.rect_filled(inner, rad, Color32::from_rgba_unmultiplied(ar, ag, ab, 225));
-                color = if luminance(acc) < 150.0 { Color32::WHITE } else { Color32::from_gray(20) };
+                painter.rect_filled(inner, rad, Color32::from_rgba_unmultiplied(ar, ag, ab, 105));
+                painter.rect_stroke(inner, rad, Stroke::new(1.0 * scale, Color32::from_rgba_unmultiplied(ar, ag, ab, 210)), egui::StrokeKind::Inside);
+                color = text_color(fence, 1.0);
             } else {
-                let [pr, pg, pb, pa] = plain.to_srgba_unmultiplied();
-                painter.rect_filled(inner, rad, Color32::from_rgba_unmultiplied(pr, pg, pb, pa.max(110)));
-                color = if luminance(plain) < 150.0 { Color32::from_gray(235) } else { Color32::from_gray(20) };
+                let [pr, pg, pb, _] = plain.to_srgba_unmultiplied();
+                painter.rect_filled(inner, rad, Color32::from_rgba_unmultiplied(pr, pg, pb, 38));
+                color = text_color(fence, 0.85);
             }
         }
         match fence.tab_pos {
