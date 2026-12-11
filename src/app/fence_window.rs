@@ -1006,7 +1006,7 @@ fn group_row(ctx: &egui::Context, ui: &mut egui::Ui, id: u64, (tab_style, dots):
     let mut x = row.min.x + 4.0;
     for (mid, name) in members {
         let is_active = mid == active;
-        let color = if is_active { crate::ink::text() } else { crate::ink::text().linear_multiply(0.65) };
+        let color = if is_active && tab_style > 0 { egui::Color32::WHITE } else if is_active { crate::ink::text() } else { crate::ink::text().linear_multiply(0.8) };
         let galley = ctx.fonts(|f| f.layout_no_wrap(name.clone(), FontId::proportional(13.0), color));
         let r = Rect::from_min_size(Pos2::new(x, row.min.y), Vec2::new(galley.size().x + 16.0, row.height()));
         if r.max.x > row.max.x {
@@ -1016,7 +1016,8 @@ fn group_row(ctx: &egui::Context, ui: &mut egui::Ui, id: u64, (tab_style, dots):
         let p = ui.painter();
         let radius = if tab_style == 2 { (r.height() / 2.0) as u8 } else { 5 };
         if tab_style > 0 && is_active {
-            p.rect_filled(r.shrink2(Vec2::new(0.0, 1.0)), egui::CornerRadius::same(radius), crate::ink::text().linear_multiply(0.14));
+            let acc = accent();
+            p.rect_filled(r.shrink2(Vec2::new(0.0, 1.0)), egui::CornerRadius::same(radius), egui::Color32::from_rgba_unmultiplied(acc.r(), acc.g(), acc.b(), 215));
         } else if resp.hovered() && !is_active {
             p.rect_filled(r, egui::CornerRadius::same(radius), accent().linear_multiply(0.18));
         }

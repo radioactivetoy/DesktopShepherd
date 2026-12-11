@@ -816,18 +816,29 @@ pub fn paint_tabs(painter: &egui::Painter, fence: &Fence, strip: Rect, names: &[
             }
         };
         let active = i == sel;
-        let color = if active { text_color(fence, 1.0) } else { text_color(fence, 0.67) };
+        let mut color = if active { text_color(fence, 1.0) } else { text_color(fence, 0.67) };
         let mark = text_color(fence, 0.9);
-        // Rounded / pill tabs: the shown tab sits on a soft filled shape instead of an underline.
+        // Rounded / pill tabs sit on shapes: every tab on a soft backing that contrasts with the text
+        // (dark behind light text, light behind dark text, so unshown tabs stay readable on any
+        // backdrop), the shown tab on the box's accent colour with its own readable text.
         let filled = fence.tab_style > 0;
-        if filled && active {
+        if filled {
             let inner = r.shrink2(Vec2::new(2.0 * scale, 2.0 * scale));
-            let rad = if fence.tab_style == 2 { (inner.width().min(inner.height()) / 2.0).min(255.0) } else { 6.0 * scale };
-            painter.rect_filled(inner, CornerRadius::same(rad as u8), text_color(fence, 0.14));
+            let rad = CornerRadius::same(if fence.tab_style == 2 { (inner.width().min(inner.height()) / 2.0).min(255.0) as u8 } else { (6.0 * scale) as u8 });
+            if active {
+                let acc = crate::ink::accent_or(Color32::from_rgb(70, 125, 225));
+                painter.rect_filled(inner, rad, Color32::from_rgba_unmultiplied(acc.r(), acc.g(), acc.b(), 215));
+                let lum = 0.299 * acc.r() as f32 + 0.587 * acc.g() as f32 + 0.114 * acc.b() as f32;
+                color = if lum < 150.0 { Color32::WHITE } else { Color32::from_gray(20) };
+            } else {
+                let light_text = !crate::ink::is_dark();
+                painter.rect_filled(inner, rad, if light_text { Color32::from_black_alpha(55) } else { Color32::from_white_alpha(70) });
+                color = if light_text { text_color(fence, 0.92) } else { text_color(fence, 0.9) };
+            }
         }
         match fence.tab_pos {
             TabPos::Right => {
-                let accent = crate::ink::accent_or(Color32::from_rgb(90, 150, 255)).linear_multiply(if active { 1.0 } else { 0.6 });
+                let accent = if filled && active { Color32::from_white_alpha(90) } else { crate::ink::accent_or(Color32::from_rgb(90, 150, 255)).linear_multiply(if active { 1.0 } else { 0.6 }) };
                 let clip = painter.with_clip_rect(r);
                 match fence.side_tabs {
                     // Icon only: a coloured rounded square with the tab's first letter.
@@ -881,7 +892,7 @@ pub fn paint_tabs(painter: &egui::Painter, fence: &Fence, strip: Rect, names: &[
                 let left = r.center().x - total / 2.0;
                 if fence.tab_icons {
                     let ir = Rect::from_min_size(Pos2::new(left, r.center().y - 5.0 * scale), Vec2::splat(10.0 * scale));
-                    painter.with_clip_rect(r).rect_filled(ir, CornerRadius::same((2.5 * scale) as u8), crate::ink::accent_or(Color32::from_rgb(90, 150, 255)).linear_multiply(if active { 1.0 } else { 0.6 }));
+                    painter.with_clip_rect(r).rect_filled(ir, CornerRadius::same((2.5 * scale) as u8), if filled && active { Color32::from_white_alpha(120) } else { crate::ink::accent_or(Color32::from_rgb(90, 150, 255)).linear_multiply(if active { 1.0 } else { 0.6 }) });
                 }
                 let pos = Pos2::new(left + icon_w, r.center().y - g.size().y / 2.0);
                 painter.with_clip_rect(r).galley(pos, g, color);
