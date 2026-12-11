@@ -21,17 +21,27 @@ impl DeskApp {
 
     /// Box menu > Group with...: `join` joins `keep`'s group and takes its place.
     pub(super) fn act_group_with(&mut self, keep: u64, join: u64) {
+        // A group `join` leaves behind may be dissolved, which moves its last box.
+        let mut ids = self.group_members(join);
         if self.layout.group_boxes(keep, join) {
             storage::log_line(&format!("boxes {keep} and {join} grouped"));
-            self.after_group_change(&[keep, join]);
+            ids.extend([keep, join]);
+            self.after_group_change(&ids);
         }
     }
 
     /// Box menu > Remove from group.
     pub(super) fn act_ungroup(&mut self, id: u64) {
+        // All of them: when only one is left it goes back to its own place too.
+        let ids = self.group_members(id);
         if self.layout.ungroup_box(id) {
-            self.after_group_change(&[id]);
+            self.after_group_change(&ids);
         }
+    }
+
+    /// The boxes in the same group as `id` (itself included); empty when it is in none.
+    fn group_members(&self, id: u64) -> Vec<u64> {
+        self.layout.group_index(id).map(|i| self.layout.groups[i].members.clone()).unwrap_or_default()
     }
 
     /// A name in a group's strip: show that box (also for a box shortcut).
