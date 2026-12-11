@@ -595,6 +595,27 @@ pub fn paint_raised(painter: &egui::Painter, rect: Rect, radii: [f32; 4], scale:
 /// The least opacity of a border coloured from the wallpaper (of 255).
 const WALL_BORDER_MIN_ALPHA: u8 = 100;
 
+/// The colours the box border works out: (plain, accented). The plain one is the border colour
+/// (from the wallpaper when the box takes its border from it); the accented one is Windows' accent
+/// colour, or the more intense shade of the wallpaper's colour. Tabs use the same two.
+pub fn border_colours(fence: &Fence) -> (Color32, Color32) {
+    let [mut br, mut bg, mut bb, mut ba] = fence.border_color;
+    if let (true, Some(rgb)) = (fence.wallpaper_border, fence.wall_rgb) {
+        [br, bg, bb, _] = vivid(rgb).to_srgba_unmultiplied();
+        ba = ba.max(WALL_BORDER_MIN_ALPHA);
+    }
+    let accent = match (fence.wallpaper_border, fence.wall_rgb) {
+        (true, Some(rgb)) => vivid(rgb),
+        _ => crate::app::accent(),
+    };
+    (Color32::from_rgba_unmultiplied(br, bg, bb, ba), accent)
+}
+
+fn luminance(c: Color32) -> f32 {
+    let [r, g, b, _] = c.to_srgba_unmultiplied();
+    0.299 * r as f32 + 0.587 * g as f32 + 0.114 * b as f32
+}
+
 /// The box border (colour, thickness; none at thickness 0) with the optional accent colour and hover lift (brighter while the mouse is over).
 pub fn border_stroke_h(fence: &Fence, scale: f32, hover: bool) -> Stroke {
     let [mut br, mut bg, mut bb, mut ba] = fence.border_color;
@@ -822,15 +843,17 @@ pub fn paint_tabs(painter: &egui::Painter, fence: &Fence, strip: Rect, names: &[
         if filled {
             let inner = r.shrink2(Vec2::new(2.0 * scale, 2.0 * scale));
             let rad = CornerRadius::same(if fence.tab_style == 2 { (inner.width().min(inner.height()) / 2.0).min(255.0) as u8 } else { (6.0 * scale) as u8 });
+            // The border's own two colours: accented for the shown tab, plain for the others. Text on
+            // each is chosen to contrast with it.
+            let (plain, acc) = border_colours(fence);
             if active {
-                let acc = crate::ink::accent_or(Color32::from_rgb(70, 125, 225));
-                painter.rect_filled(inner, rad, Color32::from_rgba_unmultiplied(acc.r(), acc.g(), acc.b(), 215));
-                let lum = 0.299 * acc.r() as f32 + 0.587 * acc.g() as f32 + 0.114 * acc.b() as f32;
-                color = if lum < 150.0 { Color32::WHITE } else { Color32::from_gray(20) };
+                let [ar, ag, ab, _] = acc.to_srgba_unmultiplied();
+                painter.rect_filled(inner, rad, Color32::from_rgba_unmultiplied(ar, ag, ab, 225));
+                color = if luminance(acc) < 150.0 { Color32::WHITE } else { Color32::from_gray(20) };
             } else {
-                let light_text = !crate::ink::is_dark();
-                painter.rect_filled(inner, rad, if light_text { Color32::from_black_alpha(55) } else { Color32::from_white_alpha(70) });
-                color = if light_text { text_color(fence, 0.92) } else { text_color(fence, 0.9) };
+                let [pr, pg, pb, pa] = plain.to_srgba_unmultiplied();
+                painter.rect_filled(inner, rad, Color32::from_rgba_unmultiplied(pr, pg, pb, pa.max(110)));
+                color = if luminance(plain) < 150.0 { Color32::from_gray(235) } else { Color32::from_gray(20) };
             }
         }
         match fence.tab_pos {
