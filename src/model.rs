@@ -52,7 +52,7 @@ pub struct WidgetConfig {
     pub data: serde_json::Value,
 }
 
-/// Where a box was and how big, remembered while it is in a group.
+/// Where a box was, how big and how it looked, remembered while it is in a group.
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Place {
@@ -60,6 +60,9 @@ pub struct Place {
     pub monitor_role: usize,
     pub monitor_name: String,
     pub monitor_offset: [f32; 2],
+    /// A Fence used only for its look fields, as in `LookPreset`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub look: Option<Box<Fence>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -196,14 +199,14 @@ pub struct Fence {
     pub square_corners: u8,
     /// How much darker the box gets between the night times of Settings, 0..100 (0 = off).
     pub night_dim: u8,
-    /// The box's own place and size from before it joined a group (None = not in one);
-    /// it goes back there when it leaves.
+    /// The box's own place, size and look from before it joined a group (None = not in one);
+    /// they come back when it leaves.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub before_group: Option<Place>,
 }
 
 impl Fence {
-    /// Remembers the present place and size, unless one is remembered already.
+    /// Remembers the present place, size and look, unless they are remembered already.
     fn remember_place(&mut self) {
         if self.before_group.is_none() {
             self.before_group = Some(Place {
@@ -211,17 +214,21 @@ impl Fence {
                 monitor_role: self.monitor_role,
                 monitor_name: self.monitor_name.clone(),
                 monitor_offset: self.monitor_offset,
+                look: Some(Box::new(LookPreset::from_fence("", self).look)),
             });
         }
     }
 
-    /// Goes back to the remembered place and size. False when none was remembered.
+    /// Goes back to the remembered place, size and look. False when none was remembered.
     fn restore_place(&mut self) -> bool {
         let Some(p) = self.before_group.take() else { return false };
         self.rect = p.rect;
         self.monitor_role = p.monitor_role;
         self.monitor_name = p.monitor_name;
         self.monitor_offset = p.monitor_offset;
+        if let Some(look) = p.look {
+            self.copy_look_from(&look);
+        }
         true
     }
 
@@ -1241,6 +1248,27 @@ mod group_tests {
         assert_eq!(l.fences[1].rect, [900.0, 600.0, 180.0, 420.0]);
         // The other one is no longer grouped either, so it goes back too.
         assert_eq!(l.fences[0].rect, [100.0, 50.0, 300.0, 200.0]);
+    }
+
+    #[test]
+    fn ungrouping_gives_each_box_its_own_look_back() {
+        let mut l = layout(2);
+        l.fences[1].color = [10, 20, 30];
+        l.fences[1].corner = 3.0;
+        l.group_boxes(1, 2);
+        // Both looks are changed while grouped.
+        for f in &mut l.fences {
+            f.color = [200, 0, 0];
+            f.corner = 16.0;
+            f.name = format!("new {}", f.id);
+        }
+        let json = serde_json::to_string(&l).expect("save");
+        let mut l: Layout = serde_json::from_str(&json).expect("load");
+        l.ungroup_box(2);
+        assert_eq!((l.fences[1].color, l.fences[1].corner), ([10, 20, 30], 3.0));
+        assert_eq!((l.fences[0].color, l.fences[0].corner), (Fence::default().color, 8.0));
+        // Only the look goes back: a new name stays.
+        assert_eq!(l.fences[1].name, "new 2");
     }
 
     #[test]
