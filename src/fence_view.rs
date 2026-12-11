@@ -827,7 +827,45 @@ pub fn paint_tabs(painter: &egui::Painter, fence: &Fence, strip: Rect, names: &[
         }
         match fence.tab_pos {
             TabPos::Right => {
-                vertical_text(painter, r, name, font.clone(), color);
+                let accent = crate::ink::accent_or(Color32::from_rgb(90, 150, 255)).linear_multiply(if active { 1.0 } else { 0.6 });
+                let clip = painter.with_clip_rect(r);
+                match fence.side_tabs {
+                    // Icon only: a coloured rounded square with the tab's first letter.
+                    2 => {
+                        let side = (r.width() - 8.0 * scale).clamp(12.0, 20.0 * scale);
+                        let ir = Rect::from_center_size(r.center(), Vec2::splat(side));
+                        clip.rect_filled(ir, CornerRadius::same((4.0 * scale) as u8), accent);
+                        let letter: String = name.chars().next().map(|c| c.to_uppercase().collect()).unwrap_or_default();
+                        let g = painter.layout_no_wrap(letter, FontId::new(side * 0.6, family(fence)), Color32::from_white_alpha(if active { 245 } else { 200 }));
+                        clip.galley(ir.center() - g.size() / 2.0, g, Color32::WHITE);
+                    }
+                    // Upright short label: the first letters, written horizontally.
+                    1 => {
+                        let short: String = name.chars().take(3).collect();
+                        let mut f = font.clone();
+                        let mut g = painter.layout_no_wrap(short.clone(), f.clone(), color);
+                        let room = r.width() - 4.0 * scale;
+                        if g.size().x > room {
+                            f.size *= (room / g.size().x).max(0.5);
+                            g = painter.layout_no_wrap(short, f, color);
+                        }
+                        let off = if fence.tab_icons { 7.0 * scale } else { 0.0 };
+                        if fence.tab_icons {
+                            let ir = Rect::from_center_size(Pos2::new(r.center().x, r.center().y - g.size().y / 2.0 - 2.0 * scale), Vec2::splat(8.0 * scale));
+                            clip.rect_filled(ir, CornerRadius::same((2.0 * scale) as u8), accent);
+                        }
+                        clip.galley(Pos2::new(r.center().x - g.size().x / 2.0, r.center().y - g.size().y / 2.0 + off), g, color);
+                    }
+                    _ => {
+                        let mut tr = r;
+                        if fence.tab_icons {
+                            let ir = Rect::from_min_size(Pos2::new(r.center().x - 5.0 * scale, r.min.y + 8.0 * scale), Vec2::splat(10.0 * scale));
+                            clip.rect_filled(ir, CornerRadius::same((2.5 * scale) as u8), accent);
+                            tr.min.y += 16.0 * scale;
+                        }
+                        vertical_text(painter, tr, name, font.clone(), color);
+                    }
+                }
                 if active && !filled {
                     painter.line_segment(
                         [Pos2::new(r.min.x + 1.0, r.min.y + 4.0), Pos2::new(r.min.x + 1.0, r.max.y - 4.0)],
