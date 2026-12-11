@@ -829,6 +829,12 @@ fn tabs_strip(
     let mut dropped: Option<usize> = None;
     for (i, r) in rects.iter().enumerate() {
         let resp = ui.interact(*r, ui.id().with(("tab", i)), if can_reorder { Sense::click_and_drag() } else { Sense::click() });
+        // Hover: a faint shape under the tab the mouse is over (not the shown one), matching the tab style.
+        if resp.hovered() && i != sel {
+            let inner = r.shrink2(Vec2::new(2.0, 2.0));
+            let rad = match fence.tab_style { 2 => (inner.width().min(inner.height()) / 2.0).min(255.0) as u8, _ => 6 };
+            painter.rect_filled(inner, egui::CornerRadius::same(rad), crate::ink::text().linear_multiply(0.08));
+        }
         if resp.clicked() && fence.sel_tab != i {
             fence.sel_tab = i;
             dirty = true;
