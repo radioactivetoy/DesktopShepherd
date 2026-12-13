@@ -317,6 +317,10 @@ pub fn set_start_with_windows(on: bool) {
         };
         // The entry from when the program was called DeskBoxes.
         let _ = key.delete_value("DeskBoxes");
+        // A logon task starts the program right at logon; Windows holds Run entries back
+        // (measured on one PC: 45 s after logon). The Run entry stays as a fallback: whichever
+        // starts second finds the single-instance mutex taken and leaves.
+        set_logon_task(on);
         if on {
             if let Ok(exe) = std::env::current_exe() {
                 // "--boot" makes the start wait longer for the desktop, as the original does.
@@ -330,6 +334,62 @@ pub fn set_start_with_windows(on: bool) {
     {
         let _ = on;
     }
+}
+
+/// Creates (or removes) the scheduled task "DesktopShepherd" that starts the program at this
+/// person's logon, through Windows' own `schtasks.exe`. Needs no admin rights because the trigger
+/// names this user. Any failure is ignored (the Run entry still starts the program).
+#[cfg(windows)]
+fn set_logon_task(on: bool) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const TASK: &str = "DesktopShepherd";
+    let sys32 = std::env::var_os("SystemRoot").map(std::path::PathBuf::from).unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows")).join("System32");
+    let schtasks = sys32.join("schtasks.exe");
+    let run = |args: &[&std::ffi::OsStr]| {
+        std::process::Command::new(&schtasks).args(args).creation_flags(CREATE_NO_WINDOW).output().map(|o| o.status.success()).unwrap_or(false)
+    };
+    if !on {
+        let _ = run(&["/Delete".as_ref(), "/TN".as_ref(), TASK.as_ref(), "/F".as_ref()]);
+        return;
+    }
+    let (Ok(exe), Ok(user)) = (std::env::current_exe(), std::env::var("USERNAME")) else { return };
+    let user = match std::env::var("USERDOMAIN") {
+        Ok(d) if !d.is_empty() => format!("{d}\\{user}"),
+        _ => user,
+    };
+    let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+    let xml = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n\
+<Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{u}</UserId></LogonTrigger></Triggers>\r\n\
+<Principals><Principal id=\"Author\"><UserId>{u}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>\r\n\
+<Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><StartWhenAvailable>true</StartWhenAvailable><Priority>4</Priority></Settings>\r\n\
+<Actions Context=\"Author\"><Exec><Command>{c}</Command><Arguments>--boot</Arguments></Exec></Actions>\r\n</Task>\r\n",
+        u = esc(&user),
+        c = esc(&exe.display().to_string()),
+    );
+    // schtasks wants the file as UTF-16 with a byte-order mark when the header says UTF-16.
+    let mut bytes: Vec<u8> = vec![0xFF, 0xFE];
+    for unit in xml.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    let path = std::env::temp_dir().join("DesktopShepherd-logon-task.xml");
+    if std::fs::write(&path, bytes).is_err() {
+        return;
+    }
+    let ok = run(&["/Create".as_ref(), "/TN".as_ref(), TASK.as_ref(), "/XML".as_ref(), path.as_os_str(), "/F".as_ref()]);
+    let _ = std::fs::remove_file(&path);
+    if !ok {
+        crate::storage::log_line("start with Windows: could not create the logon task (the Run entry is used)");
+    }
+}
+
+#[cfg(not(windows))]
+fn set_logon_task(_on: bool) {}
+
+/// For the uninstaller.
+pub fn remove_logon_task() {
+    set_logon_task(false);
 }
 
 /// Returns false when another copy is already running.
