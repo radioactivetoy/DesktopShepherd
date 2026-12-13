@@ -452,7 +452,7 @@ pub fn paint_body_overlays(painter: &egui::Painter, fence: &Fence, rect: Rect, s
 /// Side of the noise tile in pixels.
 const NOISE: usize = 128;
 
-/// The noise picture: grey specks at about 4-6 % opacity, made once per drawing context.
+/// The noise picture: grey specks at about 5-10 % opacity, made once per drawing context.
 fn noise_texture(ctx: &egui::Context) -> egui::TextureHandle {
     let id = egui::Id::new("acrylic-noise");
     if let Some(h) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
@@ -468,9 +468,10 @@ fn noise_texture(ctx: &egui::Context) -> egui::TextureHandle {
     let mut px = Vec::with_capacity(NOISE * NOISE);
     for _ in 0..NOISE * NOISE {
         let r = next();
-        // Mid greys only (no black or white specks) and very faint: a hint of grain, not sandpaper.
-        let v = 112 + (r & 0x1F) as u8; // 112..143
-        let a = 3 + ((r >> 8) & 0x3) as u8; // 3..6 of 255
+        // Mid greys only (no pure black or white specks), light enough to see on glass without
+        // looking like sandpaper (it was 1-2 % opacity before and could not be seen).
+        let v = 70 + (r & 0x7F) as u8; // 70..197
+        let a = 12 + ((r >> 8) & 0xF) as u8; // 12..27 of 255 (5-10 %)
         px.push(Color32::from_rgba_unmultiplied(v, v, v, a));
     }
     let img = egui::ColorImage { size: [NOISE, NOISE], pixels: px };
