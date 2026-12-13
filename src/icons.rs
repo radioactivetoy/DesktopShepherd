@@ -10,6 +10,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 type Key = (String, u32);
+/// A request to the loader: the icon, and whether it is already on screen from the disk cache
+/// (then the loader only checks it against the real icon).
+type Req = (Key, bool);
 type Answer = (Key, Option<ColorImage>);
 /// What the loader thread is busy with right now, and since when (None = waiting for work).
 type Working = Arc<Mutex<Option<(Key, Instant)>>>;
@@ -36,7 +39,7 @@ mod disk {
     use egui::{Color32, ColorImage};
     use std::path::PathBuf;
 
-    const MAGIC: &[u8; 4] = b"DSI1";
+    const MAGIC: &[u8; 4] = b"DSI2";
     /// Larger icons are not kept (they would take much room for little gain).
     const MAX_SIZE: u32 = 128;
     /// More files than this means old ones piled up (files and sizes that are gone): start over.
@@ -60,19 +63,37 @@ mod disk {
         if size > MAX_SIZE {
             return None;
         }
-        let b = std::fs::read(file(path, size)).ok()?;
-        if b.len() < 14 || &b[..4] != MAGIC {
+        let (p, s, img) = parse(&std::fs::read(file(path, size)).ok()?)?;
+        (s == size && p == path.to_lowercase()).then_some(img)
+    }
+
+    /// One saved file: (lower-cased path, size asked for, picture).
+    fn parse(b: &[u8]) -> Option<(String, u32, ColorImage)> {
+        if b.len() < 18 || &b[..4] != MAGIC {
             return None;
         }
-        let w = u32::from_le_bytes(b[4..8].try_into().ok()?) as usize;
-        let h = u32::from_le_bytes(b[8..12].try_into().ok()?) as usize;
-        let plen = u16::from_le_bytes(b[12..14].try_into().ok()?) as usize;
-        let rest = b.get(14 + plen..)?;
-        if w == 0 || h == 0 || w > 256 || h > 256 || rest.len() != w * h * 4 || b.get(14..14 + plen)? != path.to_lowercase().as_bytes() {
+        let size = u32::from_le_bytes(b[4..8].try_into().ok()?);
+        let w = u32::from_le_bytes(b[8..12].try_into().ok()?) as usize;
+        let h = u32::from_le_bytes(b[12..16].try_into().ok()?) as usize;
+        let plen = u16::from_le_bytes(b[16..18].try_into().ok()?) as usize;
+        let path = String::from_utf8(b.get(18..18 + plen)?.to_vec()).ok()?;
+        let rest = b.get(18 + plen..)?;
+        if w == 0 || h == 0 || w > 256 || h > 256 || rest.len() != w * h * 4 {
             return None;
         }
         let pixels = rest.chunks_exact(4).map(|p| Color32::from_rgba_premultiplied(p[0], p[1], p[2], p[3])).collect();
-        Some(ColorImage { size: [w, h], pixels })
+        Some((path, size, ColorImage { size: [w, h], pixels }))
+    }
+
+    /// Every saved picture, read in one go (at start, before the boxes are first drawn).
+    pub fn read_all() -> Vec<((String, u32), ColorImage)> {
+        let Ok(rd) = std::fs::read_dir(dir()) else { return Vec::new() };
+        rd.flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "bin"))
+            .filter_map(|e| std::fs::read(e.path()).ok())
+            .filter_map(|b| parse(&b))
+            .map(|(p, s, img)| ((p, s), img))
+            .collect()
     }
 
     pub fn write(path: &str, size: u32, img: &ColorImage) {
@@ -80,8 +101,9 @@ mod disk {
             return;
         }
         let lower = path.to_lowercase();
-        let mut out = Vec::with_capacity(14 + lower.len() + img.pixels.len() * 4);
+        let mut out = Vec::with_capacity(18 + lower.len() + img.pixels.len() * 4);
         out.extend_from_slice(MAGIC);
+        out.extend_from_slice(&size.to_le_bytes());
         out.extend_from_slice(&(img.size[0] as u32).to_le_bytes());
         out.extend_from_slice(&(img.size[1] as u32).to_le_bytes());
         out.extend_from_slice(&(lower.len() as u16).to_le_bytes());
@@ -116,7 +138,13 @@ struct Slot {
 }
 
 pub struct IconCache {
-    tx: Sender<Key>,
+    tx: Sender<Req>,
+    ctx: egui::Context,
+    /// Pictures read from disk at start, handed out as the boxes ask (dropped after a while).
+    preloaded: HashMap<Key, ColorImage>,
+    preload_until: Option<Instant>,
+    from_disk: u32,
+    from_windows: u32,
     rx: Receiver<Answer>,
     working: Working,
     /// path -> size -> slot, so a lookup by `&str` needs no allocation (it runs per icon per frame).
@@ -129,8 +157,8 @@ pub struct IconCache {
 /// Starts one loader thread. Returns the request sender, the result receiver and the shared
 /// "working on" note the watchdog looks at. If the thread can't start, sends just go nowhere and
 /// the watchdog never fires (nothing is marked as working).
-fn spawn_loader(ctx: &egui::Context) -> (Sender<Key>, Receiver<Answer>, Working) {
-    let (tx, req_rx) = channel::<Key>();
+fn spawn_loader(ctx: &egui::Context) -> (Sender<Req>, Receiver<Answer>, Working) {
+    let (tx, req_rx) = channel::<Req>();
     let (res_tx, rx) = channel::<Answer>();
     let working: Working = Arc::new(Mutex::new(None));
     let note = working.clone();
@@ -144,17 +172,22 @@ fn spawn_loader(ctx: &egui::Context) -> (Sender<Key>, Receiver<Answer>, Working)
             // only when no new request waits, so what the person sees first is never delayed.
             let mut verify: VecDeque<Key> = VecDeque::new();
             loop {
-                let (key, check_only) = match req_rx.try_recv() {
-                    Ok(k) => (k, false),
+                let ((key, check_only), from_disk_first) = match req_rx.try_recv() {
+                    Ok(r) => (r, true),
                     Err(TryRecvError::Empty) => match verify.pop_front() {
-                        Some(k) => (k, true),
+                        Some(k) => ((k, true), false),
                         None => match req_rx.recv() {
-                            Ok(k) => (k, false),
+                            Ok(r) => (r, true),
                             Err(_) => break,
                         },
                     },
                     Err(TryRecvError::Disconnected) => break,
                 };
+                if check_only && from_disk_first {
+                    // Already on screen from the start-up read: check it later, when idle.
+                    verify.push_back(key);
+                    continue;
+                }
                 let use_disk = DISK_CACHE.load(Ordering::Relaxed);
                 if !check_only && use_disk {
                     if let Some(img) = std::panic::catch_unwind(|| disk::read(&key.0, key.1)).ok().flatten() {
@@ -210,7 +243,28 @@ fn spawn_loader(ctx: &egui::Context) -> (Sender<Key>, Receiver<Answer>, Working)
 impl IconCache {
     pub fn new(ctx: &egui::Context) -> Self {
         let (tx, rx, working) = spawn_loader(ctx);
-        Self { tx, rx, working, slots: HashMap::new(), pending: HashSet::new(), last_restart: None }
+        // Saved pictures are read here, in one go, before the first box is drawn: the loader
+        // thread runs at the lowest priority and gets little time right after logon.
+        let (mut preloaded, mut preload_until) = (HashMap::new(), None);
+        if DISK_CACHE.load(Ordering::Relaxed) {
+            let t = Instant::now();
+            preloaded = disk::read_all().into_iter().collect::<HashMap<_, _>>();
+            crate::storage::log_line(&format!("icon cache: {} picture(s) read in {} ms", preloaded.len(), t.elapsed().as_millis()));
+            preload_until = Some(Instant::now() + Duration::from_secs(90));
+        }
+        Self {
+            tx,
+            ctx: ctx.clone(),
+            preloaded,
+            preload_until,
+            from_disk: 0,
+            from_windows: 0,
+            rx,
+            working,
+            slots: HashMap::new(),
+            pending: HashSet::new(),
+            last_restart: None,
+        }
     }
 
     /// Moves finished icons into textures. Call once per frame. Returns true when any arrived
@@ -218,6 +272,12 @@ impl IconCache {
     /// on one file for too long is replaced so the other icons still load.
     pub fn poll(&mut self, ctx: &egui::Context) -> bool {
         let mut any = false;
+        if self.preload_until.is_some_and(|t| Instant::now() >= t) {
+            // The start-up pictures are no longer needed (the rest were never asked for).
+            self.preload_until = None;
+            self.preloaded = HashMap::new();
+            crate::storage::log_line(&format!("icon cache: {} icon(s) shown from disk, {} loaded from Windows", self.from_disk, self.from_windows));
+        }
         while let Ok((key, img)) = self.rx.try_recv() {
             self.pending.remove(&key);
             let tex = img.map(|i| ctx.load_texture(format!("icon:{}:{}", key.0, key.1), i, TextureOptions::LINEAR));
@@ -249,7 +309,7 @@ impl IconCache {
                 self.working = working;
                 self.last_restart = Some(Instant::now());
                 for k in self.pending.iter() {
-                    let _ = self.tx.send(k.clone());
+                    let _ = self.tx.send((k.clone(), false));
                 }
             } else if busy_for < STUCK_AFTER {
                 wake = STUCK_AFTER - busy_for;
@@ -275,8 +335,18 @@ impl IconCache {
             self.slots.entry(path.to_string()).or_default().insert(size, Slot { tex: None, loaded: false, last_used: now });
         }
         let key = (path.to_string(), size);
+        // Saved from an earlier run: show it right now, and let the loader check it later.
+        if let Some(img) = self.preloaded.remove(&(path.to_lowercase(), size)) {
+            let tex = self.ctx.load_texture(format!("icon:{path}:{size}"), img, TextureOptions::LINEAR);
+            let id = tex.id();
+            self.slots.entry(path.to_string()).or_default().insert(size, Slot { tex: Some(tex), loaded: true, last_used: now });
+            self.from_disk += 1;
+            let _ = self.tx.send((key, true));
+            return Some(id);
+        }
         if self.pending.insert(key.clone()) {
-            let _ = self.tx.send(key);
+            self.from_windows += 1;
+            let _ = self.tx.send((key, false));
         }
         None
     }
