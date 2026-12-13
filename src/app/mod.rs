@@ -859,6 +859,13 @@ impl DeskApp {
         if want_hidden != self.icons_hidden {
             desktop::set_desktop_icons_visible(!want_hidden);
             self.icons_hidden = want_hidden;
+            #[cfg(windows)]
+            if want_hidden {
+                let t = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } as f64 / 1000.0;
+                if t < 600.0 {
+                    crate::storage::log_line(&format!("startup: desktop icons hidden {t:.1} s after Windows started"));
+                }
+            }
         }
     }
 

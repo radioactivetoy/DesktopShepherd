@@ -234,6 +234,12 @@ fn main() {
     // Wait for Explorer's desktop: 120 × 50 ms normally, 600 × 50 ms when started with Windows.
     if screenshot.is_none() {
         desktop::wait_for_desktop(if boot { 600 } else { 120 });
+        #[cfg(windows)]
+        if boot {
+            // Timing of a start with Windows (seconds since Windows started), to see where time goes.
+            let t = unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } as f64 / 1000.0;
+            storage::log_line(&format!("startup: worker found the desktop {t:.1} s after Windows started"));
+        }
         // Clean up old temp folders on a short-lived background thread; never blocks startup.
         #[cfg(windows)]
         let _ = std::thread::Builder::new()
