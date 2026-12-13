@@ -475,26 +475,33 @@ fn noise_texture(ctx: &egui::Context) -> egui::TextureHandle {
         px.push(Color32::from_rgba_unmultiplied(v, v, v, a));
     }
     let img = egui::ColorImage { size: [NOISE, NOISE], pixels: px };
-    let h = ctx.load_texture("acrylic-noise", img, egui::TextureOptions::LINEAR);
+    let h = ctx.load_texture("acrylic-noise", img, egui::TextureOptions::NEAREST);
     ctx.data_mut(|d| d.insert_temp(id, h.clone()));
     h
 }
 
-/// Tiles the noise over `rect` (one texel per screen pixel). The renderer clamps texture
-/// coordinates, so each tile is its own quad; all tiles go into one mesh.
+/// Tiles the noise over `rect`, one texel per screen pixel. Tiles start on whole screen pixels and are
+/// whole pixels wide, and the texture is sampled without smoothing, so the grain looks the same on
+/// every monitor (a tile edge between two pixels, or smoothing, turned it into soft blotches on one
+/// scale). The renderer clamps texture coordinates, so each tile is its own quad; all tiles go
+/// into one mesh.
 fn paint_noise(painter: &egui::Painter, rect: Rect) {
     let tex = noise_texture(painter.ctx());
     let ppp = painter.ctx().pixels_per_point().max(0.5);
-    let tile = NOISE as f32 / ppp;
+    let to_px = |v: f32| (v * ppp).round();
+    let (x0, y0) = (to_px(rect.min.x), to_px(rect.min.y));
+    let (x1, y1) = (to_px(rect.max.x), to_px(rect.max.y));
+    let tile = NOISE as f32;
     let mut mesh = egui::Mesh::with_texture(tex.id());
-    let mut y = rect.min.y;
-    while y < rect.max.y {
-        let h = tile.min(rect.max.y - y);
-        let mut x = rect.min.x;
-        while x < rect.max.x {
-            let w = tile.min(rect.max.x - x);
+    let mut y = y0;
+    while y < y1 {
+        let h = tile.min(y1 - y);
+        let mut x = x0;
+        while x < x1 {
+            let w = tile.min(x1 - x);
             let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(w / tile, h / tile));
-            mesh.add_rect_with_uv(Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, h)), uv, Color32::WHITE);
+            let r = Rect::from_min_size(Pos2::new(x / ppp, y / ppp), Vec2::new(w / ppp, h / ppp));
+            mesh.add_rect_with_uv(r, uv, Color32::WHITE);
             x += tile;
         }
         y += tile;
