@@ -269,20 +269,11 @@ impl DeskWidget for Weather {
         let mut idx: usize = ui.ctx().data(|d| d.get_temp(sid)).unwrap_or(0).min(list.len() - 1);
         if list.len() > 1 {
             let full = ui.max_rect();
-            let gap = 14.0;
-            let y = full.max.y - 6.0;
-            let n = list.len();
-            for (i, (name, _, _)) in list.iter().enumerate() {
-                let c = Pos2::new(full.center().x + (i as f32 - (n as f32 - 1.0) / 2.0) * gap, y);
-                let r = egui::Rect::from_center_size(c, egui::vec2(gap, 12.0));
-                let resp = ui.interact(r, ui.id().with(("weather-dot", i)), egui::Sense::click()).on_hover_text(name);
-                if resp.clicked() {
-                    idx = i;
-                    ui.ctx().data_mut(|d| d.insert_temp(sid, i));
-                    ui.ctx().request_repaint();
-                }
-                let alpha = if i == idx { 235 } else if resp.hovered() { 160 } else { 90 };
-                ui.painter().circle_filled(c, if i == idx { 3.5 } else { 3.0 }, crate::ink::white_alpha(alpha));
+            let names: Vec<String> = list.iter().map(|(n, _, _)| n.clone()).collect();
+            if let Some(i) = crate::widgets::page_dots(ui, full.center().x, full.max.y - 6.0, idx, &names, "weather-dot") {
+                idx = i;
+                ui.ctx().data_mut(|d| d.insert_temp(sid, i));
+                ui.ctx().request_repaint();
             }
         }
         let (place, lat, lon) = list[idx].clone();

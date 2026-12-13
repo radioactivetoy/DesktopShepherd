@@ -85,20 +85,12 @@ impl DeskWidget for Agenda {
             ui.ctx().request_repaint();
         }
         // The three dots: month, week, agenda.
-        let gap = 14.0;
-        let y = full.max.y - 7.0;
-        for (i, name) in [t("Month"), t("Week"), t("Agenda")].iter().enumerate() {
-            let c = Pos2::new(full.center().x + (i as f32 - 1.0) * gap, y);
-            let r = egui::Rect::from_center_size(c, egui::vec2(gap, 14.0));
-            let resp = ui.interact(r, ui.id().with(("agenda-dot", i)), Sense::click()).on_hover_text(*name);
-            if resp.clicked() {
-                data["view"] = json!(i);
-                out.changed = true;
-                ui.ctx().data_mut(|d| d.remove::<AgendaDetails>(did));
-                ui.ctx().request_repaint();
-            }
-            let alpha = if i == view { 235 } else if resp.hovered() { 160 } else { 90 };
-            ui.painter().circle_filled(c, if i == view { 3.5 } else { 3.0 }, crate::ink::white_alpha(alpha));
+        let names = [t("Month").to_string(), t("Week").to_string(), t("Agenda").to_string()];
+        if let Some(i) = super::page_dots(ui, full.center().x, full.max.y - 7.0, view, &names, "agenda-dot") {
+            data["view"] = json!(i);
+            out.changed = true;
+            ui.ctx().data_mut(|d| d.remove::<AgendaDetails>(did));
+            ui.ctx().request_repaint();
         }
         out
     }

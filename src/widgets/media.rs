@@ -287,19 +287,10 @@ impl DeskWidget for Media {
         let mut full = ui.max_rect();
         if all.len() > 1 {
             // The dots, one per player, at the bottom.
-            let gap = 14.0;
-            let y = full.max.y - 6.0;
-            let n = all.len();
-            for (i, p) in all.iter().enumerate() {
-                let c = Pos2::new(full.center().x + (i as f32 - (n as f32 - 1.0) / 2.0) * gap, y);
-                let r = egui::Rect::from_center_size(c, egui::vec2(gap, 12.0));
-                let resp = ui.interact(r, ui.id().with(("media-dot", i)), Sense::click()).on_hover_text(format!("{} — {}", app_label(&p.app), p.title));
-                if resp.clicked() {
-                    ui.ctx().data_mut(|d| d.insert_temp(sid, p.app.clone()));
-                    ui.ctx().request_repaint();
-                }
-                let alpha = if i == idx { 235 } else if resp.hovered() { 160 } else { 90 };
-                ui.painter().circle_filled(c, if i == idx { 3.5 } else { 3.0 }, crate::ink::white_alpha(alpha));
+            let names: Vec<String> = all.iter().map(|p| format!("{} — {}", app_label(&p.app), p.title)).collect();
+            if let Some(i) = super::page_dots(ui, full.center().x, full.max.y - 6.0, idx, &names, "media-dot") {
+                ui.ctx().data_mut(|d| d.insert_temp(sid, all[i].app.clone()));
+                ui.ctx().request_repaint();
             }
             full.max.y -= 12.0;
         }
