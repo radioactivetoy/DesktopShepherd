@@ -527,6 +527,7 @@ fn check(last_sig: &mut String, cache: &mut ThumbCache) {
         *st = out;
     }
     if want_blur {
+        crate::storage::log_line(&format!("backdrop: blurred wallpaper made for {} monitor(s), pos {}", blurs.len(), sc.pos));
         if let Ok(mut b) = BLUR.lock() {
             *b = blurs;
         }
@@ -675,7 +676,16 @@ pub fn sync_wall_blur(ctx: &egui::Context, wb: &mut WallBlur, wanted: bool) -> b
         })
         .collect();
     wb.gen = g;
+    crate::storage::log_line(&format!("backdrop: {} blurred wallpaper texture(s) ready", wb.items.len()));
     true
+}
+
+/// Logs when drawing the blurred wallpaper starts or stops working (once per change, not per frame).
+fn note_paint(state: u8) {
+    static LAST: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(9);
+    if LAST.swap(state, Ordering::Relaxed) != state {
+        crate::storage::log_line(if state == 1 { "backdrop: drawing the blurred wallpaper" } else { "backdrop: no blurred wallpaper to draw yet" });
+    }
 }
 
 /// Draws the blurred wallpaper that lies behind a box, inside its rounded corners. `rect` is the box
@@ -688,7 +698,11 @@ pub fn paint_wall_blur(painter: &egui::Painter, fence: &crate::model::Fence, rec
         let ov = |r: &[i32; 4]| (screen_px[2].min(r[2] as f32) - screen_px[0].max(r[0] as f32)).max(0.0) * (screen_px[3].min(r[3] as f32) - screen_px[1].max(r[1] as f32)).max(0.0);
         ov(&a.0).total_cmp(&ov(&b.0))
     });
-    let Some((mr, tex)) = best else { return false };
+    let Some((mr, tex)) = best else {
+        note_paint(0);
+        return false;
+    };
+    note_paint(1);
     let (mw, mh) = ((mr[2] - mr[0]).max(1) as f32, (mr[3] - mr[1]).max(1) as f32);
     let uv_of = |p: egui::Pos2| {
         let x = screen_px[0] + (p.x - rect.min.x) / rect.width().max(1.0) * sw;
