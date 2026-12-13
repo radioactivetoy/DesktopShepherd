@@ -90,15 +90,15 @@ pub const REGISTRY: &[WidgetKind] = &[
 
 /// The page dots every multi-view widget shares (agenda views, weather places, players): one dot per
 /// page centred on `centre_x` at height `y`, the shown one bigger and brighter. Returns the page
-/// clicked this frame. `salt` keeps the click ids of different widgets apart; `names` are the tooltips.
-pub fn page_dots(ui: &mut Ui, centre_x: f32, y: f32, shown: usize, names: &[String], salt: &str) -> Option<usize> {
+/// clicked this frame. `which` keeps the click ids of different widgets apart; `names` are the tooltips.
+pub fn page_dots(ui: &mut Ui, centre_x: f32, y: f32, shown: usize, names: &[String], which: &str) -> Option<usize> {
     let gap = 14.0;
     let n = names.len();
     let mut clicked = None;
     for (i, name) in names.iter().enumerate() {
         let c = egui::Pos2::new(centre_x + (i as f32 - (n as f32 - 1.0) / 2.0) * gap, y);
         let r = egui::Rect::from_center_size(c, egui::vec2(gap, 14.0));
-        let resp = ui.interact(r, ui.id().with((salt, i)), Sense::click()).on_hover_text(name.as_str());
+        let resp = ui.interact(r, ui.id().with((which, i)), Sense::click()).on_hover_text(name.as_str());
         if resp.clicked() {
             clicked = Some(i);
         }
