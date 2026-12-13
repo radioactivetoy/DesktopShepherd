@@ -218,6 +218,9 @@ pub struct IconCache {
     ctx: egui::Context,
     /// Pictures read from disk at start, handed out as the boxes ask (dropped after a while).
     preloaded: HashMap<Key, ColorImage>,
+    /// Pictures from `preloaded` asked for by `get`, turned into textures in `poll` (textures
+    /// must be made with the egui context that draws them, which only `poll` is given).
+    incoming: Vec<(Key, ColorImage)>,
     preload_until: Option<Instant>,
     from_disk: u32,
     from_windows: u32,
@@ -335,6 +338,7 @@ impl IconCache {
             tx,
             ctx: ctx.clone(),
             preloaded,
+            incoming: Vec::new(),
             preload_until,
             from_disk: 0,
             from_windows: 0,
@@ -356,6 +360,14 @@ impl IconCache {
             self.preload_until = None;
             self.preloaded = HashMap::new();
             crate::storage::log_line(&format!("icon cache: {} icon(s) shown from disk, {} loaded from Windows", self.from_disk, self.from_windows));
+        }
+        for (key, img) in std::mem::take(&mut self.incoming) {
+            self.pending.remove(&key);
+            let tex = ctx.load_texture(format!("icon:{}:{}", key.0, key.1), img, TextureOptions::LINEAR);
+            let m = self.slots.entry(key.0).or_default();
+            let last_used = m.get(&key.1).map(|s| s.last_used).unwrap_or_else(Instant::now);
+            m.insert(key.1, Slot { tex: Some(tex), loaded: true, last_used });
+            any = true;
         }
         while let Ok((key, img)) = self.rx.try_recv() {
             self.pending.remove(&key);
@@ -416,12 +428,13 @@ impl IconCache {
         let key = (path.to_string(), size);
         // Saved from an earlier run: show it right now, and let the loader check it later.
         if let Some(img) = self.preloaded.remove(&(path.to_lowercase(), size)) {
-            let tex = self.ctx.load_texture(format!("icon:{path}:{size}"), img, TextureOptions::LINEAR);
-            let id = tex.id();
-            self.slots.entry(path.to_string()).or_default().insert(size, Slot { tex: Some(tex), loaded: true, last_used: now });
+            // The slot stays "not loaded" until `poll` has made the texture (next frame).
+            self.pending.insert(key.clone()); // so the next frame's `get` doesn't ask Windows
+            self.incoming.push((key.clone(), img));
             self.from_disk += 1;
             let _ = self.tx.send((key, true));
-            return Some(id);
+            self.ctx.request_repaint();
+            return None;
         }
         if self.pending.insert(key.clone()) {
             self.from_windows += 1;
