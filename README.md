@@ -137,21 +137,21 @@ Create a widget from a box's "New" menu, or draw one anywhere.
 | Widget | What it does |
 |---|---|
 | Clock | Time and date (24-hour option), digital or analog face (optional second hand), plus a world clock: other time zones from Windows' list, with your own labels |
-| Sticky note | Free text, copy and paste work |
+| Sticky note | Free text on a paper-look note, copy and paste work |
 | Drawing pad | Quick sketches |
 | System monitor | CPU, memory, drive space and network speed (with a graph); the connection and the PC's address. Optional: the Wi-Fi name (needs Windows' Location permission; your location is never read or kept) and the internet address (asks api.ipify.org every 30 minutes) |
 | Computer | For laptops and desktop PCs. Lines you can turn on or off: computer name, signed-in user, time since Windows started, Windows version, processor / memory / graphics, "restart to finish updates" (only when pending), power mode, battery and battery health (laptops), network connection and each network's address, screens, sound output, Bluetooth devices (including Low Energy ones like game controllers) and their batteries |
 | Now playing | Current track with cover, play/pause/next/previous; click or drag the progress bar to seek; volume slider and mute appear when you hover; several players switch with dots. The box menu has "Sound output" to pick the speakers |
 | Weather | Several places (dots to switch), Meteocons icons, feels-like, humidity, wind, chance of rain, sunrise/sunset, UV, hourly strip and 7 days. Looks: Compact, Standard, Detailed or adapts to the box size |
-| Timer | Countdown / Pomodoro timer |
+| Timer | Countdown / Pomodoro timer with a ring that empties; click the timer to type the minutes |
 | Calendar | Month view, week start option |
 | To-do list | Simple checklist |
-| Agenda | Online calendars from iCal (.ics) links such as Google or Outlook, including repeating events. Month, week and list views, with event details |
+| Agenda | Online calendars from iCal (.ics) links such as Google or Outlook, including repeating events. Month, week and list views, with event details; week events wrap, month view shows a preview of the chosen day, and a Today button jumps back |
 | Picture frame | PNG or JPEG, fit or fill; or a slideshow of all the pictures in a folder (changes every 1, 5, 15 or 60 minutes, optional random order) |
 | Recent files | The files and folders you opened lately (Windows' own recent list), newest first, with how long ago; click to open. Read locally, nothing leaves the PC |
 | Countdown | Up to five dates with a title ("12 days", "Tomorrow", "Today"); optional hours. Set in the widget settings |
 | Stocks & currency | Prices and the change since yesterday for the stocks, currencies and indexes you type in (for example MSFT, EURUSD=X, ^GSPC), from Yahoo Finance every 15, 30 or 60 minutes. Off until you add the widget and symbols; only the symbols are sent. Unofficial source, for information only |
-| Search box | A quick search of your desktop, right in a box |
+| Search box | A quick search of your desktop, right in a box; rounded, with the matching part highlighted, and your recent files shown while it is empty |
 
 Widgets stay clean: no buttons or menus on them. Their options are in the box's right-click
 menu under **"Widget settings..."**.
@@ -182,8 +182,12 @@ menu under **"Widget settings..."**.
 - **Darker in the evening:** each box can get darker (and slightly more solid) between evening
   hours you choose once in Settings; the text colour adapts and the switch happens on time
   without anything running in between.
-- **Look gallery:** eleven ready-made looks (Glass, Solid dark, Paper, Neon outline, Soft shadow,
-  Wallpaper colours...) shown as small pictures at the top of Personalize; one click applies it.
+- **Look gallery:** thirteen ready-made looks (Glass, Solid dark, Paper, Neon outline, Soft shadow,
+  Wallpaper colours, Dark card, Acrylic...) shown as small pictures at the top of Personalize; one click applies it.
+- **Acrylic look:** the glass shows your wallpaper softly blurred, like Windows' acrylic. It is
+  made once per wallpaper and kept, so it costs a few MB and no CPU. Turn it on per box in
+  Effects ("Blurred wallpaper (acrylic)"); the optional "Grain texture" adds a fine grain.
+- **Widget title icons:** a small icon next to a widget's title, chosen in the widget settings.
 - **Picture behind the icons:** Personalize > Background picture. Choose a PNG or JPEG, say how
   dark it should be and whether to soften it; the text turns dark or light to stay readable.
 - Follows the Windows accent colour for highlights.
@@ -209,7 +213,12 @@ menu under **"Widget settings..."**.
 - Optional: keep your layout in sync between PCs through OneDrive.
 - Optional: check for new versions (once a day). An update is installed only if the release's
   checksum list carries the project's own signature.
-- Start with Windows.
+- Start with Windows: through a Windows scheduled task at logon (no administrator rights), and the
+  desktop icons are hidden right after the saved layout is read, so a start is fast and calm.
+  Turning the setting off, or uninstalling, removes the task.
+- Remembers the pictures of your icons between starts (Settings > Desktop, on by default), so
+  they show at once instead of one by one. They are kept in one file in the program's data
+  folder and never leave your PC.
 - Languages: English, Spanish, Catalan, French, German, Italian and Portuguese (follows Windows by default). Native speakers: if a translation reads badly, please suggest better wording in a GitHub issue.
 
 <p>
