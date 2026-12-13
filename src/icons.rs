@@ -3,7 +3,9 @@
 
 use egui::{self, ColorImage, TextureHandle, TextureOptions};
 use std::collections::{HashMap, HashSet};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -14,6 +16,96 @@ type Working = Arc<Mutex<Option<(Key, Instant)>>>;
 
 /// A load that takes longer than this is treated as hung (e.g. a shortcut to an offline drive).
 const STUCK_AFTER: Duration = Duration::from_secs(5);
+
+/// Whether icon pictures are kept on disk (Settings > Desktop). Off: the folder is deleted.
+static DISK_CACHE: AtomicBool = AtomicBool::new(true);
+
+pub fn set_disk_cache(on: bool) {
+    DISK_CACHE.store(on, Ordering::Relaxed);
+    if !on {
+        // Off the UI thread: deleting many small files can take a moment.
+        let _ = std::thread::Builder::new().name("icon-cache-clear".into()).spawn(|| {
+            let _ = std::fs::remove_dir_all(disk::dir());
+        });
+    }
+}
+
+/// Icon pictures on disk: each file holds one icon at one size (path, size, pixels), so the
+/// next start shows them at once while the real icons are checked in the background.
+mod disk {
+    use egui::{Color32, ColorImage};
+    use std::path::PathBuf;
+
+    const MAGIC: &[u8; 4] = b"DSI1";
+    /// Larger icons are not kept (they would take much room for little gain).
+    const MAX_SIZE: u32 = 128;
+    /// More files than this means old ones piled up (files and sizes that are gone): start over.
+    const MAX_FILES: usize = 3000;
+
+    pub fn dir() -> PathBuf {
+        crate::storage::data_dir().join("iconcache")
+    }
+
+    fn file(path: &str, size: u32) -> PathBuf {
+        // FNV-1a of the lower-cased path and size; the file also holds the path, so a clash
+        // only means a miss.
+        let mut h: u64 = 0xcbf29ce484222325;
+        for b in path.to_lowercase().bytes().chain(size.to_le_bytes()) {
+            h = (h ^ b as u64).wrapping_mul(0x100000001b3);
+        }
+        dir().join(format!("{h:016x}.bin"))
+    }
+
+    pub fn read(path: &str, size: u32) -> Option<ColorImage> {
+        if size > MAX_SIZE {
+            return None;
+        }
+        let b = std::fs::read(file(path, size)).ok()?;
+        if b.len() < 14 || &b[..4] != MAGIC {
+            return None;
+        }
+        let w = u32::from_le_bytes(b[4..8].try_into().ok()?) as usize;
+        let h = u32::from_le_bytes(b[8..12].try_into().ok()?) as usize;
+        let plen = u16::from_le_bytes(b[12..14].try_into().ok()?) as usize;
+        let rest = b.get(14 + plen..)?;
+        if w == 0 || h == 0 || w > 256 || h > 256 || rest.len() != w * h * 4 || b.get(14..14 + plen)? != path.to_lowercase().as_bytes() {
+            return None;
+        }
+        let pixels = rest.chunks_exact(4).map(|p| Color32::from_rgba_premultiplied(p[0], p[1], p[2], p[3])).collect();
+        Some(ColorImage { size: [w, h], pixels })
+    }
+
+    pub fn write(path: &str, size: u32, img: &ColorImage) {
+        if size > MAX_SIZE || path.len() > 4000 {
+            return;
+        }
+        let lower = path.to_lowercase();
+        let mut out = Vec::with_capacity(14 + lower.len() + img.pixels.len() * 4);
+        out.extend_from_slice(MAGIC);
+        out.extend_from_slice(&(img.size[0] as u32).to_le_bytes());
+        out.extend_from_slice(&(img.size[1] as u32).to_le_bytes());
+        out.extend_from_slice(&(lower.len() as u16).to_le_bytes());
+        out.extend_from_slice(lower.as_bytes());
+        for p in &img.pixels {
+            out.extend_from_slice(&[p.r(), p.g(), p.b(), p.a()]);
+        }
+        let _ = std::fs::create_dir_all(dir());
+        // Write to a side name and rename, so a crash never leaves half a picture.
+        let target = file(path, size);
+        let tmp = target.with_extension("tmp");
+        if std::fs::write(&tmp, out).is_ok() && std::fs::rename(&tmp, &target).is_err() {
+            let _ = std::fs::remove_file(&target);
+            let _ = std::fs::rename(&tmp, &target);
+        }
+    }
+
+    /// Once per start: too many files means stale ones piled up, so begin again.
+    pub fn sweep() {
+        if std::fs::read_dir(dir()).map(|d| d.count() > MAX_FILES).unwrap_or(false) {
+            let _ = std::fs::remove_dir_all(dir());
+        }
+    }
+}
 
 /// One icon at one size: the texture once loaded (None = could not be loaded), and when it was
 /// last asked for (icons not shown for a while are dropped).
@@ -47,13 +139,60 @@ fn spawn_loader(ctx: &egui::Context) -> (Sender<Key>, Receiver<Answer>, Working)
         .name("icon-loader".into())
         .spawn(move || {
             platform::thread_init();
-            while let Ok(key) = req_rx.recv() {
+            disk::sweep();
+            // Icons shown from disk that still have to be checked against the real icon. Done
+            // only when no new request waits, so what the person sees first is never delayed.
+            let mut verify: VecDeque<Key> = VecDeque::new();
+            loop {
+                let (key, check_only) = match req_rx.try_recv() {
+                    Ok(k) => (k, false),
+                    Err(TryRecvError::Empty) => match verify.pop_front() {
+                        Some(k) => (k, true),
+                        None => match req_rx.recv() {
+                            Ok(k) => (k, false),
+                            Err(_) => break,
+                        },
+                    },
+                    Err(TryRecvError::Disconnected) => break,
+                };
+                let use_disk = DISK_CACHE.load(Ordering::Relaxed);
+                if !check_only && use_disk {
+                    if let Some(img) = std::panic::catch_unwind(|| disk::read(&key.0, key.1)).ok().flatten() {
+                        if res_tx.send((key.clone(), Some(img))).is_err() {
+                            break;
+                        }
+                        ctx.request_repaint_after(Duration::from_millis(40));
+                        verify.push_back(key);
+                        continue;
+                    }
+                }
                 if let Ok(mut w) = note.lock() {
                     *w = Some((key.clone(), Instant::now()));
                 }
                 let img = std::panic::catch_unwind(|| platform::load(&key.0, key.1)).ok().flatten();
                 if let Ok(mut w) = note.lock() {
                     *w = None;
+                }
+                if check_only {
+                    // The picture on screen came from disk: only send the real one if it differs.
+                    let Some(img) = img else { continue };
+                    let same = disk::read(&key.0, key.1).map(|old| old.size == img.size && old.pixels == img.pixels).unwrap_or(false);
+                    if same {
+                        continue;
+                    }
+                    if DISK_CACHE.load(Ordering::Relaxed) {
+                        disk::write(&key.0, key.1, &img);
+                    }
+                    if res_tx.send((key, Some(img))).is_err() {
+                        break;
+                    }
+                    ctx.request_repaint_after(Duration::from_millis(40));
+                    continue;
+                }
+                if use_disk {
+                    if let Some(i) = &img {
+                        disk::write(&key.0, key.1, i);
+                    }
                 }
                 // If the cache replaced this loader while it was stuck, nobody listens any more:
                 // the send fails and this old thread simply ends.

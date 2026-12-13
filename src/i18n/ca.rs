@@ -192,6 +192,8 @@ pub(super) static CA: &[(&str, &str)] = &[
     ("Border colour from the wallpaper", "Color de la vora del fons d'escriptori"),
     ("Hide \".lnk\" on shortcuts, even when other file extensions show", "Amaga \".lnk\" a les dreceres, encara que es mostrin altres extensions"),
     ("File extensions follow File Explorer (View > Show > File name extensions).", "Les extensions segueixen l'Explorador de fitxers (Visualitza > Mostra > Extensions dels noms de fitxer)."),
+    ("Remember icon pictures between starts (they show at once after a restart)", "Recorda les imatges de les icones entre inicis (apareixen a l'instant en reiniciar)"),
+    ("Pictures of about 1 MB are kept in the program's data folder; icons are still re-checked in the background.", "Es guarda aproximadament 1 MB d'imatges a la carpeta de dades del programa; les icones es continuen comprovant en segon pla."),
     ("Type", "Tipus"),
     ("Location", "Ubicació"),
     ("Paste", "Enganxa"),

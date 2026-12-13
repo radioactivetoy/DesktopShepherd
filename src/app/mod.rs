@@ -569,6 +569,7 @@ impl DeskApp {
         let mut layout = loaded.unwrap_or_default();
 
         desktop::set_hide_shortcut_ext(layout.settings.hide_shortcut_ext);
+        crate::icons::set_disk_cache(layout.settings.icon_cache);
         // The first desktop read happens right away (it is quick) so boxes start filled.
         let initial = desktop::scan(&clean_paths(&layout));
         if first_run {
