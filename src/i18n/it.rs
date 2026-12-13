@@ -347,6 +347,7 @@ pub(super) static IT: &[(&str, &str)] = &[
     ("Thunderstorm", "Temporale"),
     ("Right-click here and choose \"Widget settings…\" to pick a place.", "Clic destro qui e scegli \"Impostazioni del widget…\" per scegliere un luogo."),
     ("Loading…", "Caricamento…"),
+    ("Nothing planned", "Niente in programma"),
     ("Today", "Oggi"),
     ("Place", "Luogo"),
     ("Type a town or city", "Scrivi una città"),

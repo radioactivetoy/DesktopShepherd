@@ -244,13 +244,23 @@ fn agenda_day_title(day: chrono::NaiveDate) -> String {
 
 /// A small "‹ title ›" header; returns -1 / 0 / +1 for the arrows (0 also for a click on the
 /// title, meaning "back to now", returned as Some(0)).
-fn agenda_nav(ui: &mut Ui, title: &str, sc: f32) -> Option<i32> {
+fn agenda_nav(ui: &mut Ui, title: &str, sc: f32, away: bool) -> Option<i32> {
     let mut step = None;
     ui.horizontal(|ui| {
         if ui.add(egui::Button::new(egui::RichText::new("‹").size(18.0 * sc).color(crate::ink::strong())).frame(false)).clicked() {
             step = Some(-1);
         }
-        let w = (ui.available_width() - 24.0 * sc).max(40.0);
+        // Paged away from now: a small "Today" pill brings you back.
+        let pill_w = if away { 54.0 * sc } else { 0.0 };
+        if away {
+            let (r, resp) = ui.allocate_exact_size(egui::vec2(pill_w - 4.0, 18.0 * sc), Sense::click());
+            ui.painter().rect_filled(r, 9.0, crate::ink::white_alpha(if resp.hovered() { 55 } else { 30 }));
+            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, t("Today"), egui::FontId::proportional(11.5 * sc), crate::ink::strong());
+            if resp.clicked() {
+                step = Some(0);
+            }
+        }
+        let w = (ui.available_width() - 24.0 * sc - pill_w).max(40.0);
         if ui.add_sized([w, 20.0 * sc], egui::Button::new(egui::RichText::new(title).size(14.0 * sc).color(crate::ink::strong())).frame(false)).on_hover_text(t("Back to today")).clicked() {
             step = Some(0);
         }
@@ -271,14 +281,18 @@ fn agenda_month(ui: &mut Ui, cals: &[crate::agenda::CalView], open: &mut Option<
     let months = today.year() * 12 + today.month0() as i32 + shift;
     let (y, m) = (months.div_euclid(12), months.rem_euclid(12) as u32 + 1);
     let Some(first) = NaiveDate::from_ymd_opt(y, m, 1) else { return };
-    match agenda_nav(ui, &crate::i18n::month_year(first), sc) {
+    match agenda_nav(ui, &crate::i18n::month_year(first), sc, shift != 0) {
         Some(0) => shift = 0,
         Some(s) => shift += s,
         None => {}
     }
     ui.ctx().data_mut(|d| d.insert_temp(sid, shift));
     let cw = ui.available_width() / 7.0;
-    let ch = ((ui.available_height() - 40.0) / 6.0).clamp(18.0, 44.0);
+    // Room for a short list of the chosen day's events under the grid.
+    let preview_h = if ui.available_height() > 300.0 * sc { 64.0 * sc } else { 0.0 };
+    let ch = ((ui.available_height() - 40.0 - preview_h) / 6.0).clamp(18.0, 44.0);
+    let pid = ui.make_persistent_id("agenda-month-sel");
+    let chosen: chrono::NaiveDate = ui.ctx().data(|d| d.get_temp(pid)).unwrap_or(today);
     let (head, _) = ui.allocate_exact_size(egui::vec2(cw * 7.0, 16.0 * sc), Sense::hover());
     for (i, n) in [0, 1, 2, 3, 4, 5, 6].map(crate::i18n::weekday_short).iter().enumerate() {
         ui.painter().text(Pos2::new(head.min.x + cw * (i as f32 + 0.5), head.center().y), egui::Align2::CENTER_CENTER, *n, egui::FontId::proportional(11.0 * sc), crate::ink::gray(200));
@@ -299,6 +313,9 @@ fn agenda_month(ui: &mut Ui, cals: &[crate::agenda::CalView], open: &mut Option<
             ui.painter().rect_filled(r.shrink(1.0), 4.0, crate::ink::white_alpha(22));
         }
         let num_c = Pos2::new(r.center().x, r.min.y + (ch * 0.42).min(14.0));
+        if preview_h > 0.0 && day == chosen && day != today {
+            ui.painter().circle_stroke(num_c, 9.5, egui::Stroke::new(1.2_f32, acc));
+        }
         if day == today {
             ui.painter().circle_filled(num_c, 9.5, acc);
         }
@@ -315,8 +332,42 @@ fn agenda_month(ui: &mut Ui, cals: &[crate::agenda::CalView], open: &mut Option<
             let x = r.center().x + (k as f32 - (seen.len() as f32 - 1.0) / 2.0) * 6.0;
             ui.painter().circle_filled(Pos2::new(x, dy), 2.2, CAL_COLORS[ci % CAL_COLORS.len()]);
         }
-        if resp.clicked() && !evs.is_empty() {
-            *open = Some((agenda_day_title(day), own_events(evs)));
+        if resp.clicked() {
+            if preview_h > 0.0 {
+                // With a preview: the click picks the day (a second click opens its details).
+                if day == chosen && !evs.is_empty() {
+                    *open = Some((agenda_day_title(day), own_events(evs)));
+                }
+                ui.ctx().data_mut(|d| d.insert_temp(pid, day));
+                ui.ctx().request_repaint();
+            } else if !evs.is_empty() {
+                *open = Some((agenda_day_title(day), own_events(evs)));
+            }
+        }
+    }
+    if preview_h > 0.0 {
+        let evs: DayEvents<'_> = if chosen >= grid_first && chosen < grid_first + chrono::Duration::days(42) { day_lists[(chosen - grid_first).num_days() as usize].clone() } else { Vec::new() };
+        ui.add_space(4.0);
+        ui.label(egui::RichText::new(agenda_day_title(chosen)).size(11.5 * sc).strong().color(crate::ink::gray(200)));
+        if evs.is_empty() {
+            ui.label(egui::RichText::new(t("Nothing planned")).size(12.0 * sc).color(crate::ink::gray(150)));
+        }
+        for (k, (ci, e)) in evs.iter().take(3).enumerate() {
+            let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 17.0 * sc), Sense::click());
+            if resp.hovered() {
+                ui.painter().rect_filled(r, 3.0, crate::ink::white_alpha(22));
+            }
+            ui.painter().rect_filled(egui::Rect::from_min_size(Pos2::new(r.min.x + 1.0, r.min.y + 2.0), egui::vec2(3.0, r.height() - 4.0)), 1.5, CAL_COLORS[ci % CAL_COLORS.len()]);
+            let when = if e.all_day { String::new() } else { format!("{}  ", e.start.format("%H:%M")) };
+            let g = ui.painter().layout_no_wrap(format!("{when}{}", e.title), egui::FontId::proportional(12.5 * sc), crate::ink::gray(230));
+            ui.painter().with_clip_rect(r).galley(Pos2::new(r.min.x + 9.0, r.center().y - g.size().y / 2.0), g, crate::ink::strong());
+            if resp.clicked() {
+                *open = Some((agenda_day_title(chosen), vec![(*ci, (**e).clone())]));
+            }
+            let _ = k;
+        }
+        if evs.len() > 3 {
+            ui.label(egui::RichText::new(format!("+{}", evs.len() - 3)).size(11.5 * sc).color(crate::ink::gray(170)));
         }
     }
 }
@@ -335,7 +386,7 @@ fn agenda_week(ui: &mut Ui, cals: &[crate::agenda::CalView], open: &mut Option<A
     } else {
         format!("{} – {}", crate::i18n::short_date(monday), crate::i18n::short_date(sunday))
     };
-    match agenda_nav(ui, &title, sc) {
+    match agenda_nav(ui, &title, sc, shift != 0) {
         Some(0) => shift = 0,
         Some(s) => shift += s as i64,
         None => {}
@@ -345,7 +396,7 @@ fn agenda_week(ui: &mut Ui, cals: &[crate::agenda::CalView], open: &mut Option<A
     let top = ui.cursor().min.y;
     let height = (ui.available_height() - 4.0).max(40.0);
     let (area, _) = ui.allocate_exact_size(egui::vec2(cw * 7.0, height), Sense::hover());
-    let chip_h = 17.0 * sc;
+    let chip_h = 30.0 * sc;
     let day_lists = agenda_days(cals, monday, 7);
     for i in 0..7 {
         let day = monday + chrono::Duration::days(i);
@@ -354,6 +405,9 @@ fn agenda_week(ui: &mut Ui, cals: &[crate::agenda::CalView], open: &mut Option<A
             ui.painter().line_segment([col.left_top(), col.left_bottom()], egui::Stroke::new(1.0_f32, crate::ink::white_alpha(18)));
         }
         let evs = &day_lists[i as usize];
+        if day == today {
+            ui.painter().rect_filled(col.shrink2(egui::vec2(1.0, 0.0)), 4.0, acc.linear_multiply(0.12));
+        }
         // Day name and number (today highlighted); click = the whole day.
         let head = egui::Rect::from_min_size(col.min, egui::vec2(cw, 30.0));
         let hresp = ui.interact(head, ui.id().with(("agenda-wday", day)), Sense::click());
@@ -374,14 +428,27 @@ fn agenda_week(ui: &mut Ui, cals: &[crate::agenda::CalView], open: &mut Option<A
             let r = egui::Rect::from_min_size(Pos2::new(col.min.x + 2.0, col.min.y + 34.0 + k as f32 * (chip_h + 2.0)), egui::vec2(cw - 4.0, chip_h));
             let color = CAL_COLORS[ci % CAL_COLORS.len()];
             let resp = ui.interact(r, ui.id().with(("agenda-chip", day, k)), Sense::click());
-            ui.painter().rect_filled(r, 3.0, color.linear_multiply(if resp.hovered() { 0.75 } else { 0.5 }));
-            let text = if e.all_day || e.start.date() != day { e.title.clone() } else { format!("{} {}", e.start.format("%H:%M"), e.title) };
-            let g = ui.painter().layout_no_wrap(text, egui::FontId::proportional(11.0 * sc), crate::ink::strong());
-            ui.painter().with_clip_rect(r.shrink(2.0)).galley(Pos2::new(r.min.x + 3.0, r.center().y - g.size().y / 2.0), g, crate::ink::strong());
+            ui.painter().rect_filled(r, 4.0, color.linear_multiply(if resp.hovered() { 0.75 } else { 0.5 }));
+            // The time on top, the title wrapped below it (two lines at most); all-day: the title only.
+            let timed = !(e.all_day || e.start.date() != day);
+            let inner = r.shrink2(egui::vec2(3.0, 1.0));
+            let clip = ui.painter().with_clip_rect(r.shrink(1.0));
+            let mut y = inner.min.y;
+            if timed {
+                let tg = ui.painter().layout_no_wrap(e.start.format("%H:%M").to_string(), egui::FontId::proportional(10.0 * sc), crate::ink::gray(235));
+                y += tg.size().y;
+                clip.galley(inner.min, tg, crate::ink::strong());
+            }
+            let mut job = egui::text::LayoutJob::simple(e.title.clone(), egui::FontId::proportional(10.5 * sc), crate::ink::strong(), inner.width());
+            job.wrap.max_rows = if timed { 1 } else { 2 };
+            job.wrap.break_anywhere = true;
+            job.wrap.overflow_character = Some('…');
+            let g = ui.painter().layout_job(job);
+            clip.galley(Pos2::new(inner.min.x, y), g, crate::ink::strong());
             if resp.clicked() {
                 *open = Some((agenda_day_title(day), vec![(*ci, (**e).clone())]));
             }
-            resp.on_hover_text(&e.title);
+            resp.on_hover_text(if timed { format!("{} {}", e.start.format("%H:%M"), e.title) } else { e.title.clone() });
         }
         if evs.len() > shown {
             let r = egui::Rect::from_min_size(Pos2::new(col.min.x + 2.0, col.min.y + 34.0 + shown as f32 * (chip_h + 2.0)), egui::vec2(cw - 4.0, chip_h));

@@ -347,6 +347,7 @@ pub(super) static CA: &[(&str, &str)] = &[
     ("Thunderstorm", "Tempesta"),
     ("Right-click here and choose \"Widget settings…\" to pick a place.", "Fes clic dret aquí i tria \"Configuració del widget…\" per triar un lloc."),
     ("Loading…", "Carregant…"),
+    ("Nothing planned", "Res previst"),
     ("Today", "Avui"),
     ("Place", "Lloc"),
     ("Type a town or city", "Escriu una localitat o ciutat"),
