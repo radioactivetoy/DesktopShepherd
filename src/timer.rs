@@ -73,6 +73,19 @@ pub fn ring_due(widgets: &mut dyn Iterator<Item = &mut Value>) -> bool {
     changed
 }
 
+/// The three quick lengths in minutes (settings; default 5, 10, 25).
+fn presets(data: &Value) -> [i64; 3] {
+    let mut out = [5i64, 10, 25];
+    if let Some(a) = data.get("presets").and_then(|v| v.as_array()) {
+        for (i, v) in a.iter().take(3).enumerate() {
+            if let Some(m) = v.as_i64() {
+                out[i] = m.clamp(1, 600);
+            }
+        }
+    }
+    out
+}
+
 pub struct Timer;
 
 impl DeskWidget for Timer {
@@ -168,7 +181,7 @@ impl DeskWidget for Timer {
             let (cw, ch, cg) = (64.0 * sc, 24.0 * sc, 8.0 * sc);
             let x0 = full.center().x - (3.0 * cw + 2.0 * cg) / 2.0;
             let current = data["len"].as_i64().unwrap_or(len);
-            for (i, m) in [5i64, 10, 25].into_iter().enumerate() {
+            for (i, m) in presets(data).into_iter().enumerate() {
                 let r = egui::Rect::from_min_size(Pos2::new(x0 + i as f32 * (cw + cg), chips_y), egui::vec2(cw, ch));
                 let on = current == m * 60_000 && paused == 0;
                 if pill(ui, r, &tf("{} min", &[&m]), None, on, sc * 0.9, ("timer-preset", m)).clicked() {
@@ -211,6 +224,18 @@ impl DeskWidget for Timer {
             changed = true;
         }
         if !pomodoro {
+            let mut p3 = presets(data);
+            ui.horizontal(|ui| {
+                ui.label(t("Quick lengths (minutes)"));
+                let mut edited = false;
+                for v in p3.iter_mut() {
+                    edited |= ui.add(egui::DragValue::new(v).range(1..=600)).changed();
+                }
+                if edited {
+                    data["presets"] = json!(p3);
+                    changed = true;
+                }
+            });
             let mut mins = (data["len"].as_i64().unwrap_or(25 * 60_000) / 60_000).max(1);
             ui.horizontal(|ui| {
                 ui.label(t("Countdown length"));

@@ -166,6 +166,7 @@ impl DeskWidget for Todo {
         // A thin progress line: how much of the list is done.
         if left + done_count > 0 {
             let (lr, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 3.0), egui::Sense::hover());
+            let lr = lr.shrink2(egui::vec2(8.0, 0.0)); // lines up with the round check boxes
             ui.painter().rect_filled(lr, 1.5, crate::ink::white_alpha(30));
             let mut f = lr;
             f.set_width(lr.width() * done_count as f32 / (left + done_count) as f32);
@@ -174,6 +175,9 @@ impl DeskWidget for Todo {
 
         // Footer.
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            // The "+" sits under the check boxes and "N left" under the task text.
+            ui.add_space(7.0);
             // "+": shows the add field.
             let (pr, presp) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
             let pc = if presp.hovered() { crate::ink::strong() } else { crate::ink::soft() };
@@ -189,6 +193,7 @@ impl DeskWidget for Todo {
                 adding = !adding;
                 focus_now = adding;
             }
+            ui.add_space(9.0);
             ui.label(egui::RichText::new(crate::i18n::tf("{} left", &[&left])).size(12.0 * sc).color(crate::ink::faint()));
             if done_count > 0 {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

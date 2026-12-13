@@ -268,7 +268,7 @@ pub(super) fn search_widget(ui: &mut egui::Ui, id: u64, desk: &DeskState, icons:
                 egui::TextEdit::singleline(&mut q)
                     .hint_text(tf("{}  Search the desktop", &[&icon::SEARCH]))
                     .desired_width(f32::INFINITY)
-                    .margin(egui::Margin::symmetric(12, 6)),
+                    .margin(egui::Margin::symmetric(14, 7)),
             )
         })
         .inner;
@@ -315,6 +315,10 @@ pub(super) fn search_widget(ui: &mut egui::Ui, id: u64, desk: &DeskState, icons:
         r.request_focus();
     }
     ui.add_space(6.0);
+    if q.trim().is_empty() {
+        ui.add_space(4.0);
+        ui.label(egui::RichText::new(t("Type to find files, folders and programs")).size(12.5).color(crate::ink::faint()));
+    }
     if !q.trim().is_empty() && results.is_empty() {
         ui.label(egui::RichText::new(t("Nothing found")).size(13.0).color(crate::ink::faint()));
     }

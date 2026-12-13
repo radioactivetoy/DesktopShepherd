@@ -348,6 +348,8 @@ pub(super) static PT: &[(&str, &str)] = &[
     ("Right-click here and choose \"Widget settings…\" to pick a place.", "Clique aqui com o botão direito e escolha \"Definições do widget…\" para escolher um local."),
     ("Loading…", "A carregar…"),
     ("Nothing planned", "Nada planeado"),
+    ("Type to find files, folders and programs", "Escreva para procurar ficheiros, pastas e programas"),
+    ("Quick lengths (minutes)", "Minutos do temporizador"),
     ("Today", "Hoje"),
     ("Place", "Local"),
     ("Type a town or city", "Escreva uma localidade"),

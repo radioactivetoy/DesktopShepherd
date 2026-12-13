@@ -202,6 +202,24 @@ impl DeskWidget for Quotes {
         let p = ui.painter_at(rect);
         let row_h = 24.0 * sc;
         let footer_h = 16.0 * sc;
+        // Fixed columns, so every row lines up: change, price, graph (widths of the widest row).
+        let width_of = |text: String, size: f32| p.layout_no_wrap(text, egui::FontId::proportional(size * sc), Color32::WHITE).size().x;
+        let (mut w_pct, mut w_price) = (0.0_f32, 0.0_f32);
+        for (sym, _) in &syms {
+            if let Some(q) = quotes.get(sym) {
+                if show_pct {
+                    if let Some(pct) = change_pct(q.price, q.prev_close) {
+                        w_pct = w_pct.max(width_of(change_text(pct), 12.5));
+                    }
+                }
+                w_price = w_price.max(width_of(price_text(q, sym), 13.5));
+            }
+        }
+        let tri_w = if w_pct > 0.0 { 18.0 } else { 0.0 };
+        let right_pct = rect.max.x - 6.0;
+        let right_price = right_pct - w_pct - tri_w;
+        let gw = 44.0 * sc;
+        let right_graph = right_price - w_price - 10.0;
         let mut y = rect.min.y + 2.0;
         for (sym, label) in &syms {
             if y + row_h + footer_h > rect.max.y + 1.0 {
@@ -212,36 +230,35 @@ impl DeskWidget for Quotes {
             let q = quotes.get(sym);
             let dim = unavailable;
             let text_col = if dim { crate::ink::faint() } else { crate::ink::text() };
-            let mut x = row.max.x - 6.0;
+            let cy = row.center().y;
+            let mut name_right = right_price - w_price - 10.0;
             if let Some(q) = q {
                 let mut trend = None;
                 if show_pct {
                     if let Some(pct) = change_pct(q.price, q.prev_close) {
                         let col = if dim { crate::ink::faint() } else if pct >= 0.0 { green } else { red };
                         trend = Some(col);
-                        let r = p.text(Pos2::new(x, row.center().y), egui::Align2::RIGHT_CENTER, change_text(pct), egui::FontId::proportional(12.5 * sc), col);
-                        // A small triangle: up for a rise, down for a fall.
-                        let (tx, ty, s) = (r.min.x - 7.0, row.center().y, 3.5 * sc);
-                        let tri = if pct >= 0.0 { [Pos2::new(tx, ty - s), Pos2::new(tx + s, ty + s * 0.8), Pos2::new(tx - s, ty + s * 0.8)] } else { [Pos2::new(tx, ty + s), Pos2::new(tx + s, ty - s * 0.8), Pos2::new(tx - s, ty - s * 0.8)] };
+                        p.text(Pos2::new(right_pct, cy), egui::Align2::RIGHT_CENTER, change_text(pct), egui::FontId::proportional(12.5 * sc), col);
+                        // A small triangle in its own column: up for a rise, down for a fall.
+                        let (tx, s) = (right_pct - w_pct - 8.0, 3.5 * sc);
+                        let tri = if pct >= 0.0 { [Pos2::new(tx, cy - s), Pos2::new(tx + s, cy + s * 0.8), Pos2::new(tx - s, cy + s * 0.8)] } else { [Pos2::new(tx, cy + s), Pos2::new(tx + s, cy - s * 0.8), Pos2::new(tx - s, cy - s * 0.8)] };
                         p.add(egui::Shape::convex_polygon(tri.to_vec(), col, egui::Stroke::NONE));
-                        x = r.min.x - 18.0;
                     }
                 }
-                let r = p.text(Pos2::new(x, row.center().y), egui::Align2::RIGHT_CENTER, price_text(q, sym), egui::FontId::proportional(13.5 * sc), text_col);
-                x = r.min.x - 10.0;
-                // The day's graph, when there is room left for the name too.
-                let gw = 44.0 * sc;
-                if !dim && q.spark.len() > 1 && x - gw - row.min.x > 70.0 * sc {
-                    let (lo, hi) = q.spark.iter().fold((f32::MAX, f32::MIN), |(l, h), v| (l.min(*v), h.max(*v)));
-                    let span = (hi - lo).max(f32::EPSILON);
-                    let vals: Vec<f32> = q.spark.iter().map(|v| (v - lo) / span).collect();
-                    let gr = egui::Rect::from_min_size(Pos2::new(x - gw, row.center().y - 8.0 * sc), egui::vec2(gw, 16.0 * sc));
-                    crate::widgets::sparkline(&p.with_clip_rect(gr), gr, &vals, vals.len(), trend.unwrap_or(crate::ink::soft()));
-                    x -= gw + 8.0;
+                p.text(Pos2::new(right_price, cy), egui::Align2::RIGHT_CENTER, price_text(q, sym), egui::FontId::proportional(13.5 * sc), text_col);
+                // The day's graph: the same column in every row, when the name still has room.
+                if right_graph - gw - row.min.x > 70.0 * sc {
+                    if !dim && q.spark.len() > 1 {
+                        let (lo, hi) = q.spark.iter().fold((f32::MAX, f32::MIN), |(l, h), v| (l.min(*v), h.max(*v)));
+                        let span = (hi - lo).max(f32::EPSILON);
+                        let vals: Vec<f32> = q.spark.iter().map(|v| (v - lo) / span).collect();
+                        let gr = egui::Rect::from_min_size(Pos2::new(right_graph - gw, cy - 8.0 * sc), egui::vec2(gw, 16.0 * sc));
+                        crate::widgets::sparkline(&p.with_clip_rect(gr), gr, &vals, vals.len(), trend.unwrap_or(crate::ink::soft()));
+                    }
+                    name_right = right_graph - gw - 10.0;
                 }
             } else {
-                let r = p.text(Pos2::new(x, row.center().y), egui::Align2::RIGHT_CENTER, "–", egui::FontId::proportional(13.5 * sc), crate::ink::faint());
-                x = r.min.x - 10.0;
+                p.text(Pos2::new(right_price, cy), egui::Align2::RIGHT_CENTER, "–", egui::FontId::proportional(13.5 * sc), crate::ink::faint());
             }
             let name = if !label.is_empty() {
                 label.clone()
@@ -249,12 +266,12 @@ impl DeskWidget for Quotes {
                 q.map(|q| q.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| sym.clone())
             };
             let mut job = egui::text::LayoutJob::simple_singleline(name, egui::FontId::proportional(13.5 * sc), text_col);
-            job.wrap.max_width = (x - row.min.x - 8.0).max(20.0);
+            job.wrap.max_width = (name_right - row.min.x - 8.0).max(20.0);
             job.wrap.max_rows = 1;
             job.wrap.break_anywhere = true;
             job.wrap.overflow_character = Some('…');
             let g = p.layout_job(job);
-            p.galley(Pos2::new(row.min.x + 6.0, row.center().y - g.size().y / 2.0), g, text_col);
+            p.galley(Pos2::new(row.min.x + 6.0, cy - g.size().y / 2.0), g, text_col);
         }
         let footer = if unavailable {
             t("prices unavailable right now").to_string()
