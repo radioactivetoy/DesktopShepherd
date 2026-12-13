@@ -629,6 +629,11 @@ fn settings_desktop(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &Se
         shortcut_ext_changed = true;
     }
     ui.label(egui::RichText::new(t("File extensions follow File Explorer (View > Show > File name extensions).")).color(crate::theme::faint()).size(12.0));
+    if ui.checkbox(&mut s.icon_cache, t("Remember icon pictures between starts (they show at once after a restart)")).changed() {
+        dirty = true;
+        crate::icons::set_disk_cache(s.icon_cache);
+    }
+    ui.label(egui::RichText::new(t("Pictures of about 1 MB are kept in the program's data folder; icons are still re-checked in the background.")).color(crate::theme::faint()).size(12.0));
     if s.hide_desktop_icons && !plain_boxes.is_empty() {
         ui.horizontal_wrapped(|ui| {
             ui.label(t("New desktop items go to"));

@@ -192,6 +192,8 @@ pub(super) static PT: &[(&str, &str)] = &[
     ("Border colour from the wallpaper", "Cor da margem do fundo do ambiente de trabalho"),
     ("Hide \".lnk\" on shortcuts, even when other file extensions show", "Ocultar \".lnk\" nos atalhos, mesmo quando outras extensões são mostradas"),
     ("File extensions follow File Explorer (View > Show > File name extensions).", "As extensões seguem o Explorador de Ficheiros (Ver > Mostrar > Extensões de nomes de ficheiros)."),
+    ("Remember icon pictures between starts (they show at once after a restart)", "Lembrar as imagens dos ícones entre arranques (aparecem logo após reiniciar)"),
+    ("Pictures of about 1 MB are kept in the program's data folder; icons are still re-checked in the background.", "Cerca de 1 MB de imagens fica na pasta de dados do programa; os ícones continuam a ser verificados em segundo plano."),
     ("Type", "Tipo"),
     ("Location", "Localização"),
     ("Paste", "Colar"),

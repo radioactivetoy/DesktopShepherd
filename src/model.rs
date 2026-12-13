@@ -581,6 +581,8 @@ pub struct Settings {
     /// Shortcuts never show ".lnk" / ".url", even when File Explorer shows other extensions
     /// (Windows' own behaviour).
     pub hide_shortcut_ext: bool,
+    /// Keep the icon pictures on disk so they show at once after a restart (`icons.rs`).
+    pub icon_cache: bool,
     /// "DesktopShepherd ▸" in the desktop's right-click menu (new box / widget there).
     pub desktop_menu: bool,
     /// Quick search also lists Start menu programs.
@@ -645,6 +647,7 @@ impl Default for Settings {
             per_setup: false,
             default_box: None,
             hide_shortcut_ext: true,
+            icon_cache: true,
             desktop_menu: true,
             search_apps: true,
             search_settings: true,
