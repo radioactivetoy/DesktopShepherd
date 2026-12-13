@@ -350,6 +350,7 @@ pub(super) static DE: &[(&str, &str)] = &[
     ("Nothing planned", "Nichts geplant"),
     ("Type to find files, folders and programs", "Tippen, um Dateien, Ordner und Programme zu finden"),
     ("Quick lengths (minutes)", "Minuten des Timers"),
+    ("Edge stripe and folded corner", "Randstreifen und umgeknickte Ecke"),
     ("Today", "Heute"),
     ("Place", "Ort"),
     ("Type a town or city", "Ort eingeben"),

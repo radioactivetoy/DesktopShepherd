@@ -350,6 +350,7 @@ pub(super) static CA: &[(&str, &str)] = &[
     ("Nothing planned", "Res previst"),
     ("Type to find files, folders and programs", "Escriu per cercar fitxers, carpetes i programes"),
     ("Quick lengths (minutes)", "Minuts del temporitzador"),
+    ("Edge stripe and folded corner", "Franja lateral i cantonada doblegada"),
     ("Today", "Avui"),
     ("Place", "Lloc"),
     ("Type a town or city", "Escriu una localitat o ciutat"),
