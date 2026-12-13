@@ -163,6 +163,15 @@ impl DeskWidget for Todo {
             }
         }
 
+        // A thin progress line: how much of the list is done.
+        if left + done_count > 0 {
+            let (lr, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 3.0), egui::Sense::hover());
+            ui.painter().rect_filled(lr, 1.5, crate::ink::white_alpha(30));
+            let mut f = lr;
+            f.set_width(lr.width() * done_count as f32 / (left + done_count) as f32);
+            ui.painter().rect_filled(f, 1.5, accent);
+        }
+
         // Footer.
         ui.horizontal(|ui| {
             // "+": shows the add field.

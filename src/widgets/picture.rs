@@ -171,9 +171,14 @@ impl DeskWidget for Picture {
             // Picture cleared: free the old texture.
             let tid = ui.make_persistent_id("picture-tex");
             ui.ctx().data_mut(|d| d.remove::<(String, egui::TextureHandle)>(tid));
-            ui.add_space(6.0);
+            // A picture icon in a soft rounded frame, with the hint under it.
+            let c = rect.center() - egui::vec2(0.0, 14.0);
+            let side = (rect.width().min(rect.height()) * 0.35).clamp(28.0, 64.0);
+            ui.painter().rect_filled(egui::Rect::from_center_size(c, egui::vec2(side * 1.3, side)), 10.0, crate::ink::white_alpha(18));
+            ui.painter().text(c, egui::Align2::CENTER_CENTER, "\u{EB9F}", egui::FontId::proportional(side * 0.55), crate::ink::gray(170));
+            ui.add_space((c.y + side * 0.5 + 8.0 - ui.cursor().min.y).max(6.0));
             let hint = if folder_mode { t("Right-click here and choose \"Widget settings…\" to pick a folder of pictures.") } else { t("Right-click here and choose \"Widget settings…\" to pick a picture.") };
-            ui.label(egui::RichText::new(hint).size(13.0).color(crate::ink::gray(220)));
+            ui.vertical_centered(|ui| ui.label(egui::RichText::new(hint).size(13.0).color(crate::ink::gray(220))));
             return out;
         }
         // The texture, once made, lives in this box's memory; the decoded copy is dropped.

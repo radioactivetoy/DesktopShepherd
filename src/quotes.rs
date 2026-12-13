@@ -22,6 +22,8 @@ pub struct Quote {
     pub price: f64,
     pub prev_close: Option<f64>,
     pub currency: String,
+    /// Today's prices over the day (for the small graph); empty when the answer had none.
+    pub spark: Vec<f32>,
 }
 
 #[derive(Default)]
@@ -57,7 +59,11 @@ pub fn parse_chart(body: &str) -> Option<Quote> {
     let prev = meta.get("chartPreviousClose").and_then(|v| v.as_f64()).or_else(|| meta.get("previousClose").and_then(|v| v.as_f64()));
     let text = |k: &str| meta.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
     let name = [text("shortName"), text("longName")].into_iter().find(|n| !n.is_empty()).unwrap_or_default();
-    Some(Quote { symbol: text("symbol"), name, price, prev_close: prev.filter(|p| *p > 0.0), currency: text("currency") })
+    let spark: Vec<f32> = v["chart"]["result"][0]["indicators"]["quote"][0]["close"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|x| x.as_f64()).map(|x| x as f32).collect())
+        .unwrap_or_default();
+    Some(Quote { symbol: text("symbol"), name, price, prev_close: prev.filter(|p| *p > 0.0), currency: text("currency"), spark })
 }
 
 /// The change since the previous close, in percent.
@@ -112,7 +118,7 @@ fn job() {
         if i > 0 {
             std::thread::sleep(Duration::from_secs(1));
         }
-        let url = format!("https://query1.finance.yahoo.com/v8/finance/chart/{}?range=1d&interval=1d", crate::net::url_encode(sym));
+        let url = format!("https://query1.finance.yahoo.com/v8/finance/chart/{}?range=1d&interval=15m", crate::net::url_encode(sym));
         let q = crate::net::fetch(&url, 200 * 1024, Duration::from_secs(20), false).ok().and_then(|b| parse_chart(&String::from_utf8_lossy(&b)));
         got.push((sym.clone(), q));
     }
@@ -208,15 +214,31 @@ impl DeskWidget for Quotes {
             let text_col = if dim { crate::ink::faint() } else { crate::ink::text() };
             let mut x = row.max.x - 6.0;
             if let Some(q) = q {
+                let mut trend = None;
                 if show_pct {
                     if let Some(pct) = change_pct(q.price, q.prev_close) {
                         let col = if dim { crate::ink::faint() } else if pct >= 0.0 { green } else { red };
+                        trend = Some(col);
                         let r = p.text(Pos2::new(x, row.center().y), egui::Align2::RIGHT_CENTER, change_text(pct), egui::FontId::proportional(12.5 * sc), col);
-                        x = r.min.x - 10.0;
+                        // A small triangle: up for a rise, down for a fall.
+                        let (tx, ty, s) = (r.min.x - 7.0, row.center().y, 3.5 * sc);
+                        let tri = if pct >= 0.0 { [Pos2::new(tx, ty - s), Pos2::new(tx + s, ty + s * 0.8), Pos2::new(tx - s, ty + s * 0.8)] } else { [Pos2::new(tx, ty + s), Pos2::new(tx + s, ty - s * 0.8), Pos2::new(tx - s, ty - s * 0.8)] };
+                        p.add(egui::Shape::convex_polygon(tri.to_vec(), col, egui::Stroke::NONE));
+                        x = r.min.x - 18.0;
                     }
                 }
                 let r = p.text(Pos2::new(x, row.center().y), egui::Align2::RIGHT_CENTER, price_text(q, sym), egui::FontId::proportional(13.5 * sc), text_col);
                 x = r.min.x - 10.0;
+                // The day's graph, when there is room left for the name too.
+                let gw = 44.0 * sc;
+                if !dim && q.spark.len() > 1 && x - gw - row.min.x > 70.0 * sc {
+                    let (lo, hi) = q.spark.iter().fold((f32::MAX, f32::MIN), |(l, h), v| (l.min(*v), h.max(*v)));
+                    let span = (hi - lo).max(f32::EPSILON);
+                    let vals: Vec<f32> = q.spark.iter().map(|v| (v - lo) / span).collect();
+                    let gr = egui::Rect::from_min_size(Pos2::new(x - gw, row.center().y - 8.0 * sc), egui::vec2(gw, 16.0 * sc));
+                    crate::widgets::sparkline(&p.with_clip_rect(gr), gr, &vals, vals.len(), trend.unwrap_or(crate::ink::soft()));
+                    x -= gw + 8.0;
+                }
             } else {
                 let r = p.text(Pos2::new(x, row.center().y), egui::Align2::RIGHT_CENTER, "–", egui::FontId::proportional(13.5 * sc), crate::ink::faint());
                 x = r.min.x - 10.0;
@@ -339,6 +361,13 @@ mod tests {
         assert_eq!(q.prev_close, Some(8.0));
         assert!(parse_chart(r#"{"chart":{"result":null,"error":{"code":"Not Found"}}}"#).is_none());
         assert!(parse_chart("not json").is_none());
+    }
+
+    #[test]
+    fn reads_the_day_graph() {
+        let q = parse_chart(r#"{"chart":{"result":[{"meta":{"regularMarketPrice":2.0},"indicators":{"quote":[{"close":[1.0,null,1.5,2.0]}]}}]}}"#).unwrap();
+        assert_eq!(q.spark, vec![1.0, 1.5, 2.0]);
+        assert!(parse_chart(SAMPLE).unwrap().spark.is_empty());
     }
 
     #[test]

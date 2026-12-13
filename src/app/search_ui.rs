@@ -255,12 +255,23 @@ pub(super) fn search_widget(ui: &mut egui::Ui, id: u64, desk: &DeskState, icons:
     let qid = egui::Id::new(("search-widget", id));
     let mut q: String = ui.ctx().data(|d| d.get_temp(qid)).unwrap_or_default();
     let mut sel: usize = ui.ctx().data(|d| d.get_temp(qid.with("sel"))).unwrap_or(0);
-    let r = ui.add(
-        egui::TextEdit::singleline(&mut q)
-            .hint_text(tf("{}  Search the desktop", &[&icon::SEARCH]))
-            .desired_width(f32::INFINITY)
-            .margin(egui::Margin::symmetric(8, 6)),
-    );
+    // A rounder input, like the other widgets' pills.
+    let r = ui
+        .scope(|ui| {
+            let round = egui::CornerRadius::same(14);
+            let w = &mut ui.visuals_mut().widgets;
+            w.inactive.corner_radius = round;
+            w.hovered.corner_radius = round;
+            w.active.corner_radius = round;
+            ui.visuals_mut().selection.stroke.width = 1.0;
+            ui.add(
+                egui::TextEdit::singleline(&mut q)
+                    .hint_text(tf("{}  Search the desktop", &[&icon::SEARCH]))
+                    .desired_width(f32::INFINITY)
+                    .margin(egui::Margin::symmetric(12, 6)),
+            )
+        })
+        .inner;
     if r.changed() {
         sel = 0;
     }
@@ -325,7 +336,24 @@ pub(super) fn search_widget(ui: &mut egui::Ui, id: u64, desk: &DeskState, icons:
                 ui.painter().rect_filled(ir.shrink(3.0), 3.0, Color32::from_gray(110));
             }
         }
-        let text = ui.painter().layout(it.name.clone(), FontId::proportional(13.5), if i == sel { Color32::WHITE } else { crate::ink::text() }, rect.width() - 40.0);
+        // The letters that match what was typed are brighter and underlined.
+        let base_col = if i == sel { Color32::WHITE } else { crate::ink::text() };
+        let font = FontId::proportional(13.5);
+        let mut job = egui::text::LayoutJob::default();
+        job.wrap.max_width = rect.width() - 40.0;
+        let (lname, lq) = (it.name.to_lowercase(), q.trim().to_lowercase());
+        let hit = if lname.len() == it.name.len() && !lq.is_empty() { lname.find(&lq) } else { None };
+        let fmt = |bold: bool| egui::TextFormat { font_id: font.clone(), color: if bold { Color32::WHITE } else { base_col.linear_multiply(0.85) }, underline: if bold && i != sel { egui::Stroke::new(1.0_f32, crate::ink::soft()) } else { egui::Stroke::NONE }, ..Default::default() };
+        match hit {
+            Some(s) => {
+                let e = s + lq.len();
+                job.append(&it.name[..s], 0.0, fmt(false));
+                job.append(&it.name[s..e], 0.0, fmt(true));
+                job.append(&it.name[e..], 0.0, fmt(false));
+            }
+            None => job.append(&it.name, 0.0, fmt(false)),
+        }
+        let text = ui.painter().layout_job(job);
         ui.painter().with_clip_rect(rect).galley(Pos2::new(rect.min.x + 34.0, rect.center().y - text.size().y / 2.0), text, Color32::WHITE);
         if resp.clicked() {
             open = Some(it.path.clone());
