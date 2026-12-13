@@ -88,6 +88,51 @@ pub const REGISTRY: &[WidgetKind] = &[
 ];
 
 
+/// The page dots every multi-view widget shares (agenda views, weather places, players): one dot per
+/// page centred on `centre_x` at height `y`, the shown one bigger and brighter. Returns the page
+/// clicked this frame. `base` keeps the click ids of different widgets apart; `names` are the tooltips.
+pub fn page_dots(ui: &mut Ui, centre_x: f32, y: f32, shown: usize, names: &[String], base: egui::Id) -> Option<usize> {
+    let gap = 14.0;
+    let n = names.len();
+    let mut clicked = None;
+    for (i, name) in names.iter().enumerate() {
+        let c = egui::Pos2::new(centre_x + (i as f32 - (n as f32 - 1.0) / 2.0) * gap, y);
+        let r = egui::Rect::from_center_size(c, egui::vec2(gap, 14.0));
+        let resp = ui.interact(r, base.with(i), Sense::click()).on_hover_text(name.as_str());
+        if resp.clicked() {
+            clicked = Some(i);
+        }
+        let alpha = if i == shown { 235 } else if resp.hovered() { 160 } else { 90 };
+        ui.painter().circle_filled(c, if i == shown { 3.5 } else { 3.0 }, crate::ink::white_alpha(alpha));
+    }
+    clicked
+}
+
+/// A small line graph with a soft area under it, shared by the System monitor and Stocks.
+/// `vals` are 0..1 (0 = bottom); drawn right-aligned, at most `slots` points wide.
+pub fn sparkline(p: &egui::Painter, r: egui::Rect, vals: &[f32], slots: usize, col: Color32) {
+    if vals.len() < 2 {
+        return;
+    }
+    let step = r.width() / (slots.max(2) - 1) as f32;
+    let x0 = r.max.x - step * (vals.len() - 1) as f32;
+    let pts: Vec<Pos2> = vals.iter().enumerate().map(|(i, v)| Pos2::new(x0 + i as f32 * step, r.max.y - 2.0 - v.clamp(0.0, 1.0) * (r.height() - 4.0))).collect();
+    // The area: one quad per segment, faded to nothing at the bottom.
+    let [cr, cg, cb, _] = col.to_srgba_unmultiplied();
+    let top = Color32::from_rgba_unmultiplied(cr, cg, cb, 70);
+    let bottom = Color32::from_rgba_unmultiplied(cr, cg, cb, 0);
+    let mut mesh = egui::Mesh::default();
+    for w in pts.windows(2) {
+        let i = mesh.vertices.len() as u32;
+        for (pt, c) in [(w[0], top), (w[1], top), (Pos2::new(w[1].x, r.max.y), bottom), (Pos2::new(w[0].x, r.max.y), bottom)] {
+            mesh.vertices.push(egui::epaint::Vertex { pos: pt, uv: egui::epaint::WHITE_UV, color: c });
+        }
+        mesh.indices.extend_from_slice(&[i, i + 1, i + 2, i, i + 2, i + 3]);
+    }
+    p.add(egui::Shape::mesh(mesh));
+    p.add(egui::Shape::line(pts, Stroke::new(1.5_f32, col)));
+}
+
 pub fn find(id: &str) -> Option<&'static WidgetKind> {
     REGISTRY.iter().find(|k| k.id == id)
 }

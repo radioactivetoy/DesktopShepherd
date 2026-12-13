@@ -231,12 +231,12 @@ fn meter(ui: &mut Ui, label: &str, frac: f32, text: &str, sc: f32, base: Option<
     ui.horizontal(|ui| {
         ui.add_sized([40.0 * sc, 18.0 * sc], egui::Label::new(egui::RichText::new(label).size(13.0 * sc).color(crate::ink::gray(210))));
         let w = (ui.available_width() - 100.0 * sc).max(30.0);
-        let (r, _) = ui.allocate_exact_size(egui::vec2(w, 8.0), Sense::hover());
+        let (r, _) = ui.allocate_exact_size(egui::vec2(w, 11.0), Sense::hover());
         let p = ui.painter();
-        p.rect_filled(r, 4.0, crate::ink::white_alpha(28));
+        p.rect_filled(r, 5.5, crate::ink::white_alpha(28));
         let mut fill = r;
-        fill.set_width(r.width() * frac.clamp(0.0, 1.0));
-        p.rect_filled(fill, 4.0, level_color_base(frac, base));
+        fill.set_width((r.width() * frac.clamp(0.0, 1.0)).max(if frac > 0.0 { 11.0 } else { 0.0 }).min(r.width()));
+        p.rect_filled(fill, 5.5, level_color_base(frac, base));
         ui.label(egui::RichText::new(text).size(12.5 * sc).color(crate::ink::gray(225)));
     });
 }
@@ -255,13 +255,8 @@ impl DeskWidget for SysMon {
         // The last two minutes of CPU use.
         let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), Sense::hover());
         let p = ui.painter();
-        p.rect_filled(r, 3.0, Color32::from_black_alpha(45));
-        if hist.len() > 1 {
-            let step = r.width() / 59.0;
-            let x0 = r.max.x - step * (hist.len() - 1) as f32;
-            let pts: Vec<Pos2> = hist.iter().enumerate().map(|(i, v)| Pos2::new(x0 + i as f32 * step, r.max.y - 2.0 - v * (r.height() - 4.0))).collect();
-            p.add(egui::Shape::line(pts, Stroke::new(1.5_f32, base.unwrap_or_else(|| Color32::from_rgb(110, 190, 255)))));
-        }
+        p.rect_filled(r, 5.0, Color32::from_black_alpha(45));
+        sparkline(&p.with_clip_rect(r), r, &hist, 60, base.unwrap_or_else(|| level_color(cpu)));
         ui.add_space(4.0);
         meter(ui, "RAM", load, &format!("{used:.1}/{total:.0} GB"), sc, base);
         if show_net {
@@ -351,7 +346,7 @@ fn net_rows(ui: &mut Ui, bits: bool, sc: f32, base: Option<Color32>) {
     });
     let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), Sense::hover());
     let p = ui.painter();
-    p.rect_filled(r, 3.0, Color32::from_black_alpha(45));
+    p.rect_filled(r, 5.0, Color32::from_black_alpha(45));
     if hist.len() > 1 {
         // Scaled to the highest value in view (at least 10 KB/s, so idle noise stays flat).
         let top = hist.iter().fold(10_240.0_f32, |m, (d, u)| m.max(*d).max(*u));

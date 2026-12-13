@@ -150,6 +150,8 @@ pub struct Fence {
     pub title_align: u8,
     /// A symbol before the title: a Segoe Fluent Icons character or a typed emoji (empty = none).
     pub title_icon: String,
+    /// A widget box shows the widget's own small icon before its title unless this is set.
+    pub no_widget_icon: bool,
     /// Own colour of the title (None = the box's text colour).
     pub title_color: Option<[u8; 3]>,
     /// 0 normal, 1 bold, 2 light.
@@ -409,6 +411,7 @@ impl Default for Fence {
             header_style: 0,
             title_align: 0,
             title_icon: String::new(),
+            no_widget_icon: false,
             title_color: None,
             title_weight: 0,
             show_count: false,

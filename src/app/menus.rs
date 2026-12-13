@@ -225,6 +225,13 @@ pub(super) fn header_options(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
     });
     sep(ui);
     dirty |= check_row(ui, &mut fence.title_caps, t("UPPERCASE title"));
+    if fence.widget.is_some() {
+        let mut on = !fence.no_widget_icon;
+        if check_row(ui, &mut on, t("Widget icon in the title")) {
+            fence.no_widget_icon = !on;
+            dirty = true;
+        }
+    }
     dirty |= check_row(ui, &mut fence.title_on_hover, t("Show the title only when the mouse is over"));
     if fence.widget.is_none() {
         dirty |= check_row(ui, &mut fence.show_count, t("Number of items badge"));

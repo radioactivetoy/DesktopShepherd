@@ -83,7 +83,7 @@ impl DeskWidget for Todo {
         let mut toggle: Option<usize> = None;
         let accent = widget_accent(data, crate::app::accent());
         let check_col = on_accent(accent, Color32::WHITE);
-        let list_h = (ui.available_height() - 30.0 * sc.max(1.0)).max(20.0);
+        let list_h = (ui.available_height() - 52.0 * sc.max(1.0)).max(20.0);
         egui::ScrollArea::vertical().max_height(list_h).auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             let items = data["items"].as_array().map(|a| a.as_slice()).unwrap_or(&[]);
@@ -163,8 +163,24 @@ impl DeskWidget for Todo {
             }
         }
 
+        // A thin, quiet progress track (only once something is done), inset like the check boxes.
+        ui.add_space(4.0);
+        let (lr, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 2.0), egui::Sense::hover());
+        if done_count > 0 {
+            let lr = lr.shrink2(egui::vec2(8.0, 0.0));
+            ui.painter().rect_filled(lr, 1.0, crate::ink::white_alpha(14));
+            let mut f = lr;
+            f.set_width(lr.width() * done_count as f32 / (left + done_count) as f32);
+            ui.painter().rect_filled(f, 1.0, accent.linear_multiply(0.8));
+        }
+        ui.add_space(4.0);
+
         // Footer.
-        ui.horizontal(|ui| {
+        let footer_w = (ui.available_width() - 8.0).max(40.0);
+        ui.allocate_ui_with_layout(egui::vec2(footer_w, 22.0 * sc.max(1.0)), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            // The "+" sits under the check boxes and "N left" under the task text.
+            ui.add_space(7.0);
             // "+": shows the add field.
             let (pr, presp) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
             let pc = if presp.hovered() { crate::ink::strong() } else { crate::ink::soft() };
@@ -180,6 +196,7 @@ impl DeskWidget for Todo {
                 adding = !adding;
                 focus_now = adding;
             }
+            ui.add_space(9.0);
             ui.label(egui::RichText::new(crate::i18n::tf("{} left", &[&left])).size(12.0 * sc).color(crate::ink::faint()));
             if done_count > 0 {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -198,6 +215,7 @@ impl DeskWidget for Todo {
                 });
             }
         });
+        ui.add_space(8.0);
         ui.ctx().data_mut(|d| {
             d.insert_temp(aid, adding);
             if focus_now {

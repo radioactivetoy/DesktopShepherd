@@ -73,6 +73,19 @@ pub fn ring_due(widgets: &mut dyn Iterator<Item = &mut Value>) -> bool {
     changed
 }
 
+/// The three quick lengths in minutes (settings; default 5, 10, 25).
+fn presets(data: &Value) -> [i64; 3] {
+    let mut out = [5i64, 10, 25];
+    if let Some(a) = data.get("presets").and_then(|v| v.as_array()) {
+        for (i, v) in a.iter().take(3).enumerate() {
+            if let Some(m) = v.as_i64() {
+                out[i] = m.clamp(1, 600);
+            }
+        }
+    }
+    out
+}
+
 pub struct Timer;
 
 impl DeskWidget for Timer {
@@ -109,18 +122,72 @@ impl DeskWidget for Timer {
             "" // (the box's title already says "Timer")
         };
         let p = ui.painter();
-        p.text(Pos2::new(full.center().x, full.min.y + 12.0), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(12.5 * sc), crate::ink::gray(200));
         let shown = if running { left } else if paused > 0 { paused } else { data["len"].as_i64().unwrap_or(len) };
-        let big = (full.height() * 0.32).clamp(22.0, 54.0) * sc;
-        p.text(Pos2::new(full.center().x, full.min.y + 18.0 + big * 0.7), egui::Align2::CENTER_CENTER, mmss(shown), egui::FontId::proportional(big), crate::ink::strong());
-        // Progress ring would be nice; a thin bar is lighter.
-        let bar_y = full.min.y + 22.0 + big * 1.35;
-        let bar = egui::Rect::from_min_size(Pos2::new(full.min.x + 8.0, bar_y), egui::vec2(full.width() - 16.0, 3.0));
-        p.rect_filled(bar, 1.5, crate::ink::white_alpha(35));
         let total = data["len"].as_i64().unwrap_or(len).max(1) as f32;
-        let mut fill = bar;
-        fill.set_width(bar.width() * (1.0 - shown as f32 / total).clamp(0.0, 1.0));
-        p.rect_filled(fill, 1.5, accent);
+        // A progress ring that empties as the time runs down, the time inside it.
+        let d = (full.width() - 16.0).min(full.height() * 0.52).clamp(60.0, 150.0);
+        let centre = Pos2::new(full.center().x, full.min.y + 6.0 + d / 2.0);
+        let radius = d / 2.0 - 3.0;
+        p.circle_stroke(centre, radius, egui::Stroke::new(5.0_f32, crate::ink::white_alpha(35)));
+        let frac = (shown as f32 / total).clamp(0.0, 1.0);
+        if frac > 0.0 {
+            let steps = ((frac * 90.0).ceil() as usize).max(2);
+            let pts: Vec<Pos2> = (0..=steps)
+                .map(|i| {
+                    let a = -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * frac * i as f32 / steps as f32;
+                    centre + egui::vec2(a.cos(), a.sin()) * radius
+                })
+                .collect();
+            p.add(egui::Shape::line(pts, egui::Stroke::new(5.0_f32, accent)));
+        }
+        let big = (d * 0.27).clamp(16.0, 40.0) * sc.min(1.3);
+        // Stopped (not Pomodoro): a click on the time lets you type the minutes.
+        let eid = ui.id().with("timer-edit");
+        let mut text_edit: Option<String> = ui.ctx().data(|d| d.get_temp(eid));
+        let can_edit = !running && !pomodoro && paused == 0;
+        let time_rect = egui::Rect::from_center_size(centre, egui::vec2(radius * 1.6, big * 1.4));
+        if text_edit.is_some() && !can_edit {
+            text_edit = None;
+        }
+        if let Some(mut s) = text_edit.take() {
+            let r = ui.put(time_rect, egui::TextEdit::singleline(&mut s).font(egui::FontId::proportional(big * 0.8)).horizontal_align(egui::Align::Center).frame(false).hint_text("min"));
+            let digits: String = s.chars().filter(|c| c.is_ascii_digit()).take(3).collect();
+            if !r.has_focus() && !r.gained_focus() {
+                r.request_focus();
+            }
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+            if enter {
+                if let Ok(m) = digits.parse::<i64>() {
+                    if m > 0 {
+                        data["len"] = json!(m.clamp(1, 600) * 60_000);
+                        data["paused"] = json!(0);
+                        data["done"] = json!(false);
+                        out.changed = true;
+                    }
+                }
+                ui.ctx().data_mut(|d| d.remove::<String>(eid));
+            } else if esc || (r.lost_focus() && !enter) {
+                ui.ctx().data_mut(|d| d.remove::<String>(eid));
+            } else {
+                ui.ctx().data_mut(|d| d.insert_temp(eid, digits));
+            }
+            ui.ctx().request_repaint();
+        } else {
+            ui.painter().text(centre + egui::vec2(0.0, if label.is_empty() { 0.0 } else { 4.0 }), egui::Align2::CENTER_CENTER, mmss(shown), egui::FontId::proportional(big), crate::ink::strong());
+            if can_edit {
+                let resp = ui.interact(time_rect, ui.id().with("timer-time"), Sense::click()).on_hover_text(t("Click to type the minutes"));
+                if resp.clicked() {
+                    ui.ctx().data_mut(|d| d.insert_temp(eid, (shown / 60_000).to_string()));
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
+        let p = ui.painter();
+        if !label.is_empty() {
+            p.text(centre - egui::vec2(0.0, big * 0.62), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(12.0 * sc), crate::ink::gray(200));
+        }
+        let bar_y = centre.y + d / 2.0 - 2.0;
         // Buttons, centred under the time: Start / Pause / Resume (filled, the accent colour) and
         // Reset (outlined), then the preset lengths as small rounded chips (the current one marked).
         let start_label = if running { t("Pause") } else if paused > 0 { t("Resume") } else { t("Start") };
@@ -156,7 +223,7 @@ impl DeskWidget for Timer {
             let (cw, ch, cg) = (64.0 * sc, 24.0 * sc, 8.0 * sc);
             let x0 = full.center().x - (3.0 * cw + 2.0 * cg) / 2.0;
             let current = data["len"].as_i64().unwrap_or(len);
-            for (i, m) in [5i64, 10, 25].into_iter().enumerate() {
+            for (i, m) in presets(data).into_iter().enumerate() {
                 let r = egui::Rect::from_min_size(Pos2::new(x0 + i as f32 * (cw + cg), chips_y), egui::vec2(cw, ch));
                 let on = current == m * 60_000 && paused == 0;
                 if pill(ui, r, &tf("{} min", &[&m]), None, on, sc * 0.9, ("timer-preset", m)).clicked() {
@@ -199,6 +266,18 @@ impl DeskWidget for Timer {
             changed = true;
         }
         if !pomodoro {
+            let mut p3 = presets(data);
+            ui.horizontal(|ui| {
+                ui.label(t("Quick lengths (minutes)"));
+                let mut edited = false;
+                for v in p3.iter_mut() {
+                    edited |= ui.add(egui::DragValue::new(v).range(1..=600)).changed();
+                }
+                if edited {
+                    data["presets"] = json!(p3);
+                    changed = true;
+                }
+            });
             let mut mins = (data["len"].as_i64().unwrap_or(25 * 60_000) / 60_000).max(1);
             ui.horizontal(|ui| {
                 ui.label(t("Countdown length"));
