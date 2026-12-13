@@ -837,15 +837,16 @@ pub fn builtin_look_presets() -> Vec<LookPreset> {
         ..base.clone()
     };
     // Like Windows acrylic: the desktop behind blurred as much as Windows' backdrop allows, a dark
-    // smoky tint over it and a faint grain.
+    // smoky tint over it (light enough to let the blurred colours show). The grain is off by
+    // default: on a smooth blur it reads as speckle; the "Grain texture" switch adds it.
     let acrylic = Fence {
         color: [22, 24, 32],
-        alpha: 185,
+        alpha: 130,
         blur: 0,
         corner: 8.0,
         border_color: [255, 255, 255, 40],
         border_width: 1.0,
-        texture: true,
+        texture: false,
         wall_blur: true,
         ..base
     };
