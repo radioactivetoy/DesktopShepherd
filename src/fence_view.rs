@@ -752,6 +752,11 @@ pub fn paint_title_x(painter: &egui::Painter, fence: &Fence, expanded: bool, tit
         let mut text = if fence.title_caps { fence.name.to_uppercase() } else { fence.name.clone() };
         if !fence.title_icon.is_empty() {
             text = format!("{}  {}", fence.title_icon, text);
+        } else if !fence.no_widget_icon {
+            // A widget box: the widget's own small icon (the one its menu entry shows).
+            if let Some(k) = fence.widget.as_ref().and_then(|w| crate::widgets::find(&w.kind)) {
+                text = format!("{}  {}", k.icon, text);
+            }
         }
         let spacing = if fence.title_caps { 1.2 * scale } else { 0.0 };
         let mut job = LayoutJob::default();

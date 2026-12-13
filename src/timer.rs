@@ -141,7 +141,49 @@ impl DeskWidget for Timer {
             p.add(egui::Shape::line(pts, egui::Stroke::new(5.0_f32, accent)));
         }
         let big = (d * 0.27).clamp(16.0, 40.0) * sc.min(1.3);
-        p.text(centre + egui::vec2(0.0, if label.is_empty() { 0.0 } else { 4.0 }), egui::Align2::CENTER_CENTER, mmss(shown), egui::FontId::proportional(big), crate::ink::strong());
+        // Stopped (not Pomodoro): a click on the time lets you type the minutes.
+        let eid = ui.id().with("timer-edit");
+        let mut text_edit: Option<String> = ui.ctx().data(|d| d.get_temp(eid));
+        let can_edit = !running && !pomodoro && paused == 0;
+        let time_rect = egui::Rect::from_center_size(centre, egui::vec2(radius * 1.6, big * 1.4));
+        if text_edit.is_some() && !can_edit {
+            text_edit = None;
+        }
+        if let Some(mut s) = text_edit.take() {
+            let r = ui.put(time_rect, egui::TextEdit::singleline(&mut s).font(egui::FontId::proportional(big * 0.8)).horizontal_align(egui::Align::Center).frame(false).hint_text("min"));
+            let digits: String = s.chars().filter(|c| c.is_ascii_digit()).take(3).collect();
+            if !r.has_focus() && !r.gained_focus() {
+                r.request_focus();
+            }
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
+            if enter {
+                if let Ok(m) = digits.parse::<i64>() {
+                    if m > 0 {
+                        data["len"] = json!(m.clamp(1, 600) * 60_000);
+                        data["paused"] = json!(0);
+                        data["done"] = json!(false);
+                        out.changed = true;
+                    }
+                }
+                ui.ctx().data_mut(|d| d.remove::<String>(eid));
+            } else if esc || (r.lost_focus() && !enter) {
+                ui.ctx().data_mut(|d| d.remove::<String>(eid));
+            } else {
+                ui.ctx().data_mut(|d| d.insert_temp(eid, digits));
+            }
+            ui.ctx().request_repaint();
+        } else {
+            ui.painter().text(centre + egui::vec2(0.0, if label.is_empty() { 0.0 } else { 4.0 }), egui::Align2::CENTER_CENTER, mmss(shown), egui::FontId::proportional(big), crate::ink::strong());
+            if can_edit {
+                let resp = ui.interact(time_rect, ui.id().with("timer-time"), Sense::click()).on_hover_text(t("Click to type the minutes"));
+                if resp.clicked() {
+                    ui.ctx().data_mut(|d| d.insert_temp(eid, (shown / 60_000).to_string()));
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
+        let p = ui.painter();
         if !label.is_empty() {
             p.text(centre - egui::vec2(0.0, big * 0.62), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(12.0 * sc), crate::ink::gray(200));
         }

@@ -316,8 +316,37 @@ pub(super) fn search_widget(ui: &mut egui::Ui, id: u64, desk: &DeskState, icons:
     }
     ui.add_space(6.0);
     if q.trim().is_empty() {
+        // Nothing typed yet: what was opened lately (Windows' Recent list), else a hint.
+        crate::recent::ask();
+        let list = crate::recent::entries();
         ui.add_space(4.0);
         ui.label(egui::RichText::new(t("Type to find files, folders and programs")).size(12.5).color(crate::ink::faint()));
+        if !list.is_empty() {
+            ui.add_space(6.0);
+            ui.label(egui::RichText::new(t("Recent")).size(11.5).strong().color(crate::ink::gray(190)));
+            let room = ((ui.available_height() - 4.0) / row_h).floor().max(0.0) as usize;
+            let px = (20.0 * ui.ctx().pixels_per_point()).round() as u32;
+            for e in list.iter().filter(|e| !e.is_dir).take(room.min(8)) {
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::click());
+                if resp.hovered() {
+                    ui.painter().rect_filled(rect, 4.0, crate::ink::row_hover());
+                }
+                let ir = Rect::from_center_size(Pos2::new(rect.min.x + 16.0, rect.center().y), Vec2::splat(20.0));
+                match icons.get(&e.path, px) {
+                    Some(tex) => {
+                        ui.painter().image(tex, ir, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                    }
+                    None => {
+                        ui.painter().rect_filled(ir.shrink(3.0), 3.0, Color32::from_gray(110));
+                    }
+                }
+                let g = ui.painter().layout(e.name.clone(), FontId::proportional(13.5), crate::ink::text(), rect.width() - 40.0);
+                ui.painter().with_clip_rect(rect).galley(Pos2::new(rect.min.x + 34.0, rect.center().y - g.size().y.min(row_h) / 2.0), g, crate::ink::text());
+                if resp.on_hover_text(e.path.as_str()).clicked() {
+                    open = Some(e.path.clone());
+                }
+            }
+        }
     }
     if !q.trim().is_empty() && results.is_empty() {
         ui.label(egui::RichText::new(t("Nothing found")).size(13.0).color(crate::ink::faint()));
