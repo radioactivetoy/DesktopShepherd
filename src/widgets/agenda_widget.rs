@@ -86,7 +86,7 @@ impl DeskWidget for Agenda {
         }
         // The three dots: month, week, agenda.
         let names = [t("Month").to_string(), t("Week").to_string(), t("Agenda").to_string()];
-        if let Some(i) = super::page_dots(ui, full.center().x, full.max.y - 7.0, view, &names, "agenda-dot") {
+        if let Some(i) = super::page_dots(ui, full.center().x, full.max.y - 7.0, view, &names, ui.id().with("agenda-dot")) {
             data["view"] = json!(i);
             out.changed = true;
             ui.ctx().data_mut(|d| d.remove::<AgendaDetails>(did));

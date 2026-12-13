@@ -288,7 +288,7 @@ impl DeskWidget for Media {
         if all.len() > 1 {
             // The dots, one per player, at the bottom.
             let names: Vec<String> = all.iter().map(|p| format!("{} — {}", app_label(&p.app), p.title)).collect();
-            if let Some(i) = super::page_dots(ui, full.center().x, full.max.y - 6.0, idx, &names, "media-dot") {
+            if let Some(i) = super::page_dots(ui, full.center().x, full.max.y - 6.0, idx, &names, ui.id().with("media-dot")) {
                 ui.ctx().data_mut(|d| d.insert_temp(sid, all[i].app.clone()));
                 ui.ctx().request_repaint();
             }

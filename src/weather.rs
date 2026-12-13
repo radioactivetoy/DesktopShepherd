@@ -270,7 +270,7 @@ impl DeskWidget for Weather {
         if list.len() > 1 {
             let full = ui.max_rect();
             let names: Vec<String> = list.iter().map(|(n, _, _)| n.clone()).collect();
-            if let Some(i) = crate::widgets::page_dots(ui, full.center().x, full.max.y - 6.0, idx, &names, "weather-dot") {
+            if let Some(i) = crate::widgets::page_dots(ui, full.center().x, full.max.y - 6.0, idx, &names, ui.id().with("weather-dot")) {
                 idx = i;
                 ui.ctx().data_mut(|d| d.insert_temp(sid, i));
                 ui.ctx().request_repaint();
