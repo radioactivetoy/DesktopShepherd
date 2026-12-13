@@ -196,6 +196,43 @@ mod disk {
         }
     }
 
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn picture(w: usize, h: usize, seed: u8) -> ColorImage {
+            let pixels = (0..w * h).map(|i| Color32::from_rgba_premultiplied(seed, (i % 251) as u8, 7, 255)).collect();
+            ColorImage { size: [w, h], pixels }
+        }
+
+        #[test]
+        fn a_record_reads_back_the_same() {
+            let img = picture(48, 48, 9);
+            let rec = record("C:\\Users\\Me\\Desktop\\App.lnk", 48, &img);
+            let (path, size, back) = parse(&rec).expect("parses");
+            assert_eq!(path, "c:\\users\\me\\desktop\\app.lnk");
+            assert_eq!(size, 48);
+            assert_eq!(back.size, img.size);
+            assert_eq!(back.pixels, img.pixels);
+        }
+
+        #[test]
+        fn broken_records_are_refused() {
+            let rec = record("a", 32, &picture(32, 32, 1));
+            assert!(parse(&rec[..rec.len() - 1]).is_none());
+            assert!(parse(&rec[..10]).is_none());
+            let mut bad = rec.clone();
+            bad[0] = b'X';
+            assert!(parse(&bad).is_none());
+        }
+
+        #[test]
+        fn fingerprints_tell_pictures_apart() {
+            assert_eq!(fingerprint(&picture(16, 16, 1)), fingerprint(&picture(16, 16, 1)));
+            assert_ne!(fingerprint(&picture(16, 16, 1)), fingerprint(&picture(16, 16, 2)));
+        }
+    }
+
     pub fn delete() {
         let _ = std::fs::remove_file(file());
         let _ = std::fs::remove_dir_all(crate::storage::data_dir().join("iconcache"));
