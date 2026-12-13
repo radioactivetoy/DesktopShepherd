@@ -589,6 +589,14 @@ impl DeskApp {
             }
         }
         sanitize(&mut layout);
+        // Hide Windows' own icons as early as possible (at logon this is seconds before the boxes
+        // are ready: the graphics start-up below is the slow part). Only for an existing layout
+        // with boxes, never on the first run. If the start fails, the icons are given back.
+        let mut icons_hidden_early = false;
+        if persist && !first_run && layout.settings.hide_desktop_icons && !layout.fences.is_empty() {
+            desktop::set_desktop_icons_visible(false);
+            icons_hidden_early = true;
+        }
         // The language, before any text is made (tray menu, windows).
         crate::i18n::set_lang(layout.settings.language);
         refresh_accent(layout.settings.follow_accent);
@@ -669,6 +677,9 @@ impl DeskApp {
                 }
                 Err(e) => {
                     storage::log_line(&format!("DirectX boxes unavailable: {e:?}"));
+                    if icons_hidden_early {
+                        desktop::restore_desktop_icons();
+                    }
                     return None;
                 }
             }
@@ -702,7 +713,7 @@ impl DeskApp {
             tray_cmds,
             #[cfg(windows)]
             _tray: tray,
-            icons_hidden: false,
+            icons_hidden: icons_hidden_early,
             backups: storage::list_backups(),
             monitors: monitors_now,
             monitors_shared,
