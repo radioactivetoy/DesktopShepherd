@@ -246,6 +246,7 @@ pub fn run_uninstall(silent: bool) -> i32 {
         let _ = hkcu.delete_subkey_all(UNINSTALL_KEY);
         let _ = hkcu.delete_subkey_all("Software\\Classes\\DesktopBackground\\Shell\\DesktopShepherd");
     }
+    crate::desktop::remove_logon_task();
     if let Some(lnk) = shortcut_path() {
         let _ = std::fs::remove_file(lnk);
     }
