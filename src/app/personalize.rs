@@ -380,6 +380,7 @@ fn tab_depth(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
     }
     dirty |= check_row(ui, &mut fence.raised, t("Raised look"));
     dirty |= check_row(ui, &mut fence.hover_glow, t("Glow on hover"));
+    dirty |= check_row(ui, &mut fence.wall_blur, t("Blurred wallpaper (acrylic)"));
     sep(ui);
     heading(ui, t("Effects"));
     dirty |= effect_options(ui, fence);

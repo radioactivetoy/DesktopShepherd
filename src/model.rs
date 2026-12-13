@@ -192,6 +192,8 @@ pub struct Fence {
     pub bg_blur: bool,
     /// A soft glow along the border while the mouse is over the box.
     pub hover_glow: bool,
+    /// The wallpaper behind the box blurred by the program itself (acrylic look), instead of Windows' backdrop.
+    pub wall_blur: bool,
     /// Tab look: 0 underline (the original), 1 rounded, 2 pill.
     pub tab_style: u8,
     /// In a box group: dots and a "1/3" counter beside the names (off by default).
@@ -427,6 +429,7 @@ impl Default for Fence {
             bg_dim: 40,
             bg_blur: true,
             hover_glow: false,
+            wall_blur: false,
             tab_style: 0,
             group_dots: false,
             tabs_in_title: false,
@@ -487,6 +490,7 @@ impl Fence {
         self.bg_dim = o.bg_dim;
         self.bg_blur = o.bg_blur;
         self.hover_glow = o.hover_glow;
+        self.wall_blur = o.wall_blur;
         self.tab_style = o.tab_style;
         self.group_dots = o.group_dots;
         self.tabs_in_title = o.tabs_in_title;
@@ -723,7 +727,7 @@ impl LookPreset {
 }
 
 /// The looks that come with the program (not saved in the layout, can't be deleted).
-pub const BUILTIN_LOOK_NAMES: [&str; 12] = [
+pub const BUILTIN_LOOK_NAMES: [&str; 13] = [
     "Glass",
     "Solid dark",
     "Minimal",
@@ -736,6 +740,7 @@ pub const BUILTIN_LOOK_NAMES: [&str; 12] = [
     "Blueprint",
     "Glow edge",
     "Dark card",
+    "Acrylic",
 ];
 
 pub fn builtin_look_presets() -> Vec<LookPreset> {
@@ -829,9 +834,23 @@ pub fn builtin_look_presets() -> Vec<LookPreset> {
         title_weight: 1,
         show_count: true,
         view: 0,
+        ..base.clone()
+    };
+    // Like Windows acrylic: the desktop behind blurred as much as Windows' backdrop allows, a dark
+    // smoky tint over it (light enough to let the blurred colours show). The grain is off by
+    // default: on a smooth blur it reads as speckle; the "Grain texture" switch adds it.
+    let acrylic = Fence {
+        color: [22, 24, 32],
+        alpha: 130,
+        blur: 0,
+        corner: 8.0,
+        border_color: [255, 255, 255, 40],
+        border_width: 1.0,
+        texture: false,
+        wall_blur: true,
         ..base
     };
-    [glass, solid_dark, minimal, light_frost, accent, paper, neon, soft_shadow, wallpaper, blueprint, glow_edge, dark_card]
+    [glass, solid_dark, minimal, light_frost, accent, paper, neon, soft_shadow, wallpaper, blueprint, glow_edge, dark_card, acrylic]
         .into_iter()
         .zip(BUILTIN_LOOK_NAMES)
         .map(|(f, n)| LookPreset::from_fence(n, &f))
@@ -1523,6 +1542,7 @@ mod move_tests {
         src.view = 1;
         src.group_by = 2;
         src.hover_glow = !src.hover_glow;
+        src.wall_blur = !src.wall_blur;
         src.tab_style = 2;
         src.group_dots = !src.group_dots;
         src.tabs_in_title = !src.tabs_in_title;

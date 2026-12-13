@@ -25,6 +25,17 @@ static GEN: AtomicU64 = AtomicU64::new(0);
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static STARTED: AtomicBool = AtomicBool::new(false);
 static POKE: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
+/// Some box wants the wallpaper blurred by the program itself (Acrylic look).
+static WANT_BLUR: AtomicBool = AtomicBool::new(false);
+/// Look at the wallpaper again even if the files did not change (blur just asked for).
+static FORCE: AtomicBool = AtomicBool::new(false);
+/// The blurred wallpaper of each monitor, made by the helper thread while `WANT_BLUR` is on.
+static BLUR: Mutex<Vec<BlurImg>> = Mutex::new(Vec::new());
+
+/// The helper works when brightness is wanted (adaptive text, tints) or a blurred wallpaper is.
+fn active() -> bool {
+    ENABLED.load(Ordering::Relaxed) || WANT_BLUR.load(Ordering::Relaxed)
+}
 
 /// Changes whenever the brightness grids were recomputed.
 pub fn generation() -> u64 {
@@ -35,6 +46,13 @@ pub fn generation() -> u64 {
 pub fn set_enabled(on: bool) {
     ENABLED.store(on, Ordering::Relaxed);
     if on {
+        ensure_started();
+        poke();
+    }
+}
+
+fn ensure_started() {
+    {
         if !STARTED.swap(true, Ordering::SeqCst) {
             let r = std::thread::Builder::new().name("backdrop".into()).spawn(worker);
             if r.is_err() {
@@ -43,13 +61,12 @@ pub fn set_enabled(on: bool) {
                 let _ = std::thread::Builder::new().name("wallpaper-watch".into()).spawn(watch_wallpaper_file);
             }
         }
-        poke();
     }
 }
 
 /// Check right away (the wallpaper may have changed).
 pub fn poke() {
-    if !ENABLED.load(Ordering::Relaxed) {
+    if !active() {
         return;
     }
     let (m, c) = &POKE;
@@ -112,7 +129,7 @@ fn worker() {
     let mut last_sig = String::new();
     let mut cache = ThumbCache::default();
     loop {
-        if ENABLED.load(Ordering::Relaxed) {
+        if active() {
             check(&mut last_sig, &mut cache);
         }
         let (m, c) = &POKE;
@@ -126,7 +143,7 @@ fn worker() {
             // something changed).
             for wait in [0u64, 1, 2, 3] {
                 std::thread::sleep(Duration::from_secs(wait));
-                if ENABLED.load(Ordering::Relaxed) {
+                if active() {
                     check(&mut last_sig, &mut cache);
                 }
             }
@@ -332,6 +349,8 @@ struct Thumb {
     iw: f32,
     ih: f32,
     lum: Vec<f32>,
+    /// The thumbnail's colours (3 bytes a pixel), for the blurred wallpaper.
+    rgb: Vec<u8>,
     /// Main colour: the average weighted towards colourful pixels, so it isn't a dull grey-brown.
     main: [u8; 3],
 }
@@ -363,7 +382,7 @@ fn load_thumb(path: &std::path::Path) -> Option<Thumb> {
     }
     let main = if sw > 0.0 { [(sr / sw) as u8, (sg / sw) as u8, (sb / sw) as u8] } else { [128, 128, 128] };
     let lum_v = t.pixels().map(|p| lum(p.0[0] as f32, p.0[1] as f32, p.0[2] as f32) / 255.0).collect();
-    Some(Thumb { w, h, iw, ih, lum: lum_v, main })
+    Some(Thumb { w, h, iw, ih, lum: lum_v, rgb: t.as_raw().clone(), main })
 }
 
 /// Thumbnails already made, by (file, modified time, size), so the same wallpaper on two monitors
@@ -457,6 +476,9 @@ fn check(last_sig: &mut String, cache: &mut ThumbCache) {
         last_sig.clear();
         *cache = ThumbCache::default();
     }
+    if FORCE.swap(false, Ordering::Relaxed) {
+        last_sig.clear();
+    }
     let sc = scan();
     if sc.sig == *last_sig {
         return;
@@ -467,6 +489,8 @@ fn check(last_sig: &mut String, cache: &mut ThumbCache) {
     // Fallback picture (shared): the transcoded wallpaper, else the newest cached one.
     let mut fallback: Option<Option<std::sync::Arc<Thumb>>> = None;
     let mut out = Vec::new();
+    let mut blurs = Vec::new();
+    let want_blur = WANT_BLUR.load(Ordering::Relaxed);
     for m in &sc.mons {
         let own = if m.path.is_empty() { None } else { cache.get(std::path::Path::new(&m.path)) };
         // No picture path, or a format we cannot read: the transcoded wallpaper / cached file.
@@ -493,10 +517,20 @@ fn check(last_sig: &mut String, cache: &mut ThumbCache) {
             let avg = if grid.is_empty() { -1.0 } else { grid.iter().sum::<f32>() / grid.len() as f32 };
             crate::storage::log_line(&format!("backdrop: monitor {:?} wallpaper {:?} own {} avg {avg:.2}", m.rect, m.path, own.is_some()));
         }
+        if want_blur {
+            let target = if sc.pos == 5 { vs } else { m.rect };
+            blurs.push(make_blur(thumb, m.rect, target, sc.pos, sc.bg.unwrap_or(0.0)));
+        }
         out.push(Mon { rect: m.rect, grid, main: thumb.map(|t| t.main) });
     }
     if let Ok(mut st) = STATE.lock() {
         *st = out;
+    }
+    if want_blur {
+        crate::storage::log_line(&format!("backdrop: blurred wallpaper made for {} monitor(s), pos {}", blurs.len(), sc.pos));
+        if let Ok(mut b) = BLUR.lock() {
+            *b = blurs;
+        }
     }
     GEN.fetch_add(1, Ordering::Relaxed);
     #[cfg(windows)]
@@ -516,4 +550,176 @@ pub fn main_color(rect_px: [i32; 4]) -> Option<[u8; 3]> {
         })
         .max_by_key(|(area, _)| *area)
         .and_then(|(area, c)| if area > 0 { c } else { None })
+}
+
+// ---- Blurred wallpaper (Acrylic look) ------------------------------------------------------------
+//
+// Windows' own backdrop blur is weak and fixed, and over a plain wallpaper hardly shows. Boxes
+// that ask for it get the wallpaper blurred by the program: the helper thread makes one small
+// blurred picture per monitor (about 256 px wide, so about 150 KB) from the wallpaper it already
+// reads for the brightness, only while some box uses it and only again when the wallpaper changes.
+// The boxes draw the part that lies behind them (smoothed up by the GPU) under their tint.
+
+/// A monitor's blurred wallpaper.
+#[derive(Clone)]
+pub struct BlurImg {
+    pub rect: [i32; 4],
+    pub w: usize,
+    pub h: usize,
+    pub rgba: Vec<u8>,
+}
+
+const BLUR_W: usize = 256;
+
+/// Where image pixel (u, v) of `th` lies for target pixel (x, y), as `pos` places the wallpaper
+/// (0 centre, 1 tile, 2 stretch, 3 fit, else fill / span); None outside the picture.
+fn image_at(th: &Thumb, pos: i32, tw: f32, tph: f32, x: f32, y: f32) -> Option<(f32, f32)> {
+    let (u, v) = match pos {
+        0 => (x - (tw - th.iw) / 2.0, y - (tph - th.ih) / 2.0),
+        1 => (x.rem_euclid(th.iw), y.rem_euclid(th.ih)),
+        2 => (x / tw * th.iw, y / tph * th.ih),
+        3 => {
+            let s = (tw / th.iw).min(tph / th.ih);
+            ((x - (tw - th.iw * s) / 2.0) / s, (y - (tph - th.ih * s) / 2.0) / s)
+        }
+        _ => {
+            let s = (tw / th.iw).max(tph / th.ih);
+            ((x - (tw - th.iw * s) / 2.0) / s, (y - (tph - th.ih * s) / 2.0) / s)
+        }
+    };
+    (u >= 0.0 && v >= 0.0 && u < th.iw && v < th.ih).then_some((u, v))
+}
+
+/// The wallpaper (`thumb`, laid over `target` as `pos` says) seen through monitor `mon`, shrunk to
+/// about 256 px wide and blurred. A missing picture gives the plain background grey.
+fn make_blur(thumb: Option<&Thumb>, mon: [i32; 4], target: [i32; 4], pos: i32, bg: f32) -> BlurImg {
+    let (mw, mh) = ((mon[2] - mon[0]).max(1) as f32, (mon[3] - mon[1]).max(1) as f32);
+    let (tw, tph) = ((target[2] - target[0]).max(1) as f32, (target[3] - target[1]).max(1) as f32);
+    let w = BLUR_W;
+    let h = ((BLUR_W as f32 * mh / mw).round() as usize).clamp(16, 512);
+    let grey = (bg.clamp(0.0, 1.0) * 255.0) as u8;
+    let mut rgba = vec![255u8; w * h * 4];
+    for j in 0..h {
+        for i in 0..w {
+            let x = mon[0] as f32 + (i as f32 + 0.5) * mw / w as f32 - target[0] as f32;
+            let y = mon[1] as f32 + (j as f32 + 0.5) * mh / h as f32 - target[1] as f32;
+            let c = match thumb.and_then(|t| image_at(t, pos, tw, tph, x, y).map(|(u, v)| (t, u, v))) {
+                Some((t, u, v)) => {
+                    let px = ((u * t.w as f32 / t.iw) as usize).min(t.w - 1);
+                    let py = ((v * t.h as f32 / t.ih) as usize).min(t.h - 1);
+                    let k = (py * t.w + px) * 3;
+                    [t.rgb[k], t.rgb[k + 1], t.rgb[k + 2]]
+                }
+                None => [grey; 3],
+            };
+            let o = (j * w + i) * 4;
+            rgba[o..o + 3].copy_from_slice(&c);
+        }
+    }
+    // Radius 6 at this size, three passes: about 100 screen pixels of softness on a 2560 px monitor.
+    crate::boxpic::blur_rgba(&mut rgba, w, h, 6);
+    BlurImg { rect: mon, w, h, rgba }
+}
+
+/// Some box wants (or no longer wants) the blurred wallpaper. Turning it on starts the helper if
+/// needed and makes it look at the wallpaper now; turning it off frees the pictures.
+pub fn set_blur_wanted(on: bool) {
+    if WANT_BLUR.swap(on, Ordering::Relaxed) == on {
+        return;
+    }
+    if on {
+        ensure_started();
+        FORCE.store(true, Ordering::Relaxed);
+        poke();
+    } else if let Ok(mut b) = BLUR.lock() {
+        *b = Vec::new();
+    }
+}
+
+/// The blurred pictures of the monitors (empty until the helper has made them).
+pub fn blur_images() -> Vec<BlurImg> {
+    BLUR.lock().map(|b| b.clone()).unwrap_or_default()
+}
+
+/// The blurred wallpaper as textures, one per monitor; held by the UI only while a box wants it.
+#[derive(Default)]
+pub struct WallBlur {
+    gen: u64,
+    items: Vec<([i32; 4], egui::TextureHandle)>,
+}
+
+/// Keeps `wb` up to date: with `wanted` it takes the helper's pictures as textures when they are
+/// new; without it frees them. Returns true when the textures changed (the boxes must be drawn
+/// again). A map-free, allocation-free check when nothing changed.
+pub fn sync_wall_blur(ctx: &egui::Context, wb: &mut WallBlur, wanted: bool) -> bool {
+    set_blur_wanted(wanted);
+    if !wanted {
+        let had = !wb.items.is_empty();
+        wb.items.clear();
+        wb.gen = 0;
+        return had;
+    }
+    let g = generation();
+    if !wb.items.is_empty() && wb.gen == g {
+        return false;
+    }
+    let imgs = blur_images();
+    if imgs.is_empty() {
+        return false; // not made yet: the helper wakes the UI when it is
+    }
+    wb.items = imgs
+        .into_iter()
+        .enumerate()
+        .map(|(i, b)| {
+            let img = egui::ColorImage::from_rgba_unmultiplied([b.w, b.h], &b.rgba);
+            (b.rect, ctx.load_texture(format!("wallblur:{i}"), img, egui::TextureOptions::LINEAR))
+        })
+        .collect();
+    wb.gen = g;
+    crate::storage::log_line(&format!("backdrop: {} blurred wallpaper texture(s) ready", wb.items.len()));
+    true
+}
+
+/// Logs when drawing the blurred wallpaper starts or stops working (once per change, not per frame).
+fn note_paint(state: u8) {
+    static LAST: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(9);
+    if LAST.swap(state, Ordering::Relaxed) != state {
+        crate::storage::log_line(if state == 1 { "backdrop: drawing the blurred wallpaper" } else { "backdrop: no blurred wallpaper to draw yet" });
+    }
+}
+
+/// Draws the blurred wallpaper that lies behind a box, inside its rounded corners. `rect` is the box
+/// in its own window, `screen_px` where it is on the screen in physical pixels
+/// `[left, top, right, bottom]`. False when there is no picture for that place.
+pub fn paint_wall_blur(painter: &egui::Painter, fence: &crate::model::Fence, rect: egui::Rect, screen_px: [f32; 4], wb: &WallBlur, scale: f32) -> bool {
+    let (sw, sh) = ((screen_px[2] - screen_px[0]).max(1.0), (screen_px[3] - screen_px[1]).max(1.0));
+    // The monitor that holds most of the box.
+    let best = wb.items.iter().max_by(|a, b| {
+        let ov = |r: &[i32; 4]| (screen_px[2].min(r[2] as f32) - screen_px[0].max(r[0] as f32)).max(0.0) * (screen_px[3].min(r[3] as f32) - screen_px[1].max(r[1] as f32)).max(0.0);
+        ov(&a.0).total_cmp(&ov(&b.0))
+    });
+    let Some((mr, tex)) = best else {
+        note_paint(0);
+        return false;
+    };
+    note_paint(1);
+    let (mw, mh) = ((mr[2] - mr[0]).max(1) as f32, (mr[3] - mr[1]).max(1) as f32);
+    let uv_of = |p: egui::Pos2| {
+        let x = screen_px[0] + (p.x - rect.min.x) / rect.width().max(1.0) * sw;
+        let y = screen_px[1] + (p.y - rect.min.y) / rect.height().max(1.0) * sh;
+        egui::Pos2::new(((x - mr[0] as f32) / mw).clamp(0.0, 1.0), ((y - mr[1] as f32) / mh).clamp(0.0, 1.0))
+    };
+    let pts = crate::fence_view::rounded_points(rect, crate::fence_view::scaled_radii(fence, scale), 8);
+    let mut mesh = egui::Mesh::with_texture(tex.id());
+    let c = rect.center();
+    mesh.vertices.push(egui::epaint::Vertex { pos: c, uv: uv_of(c), color: egui::Color32::WHITE });
+    for p in &pts {
+        mesh.vertices.push(egui::epaint::Vertex { pos: *p, uv: uv_of(*p), color: egui::Color32::WHITE });
+    }
+    let n = pts.len() as u32;
+    for i in 0..n {
+        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+    true
 }

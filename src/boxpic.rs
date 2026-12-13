@@ -61,7 +61,7 @@ fn target_size(iw: u32, ih: u32, bw: u32, bh: u32, blur: bool) -> (u32, u32) {
 
 /// Three passes of a box blur (about a Gaussian) over the colour channels of an RGBA buffer, with
 /// edges repeated.
-fn blur_rgba(px: &mut [u8], w: usize, h: usize, r: usize) {
+pub(crate) fn blur_rgba(px: &mut [u8], w: usize, h: usize, r: usize) {
     if w == 0 || h == 0 || r == 0 || px.len() < w * h * 4 {
         return;
     }

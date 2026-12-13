@@ -269,6 +269,8 @@ struct UiState {
     tabs_cache: HashMap<u64, (u64, Arc<TabsData>)>,
     /// Each box's picture behind the icons (textures; see `boxpic.rs`), held only while the box is drawn.
     box_pics: crate::boxpic::Pics,
+    /// The blurred wallpaper (Acrylic look), one texture per monitor, only while a box uses it.
+    wall_blur: crate::backdrop::WallBlur,
     /// A widget changed its data (typing in a note): save soon, but only that box redraws.
     save_soon: bool,
     /// Each search box widget's last answer (see `search_widget`).
