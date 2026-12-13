@@ -642,6 +642,7 @@ pub(super) static ES: &[(&str, &str)] = &[
     ("Rounded", "Redondeado"),
     ("Pill", "Píldora"),
     ("Dots and counter in groups", "Puntos y contador en grupos"),
+    ("Blurred wallpaper (acrylic)", "Fondo de escritorio desenfocado (acrílico)"),
     ("Acrylic", "Acrílico"),
     ("Tab alignment", "Alineación de pestañas"),
     ("Side tab text", "Texto de pestañas laterales"),

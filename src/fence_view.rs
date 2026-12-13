@@ -417,6 +417,13 @@ fn glow_ring(r: Rect, radii: [f32; 4], inset: f32, n: usize) -> Vec<Pos2> {
     pts
 }
 
+/// The box's tint colour over what is behind it (used above the program's own blurred wallpaper;
+/// otherwise Windows draws the tint under the box).
+pub fn paint_tint(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f32) {
+    let [r, g, b] = crate::ink::night_rgb(fence.color);
+    painter.rect_filled(rect, corner_cr(fence, scale, 0.0), Color32::from_rgba_unmultiplied(r, g, b, crate::ink::night_alpha(fence.alpha)));
+}
+
 /// The optional colour fade and acrylic noise over the box body (on top of the glass tint).
 pub fn paint_body_overlays(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f32) {
     if let Some(g) = &fence.gradient {

@@ -642,6 +642,7 @@ pub(super) static CA: &[(&str, &str)] = &[
     ("Rounded", "Arrodonit"),
     ("Pill", "Píndola"),
     ("Dots and counter in groups", "Punts i comptador als grups"),
+    ("Blurred wallpaper (acrylic)", "Fons d'escriptori desenfocat (acrílic)"),
     ("Acrylic", "Acrílic"),
     ("Tab alignment", "Alineació de pestanyes"),
     ("Side tab text", "Text de pestanyes laterals"),

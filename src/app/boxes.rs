@@ -74,6 +74,9 @@ impl DeskApp {
             hosts.retain(&ids);
             self.ui.box_pics.retain(|id, _| ids.contains(id));
             let ink_gen_now = crate::backdrop::generation();
+            // Acrylic look: the program's blurred wallpaper, only while a shown box uses it.
+            let wall_blur_wanted = !self.boxes_hidden && self.layout.fences.iter().any(|f| f.wall_blur && f.page == self.layout.current_page && !self.away.contains(&f.id));
+            let wall_blur_changed = crate::backdrop::sync_wall_blur(&hosts.ctx, &mut self.ui.wall_blur, wall_blur_wanted);
             // The night look (Settings > Appearance): on between the two times. Nothing polls: when a box
             // uses it, the next switch is asked for (one wake-up), and the boxes redraw then because their
             // tint changes; after sleep or a clock change the next normal pass catches up.
@@ -159,7 +162,7 @@ impl DeskApp {
                     (true, Some(rgb)) => Some(fv::vivid(rgb)),
                     _ => None,
                 });
-                let drew = hosts.frame(id, rect, &look, force_all || ink_force || was_occluded || pic_changed, |ctx| {
+                let drew = hosts.frame(id, rect, &look, force_all || ink_force || was_occluded || pic_changed || wall_blur_changed, |ctx| {
                     let r = fence_window(ctx, fence, &desk, icons, ui_state, actions, expand_on_hover);
                     dirty |= r.0;
                     wake_scan |= r.1;
@@ -350,7 +353,8 @@ fn box_look(fence: &Fence, settings: &crate::model::Settings, ink_dark: &HashMap
             [c[0], c[1], c[2], crate::ink::night_alpha(fence.alpha)]
         },
         radii: fence.corner_radii(),
-        blur: fence.blur as f32 / 40.0,
+        // The program's own blurred wallpaper replaces Windows' backdrop blur.
+        blur: if fence.wall_blur { 0.0 } else { fence.blur as f32 / 40.0 },
         no_activate: fence.widget.is_none(),
     }
 }

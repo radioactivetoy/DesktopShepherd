@@ -42,7 +42,7 @@ pub(super) fn fence_window(
         // Where the box is on screen right now (points).
         let current = current_box_rect(ctx, fence, st, rect, ppp);
         let screen = current;
-        paint_box_background(&painter, fence, st, rect, showing_full, pointer_inside, hovering_files);
+        paint_box_background(&painter, fence, st, rect, current, ppp, showing_full, pointer_inside, hovering_files);
         clear_stale_icon_drag(ctx, st);
         paint_landing_outline(&painter, fence, st, rect, current, ppp);
         box_background_click(ctx, ui, fence, st, rect);
@@ -585,12 +585,20 @@ fn current_box_rect(ctx: &egui::Context, fence: &Fence, st: &UiState, rect: Rect
 /// The box's background: with glass only the border (Windows draws the glass), without glass a
 /// solid dark background with the tint and border; the picture behind the icons, and the blue
 /// outline while files from another program are dragged over the box.
-fn paint_box_background(painter: &egui::Painter, fence: &Fence, st: &UiState, rect: Rect, showing_full: bool, pointer_inside: bool, hovering_files: bool) {
+#[allow(clippy::too_many_arguments)]
+fn paint_box_background(painter: &egui::Painter, fence: &Fence, st: &UiState, rect: Rect, current: Rect, ppp: f32, showing_full: bool, pointer_inside: bool, hovering_files: bool) {
     // The picture behind the icons (inside the rounded corners, under everything else the box draws).
     let box_picture = if showing_full { st.box_pics.get(&fence.id).and_then(|e| e.tex.clone()) } else { None };
     if st.glass {
         // Only the border: Windows draws the glass, tint and rounded corners. Drawn on the very
         // edge, so no glass shows outside it.
+        // Acrylic look: the program's own blurred wallpaper and the tint over it, under everything.
+        if fence.wall_blur && showing_full {
+            let px = [current.min.x * ppp, current.min.y * ppp, current.max.x * ppp, current.max.y * ppp];
+            if crate::backdrop::paint_wall_blur(painter, fence, rect, px, &st.wall_blur, 1.0) {
+                fv::paint_tint(painter, fence, rect, 1.0);
+            }
+        }
         if let Some(tex) = &box_picture {
             fv_layout::paint_box_picture(painter, fence, rect, tex, 1.0);
         }

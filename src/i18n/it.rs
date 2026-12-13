@@ -642,6 +642,7 @@ pub(super) static IT: &[(&str, &str)] = &[
     ("Rounded", "Arrotondato"),
     ("Pill", "Pillola"),
     ("Dots and counter in groups", "Punti e contatore nei gruppi"),
+    ("Blurred wallpaper (acrylic)", "Sfondo sfocato (acrilico)"),
     ("Acrylic", "Acrilico"),
     ("Tab alignment", "Allineamento delle schede"),
     ("Side tab text", "Testo delle schede laterali"),
