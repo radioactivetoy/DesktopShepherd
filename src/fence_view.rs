@@ -452,7 +452,7 @@ pub fn paint_body_overlays(painter: &egui::Painter, fence: &Fence, rect: Rect, s
 /// Side of the noise tile in pixels.
 const NOISE: usize = 128;
 
-/// The noise picture: white and black specks at about 2-8 % opacity, made once per drawing context.
+/// The noise picture: white and black specks at about 1-2 % opacity, made once per drawing context.
 fn noise_texture(ctx: &egui::Context) -> egui::TextureHandle {
     let id = egui::Id::new("acrylic-noise");
     if let Some(h) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
@@ -472,7 +472,7 @@ fn noise_texture(ctx: &egui::Context) -> egui::TextureHandle {
         // dark backdrop and darkens a bright one, so the same grain looked dirty on one monitor and
         // fine on another; balanced specks leave the box's colour alone and only add texture.
         let v = if r & 1 == 0 { 255 } else { 0 };
-        let a = 6 + ((r >> 8) & 0xF) as u8; // 6..21 of 255 (2-8 %)
+        let a = 2 + ((r >> 8) & 0x3) as u8; // 2..5 of 255 (1-2 %, like Windows acrylic)
         px.push(Color32::from_rgba_unmultiplied(v, v, v, a));
     }
     let img = egui::ColorImage { size: [NOISE, NOISE], pixels: px };

@@ -836,7 +836,7 @@ pub fn builtin_look_presets() -> Vec<LookPreset> {
     // smoky tint over it and a faint grain.
     let acrylic = Fence {
         color: [22, 24, 32],
-        alpha: 150,
+        alpha: 185,
         blur: 40,
         corner: 8.0,
         border_color: [255, 255, 255, 40],
