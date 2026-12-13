@@ -1,6 +1,6 @@
 # DesktopShepherd privacy policy
 
-*Last updated: 4 December 2026*
+*Last updated: 13 December 2026*
 
 DesktopShepherd organizes the icons on your Windows desktop. It is built to keep everything on
 your computer.
@@ -16,6 +16,10 @@ anyone else.
 Your boxes, settings and backups are saved in your Windows user profile, or in the program's own
 folder for the portable copy. A small log file there helps with troubleshooting; it never leaves
 your computer unless you choose to share it.
+
+To start quickly, DesktopShepherd can also keep the pictures of your desktop icons and one blurred
+copy of your wallpaper (for the Acrylic look) in the same folder. They stay on your computer. The
+icon pictures can be turned off, and then deleted, in Settings > Desktop.
 
 ## Optional online features
 

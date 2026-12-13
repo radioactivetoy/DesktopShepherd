@@ -1,7 +1,15 @@
-# Status (1.0.12, 2026-12-04)
+# Status (1.0.21, 2026-12-13)
 
-Current version: **1.0.12**, released and signed (1.0.0 was the first stable release; tags
+Current version: **1.0.21**, released and signed (1.0.0 was the first stable release; tags
 v0.2.0-beta.1..5, v1.0.0-rc.1..3 before it).
+
+1.0.21 (2026-12-13), details in `docs/release-notes/v1.0.21.md`: Acrylic look (`Fence.blur_wallpaper`, wallpaper blurred
+once per wallpaper in `backdrop.rs`; optional grain renamed "Grain texture"); start at logon through a scheduled task
+(`desktop.rs`, `schtasks.exe`, no admin) and desktop icons hidden right after the layout is read; icon picture cache on
+disk, one file `iconcache.bin` (`icons.rs`, Settings > Desktop, on by default); widget polish (sysmon bars, timer ring and typing,
+stock triangles, paper note, search box with highlights and recent items, Agenda week wrap / day preview / Today, widget title
+icons `Fence.title_icon`, shared page dots). Look gallery has 13 looks. Not re-measured for memory/CPU since the
+baseline in CLAUDE.md. The README screenshots in `docs/screenshots/` predate these changes and may need retaking.
 
 Unreleased: new widgets Recent files (`recent.rs`, face in `recent_widget` in `app.rs`) and Countdown
 (`countdown.rs`); the picture frame can show a folder as a slideshow (interval 1/5/15/60 min, random
