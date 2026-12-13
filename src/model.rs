@@ -723,7 +723,7 @@ impl LookPreset {
 }
 
 /// The looks that come with the program (not saved in the layout, can't be deleted).
-pub const BUILTIN_LOOK_NAMES: [&str; 12] = [
+pub const BUILTIN_LOOK_NAMES: [&str; 13] = [
     "Glass",
     "Solid dark",
     "Minimal",
@@ -736,6 +736,7 @@ pub const BUILTIN_LOOK_NAMES: [&str; 12] = [
     "Blueprint",
     "Glow edge",
     "Dark card",
+    "Acrylic",
 ];
 
 pub fn builtin_look_presets() -> Vec<LookPreset> {
@@ -829,9 +830,21 @@ pub fn builtin_look_presets() -> Vec<LookPreset> {
         title_weight: 1,
         show_count: true,
         view: 0,
+        ..base.clone()
+    };
+    // Like Windows acrylic: the desktop behind blurred as much as Windows' backdrop allows, a dark
+    // smoky tint over it and a faint grain.
+    let acrylic = Fence {
+        color: [22, 24, 32],
+        alpha: 150,
+        blur: 40,
+        corner: 8.0,
+        border_color: [255, 255, 255, 40],
+        border_width: 1.0,
+        texture: true,
         ..base
     };
-    [glass, solid_dark, minimal, light_frost, accent, paper, neon, soft_shadow, wallpaper, blueprint, glow_edge, dark_card]
+    [glass, solid_dark, minimal, light_frost, accent, paper, neon, soft_shadow, wallpaper, blueprint, glow_edge, dark_card, acrylic]
         .into_iter()
         .zip(BUILTIN_LOOK_NAMES)
         .map(|(f, n)| LookPreset::from_fence(n, &f))
