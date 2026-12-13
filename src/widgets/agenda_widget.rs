@@ -289,8 +289,10 @@ fn agenda_month(ui: &mut Ui, cals: &[crate::agenda::CalView], open: &mut Option<
     ui.ctx().data_mut(|d| d.insert_temp(sid, shift));
     let cw = ui.available_width() / 7.0;
     // Room for a short list of the chosen day's events under the grid.
-    let preview_h = if ui.available_height() > 300.0 * sc { 64.0 * sc } else { 0.0 };
-    let ch = ((ui.available_height() - 40.0 - preview_h) / 6.0).clamp(18.0, 44.0);
+    let preview_h = if ui.available_height() > 330.0 * sc { 64.0 * sc } else { 0.0 };
+    // Rows shrink with the box (never taller than the room): number, dots and fonts follow the row height.
+    let ch = ((ui.available_height() - 30.0 * sc - preview_h) / 6.0).clamp(12.0, 44.0);
+    let small = ch < 28.0;
     let pid = ui.make_persistent_id("agenda-month-sel");
     let chosen: chrono::NaiveDate = ui.ctx().data(|d| d.get_temp(pid)).unwrap_or(today);
     let (head, _) = ui.allocate_exact_size(egui::vec2(cw * 7.0, 16.0 * sc), Sense::hover());
@@ -312,14 +314,15 @@ fn agenda_month(ui: &mut Ui, cals: &[crate::agenda::CalView], open: &mut Option<
         if resp.hovered() && !evs.is_empty() {
             ui.painter().rect_filled(r.shrink(1.0), 4.0, crate::ink::white_alpha(22));
         }
-        let num_c = Pos2::new(r.center().x, r.min.y + (ch * 0.42).min(14.0));
+        let num_c = if small { Pos2::new(r.center().x, r.min.y + ch * 0.4) } else { Pos2::new(r.center().x, r.min.y + (ch * 0.42).min(14.0)) };
+        let ring = if small { (ch * 0.4).min(9.5) } else { 9.5 };
         if preview_h > 0.0 && day == chosen && day != today {
-            ui.painter().circle_stroke(num_c, 9.5, egui::Stroke::new(1.2_f32, acc));
+            ui.painter().circle_stroke(num_c, ring, egui::Stroke::new(1.2_f32, acc));
         }
         if day == today {
-            ui.painter().circle_filled(num_c, 9.5, acc);
+            ui.painter().circle_filled(num_c, ring, acc);
         }
-        ui.painter().text(num_c, egui::Align2::CENTER_CENTER, day.day().to_string(), egui::FontId::proportional(12.5 * sc), if day == today { on_accent(acc, crate::ink::gray(255)) } else { crate::ink::gray(230) });
+        ui.painter().text(num_c, egui::Align2::CENTER_CENTER, day.day().to_string(), egui::FontId::proportional((12.5 * sc).min(if small { ch * 0.6 } else { 99.0 })), if day == today { on_accent(acc, crate::ink::gray(255)) } else { crate::ink::gray(230) });
         // One dot per calendar with events that day (at most three).
         let mut seen: Vec<usize> = Vec::new();
         for (ci, _) in evs.iter() {
@@ -327,10 +330,12 @@ fn agenda_month(ui: &mut Ui, cals: &[crate::agenda::CalView], open: &mut Option<
                 seen.push(*ci);
             }
         }
-        let dy = (num_c.y + 11.0).min(r.max.y - 3.0);
+        // Under the number, always inside the row (so never on the next row's number).
+        let dy = if small { r.min.y + ch * 0.86 } else { (num_c.y + 11.0).min(r.max.y - 3.0) };
+        let dot_r = if small { 1.6 } else { 2.2 };
         for (k, ci) in seen.iter().enumerate() {
             let x = r.center().x + (k as f32 - (seen.len() as f32 - 1.0) / 2.0) * 6.0;
-            ui.painter().circle_filled(Pos2::new(x, dy), 2.2, CAL_COLORS[ci % CAL_COLORS.len()]);
+            ui.painter().circle_filled(Pos2::new(x, dy), dot_r, CAL_COLORS[ci % CAL_COLORS.len()]);
         }
         if resp.clicked() {
             if preview_h > 0.0 {
