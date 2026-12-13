@@ -481,7 +481,7 @@ pub(super) static ES: &[(&str, &str)] = &[
     ("{} volume {} %", "Volumen de {}: {} %"),
     ("Accent border", "Borde de acento"),
     ("Accent colour", "Color de acento"),
-    ("Acrylic texture", "Textura acrílica"),
+    ("Grain texture", "Textura de grano"),
     ("Align", "Alinear"),
     ("Always", "Siempre"),
     ("Band", "Banda"),
