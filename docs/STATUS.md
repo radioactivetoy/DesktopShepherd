@@ -33,6 +33,16 @@ mouse; (4) named snapshots (`storage::save_snapshot`, `snapshot-<name>.json` in 
 prefixed with `\u{1}`, at most 160 px, square canvas, never written to the disk cache; a preview is not refreshed when the file changes).
 Quick Reveal (Peek) already existed: Settings > Desktop, off by default.
 
+Also unreleased on the same branch (tried on the PC with real clicks, see the PR): Settings restyle (`src/app/ui_kit.rs`: cards, switches,
+theme cards, "Find a setting"; pages General, Appearance, Monitors, Computer and sync, Updates use it), a real "Glass" border style
+(`paint_glass_edge`, border_style 4) and a "Bright edge" look, an optional title hover pill (`Fence.title_hover_pill`), the Appearance page
+(menu theme cards, looks as big cards that draw a box with its real look on the main monitor's wallpaper: `ui_kit::look_card`; the helper
+`backdrop.rs` makes one sharp and one blurred 256 px picture of the wallpaper only while a card is on screen, `preview_touch` /
+`preview_expire`), a dragged box comes to the top of the box stack (`desktop::raise_above_boxes`) and the title it is over lights up
+(`UiState.drop_hint`), and smart boxes (`Fence.smart`: `SmartSpec` root + depth; the reader lists the tree with `desktop::scan_tree`
+(caps 20000 entries seen, 3000 kept, depth <= 6, no links, one read per 5 s while one exists), `watch_folders` watches the tree
+recursively; the box's tab rules are its searches and a file shows in every tab it matches; `fence_view::visible_tabs_plain`).
+
 Release process in short: the workflow (`.github/workflows/release.yml`: read-only build job +
 separate publish job, actions pinned to SHAs, Rust 1.100.0) stops if the tag does not equal the
 version in Cargo.toml. It publishes the Setup exe, the Portable zip, `SHA256SUMS.txt` and
