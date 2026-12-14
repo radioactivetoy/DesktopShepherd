@@ -529,7 +529,7 @@ fn layout_fingerprint(layout: &Layout) -> (u64, bool) {
         (f.id, f.auto_sort, f.kind_tabs, f.widget.is_some(), &f.name, &f.folder, &f.browse).hash(&mut h);
         if let Some(rs) = &f.categories {
             for r in rs {
-                (&r.name, &r.exts, &r.pattern, r.days).hash(&mut h);
+                (&r.name, &r.exts, &r.pattern, r.days, &r.target, r.min_mb, r.max_mb, r.kind).hash(&mut h);
             }
         }
         for t in &f.tabs {

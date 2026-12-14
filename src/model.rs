@@ -1305,18 +1305,74 @@ pub struct CategoryRule {
     /// Only items changed in the last this-many days (0 = any age).
     #[serde(default)]
     pub days: u32,
+    /// Only shortcuts that point to a place matching this text (a part of the target's path, or a
+    /// pattern with * and ?), e.g. "steamapps" or "*\\games\\*" (empty = any).
+    #[serde(default)]
+    pub target: String,
+    /// Only files at least / at most this many MB (0 = no limit). Folders never match a size limit.
+    #[serde(default)]
+    pub min_mb: u32,
+    #[serde(default)]
+    pub max_mb: u32,
+    /// 0 = files and folders, 1 = files only, 2 = folders only.
+    #[serde(default)]
+    pub kind: u8,
 }
 
 impl CategoryRule {
-    /// Whether `item` belongs to this rule's tab (`now`: seconds since 1970).
+    /// Whether `item` belongs to this rule's tab (`now`: seconds since 1970). A rule with a
+    /// shortcut target never takes an item here: use `matches_with`.
     pub fn matches(&self, item: &DeskItem, now: u64) -> bool {
-        if self.exts.is_empty() && self.pattern.trim().is_empty() && self.days == 0 {
+        self.matches_with(item, now, &|| None)
+    }
+
+    /// Like `matches`; `target` gives where the item's shortcut points (lower case), asked only
+    /// when the rule has a target condition and every cheaper condition already fits.
+    pub fn matches_with(&self, item: &DeskItem, now: u64, target: &dyn Fn() -> Option<String>) -> bool {
+        if self.exts.is_empty() && self.pattern.trim().is_empty() && self.days == 0 && self.target.trim().is_empty() && self.min_mb == 0 && self.max_mb == 0 && self.kind == 0 {
             return false; // an empty rule takes nothing
         }
         let ext_ok = self.exts.is_empty() || self.exts.iter().any(|e| e.trim_start_matches('.').eq_ignore_ascii_case(&item.ext));
         let name_ok = self.pattern.trim().is_empty() || wildcard(&self.pattern.trim().to_lowercase(), &item.name.to_lowercase());
         let age_ok = self.days == 0 || now.saturating_sub(item.modified) <= self.days as u64 * 86_400;
-        ext_ok && name_ok && age_ok
+        let kind_ok = match self.kind {
+            1 => !item.is_dir,
+            2 => item.is_dir,
+            _ => true,
+        };
+        let mb = 1_048_576u64;
+        let size_ok = (self.min_mb == 0 && self.max_mb == 0)
+            || (!item.is_dir && item.size >= self.min_mb as u64 * mb && (self.max_mb == 0 || item.size <= self.max_mb as u64 * mb));
+        if !(ext_ok && name_ok && age_ok && kind_ok && size_ok) {
+            return false;
+        }
+        let want = self.target.trim().to_lowercase();
+        want.is_empty() || target().map(|t| target_matches(&want, &t)).unwrap_or(false)
+    }
+}
+
+/// Whether a shortcut's target path `target` fits the rule text `want` (both lower case): a text
+/// without * or ? means "contains it", otherwise it is a pattern for the whole path.
+pub fn target_matches(want: &str, target: &str) -> bool {
+    let want = want.replace('/', "\\");
+    if want.contains('*') || want.contains('?') {
+        wildcard(&want, target)
+    } else {
+        target.contains(&want)
+    }
+}
+
+/// Where the shortcut `item` points, lower case (None: not a shortcut, or not read yet; the
+/// shortcut reader runs in the background and wakes the app when it knows).
+fn shortcut_target(item: &DeskItem) -> Option<String> {
+    #[cfg(windows)]
+    {
+        crate::fileops::link_target(&item.path, item.modified).flatten().map(|t| t.path.to_lowercase())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = item;
+        None
     }
 }
 
@@ -1374,7 +1430,7 @@ pub fn tab_name_for(item: &DeskItem, rules: &[CategoryRule]) -> String {
 /// The first rule that takes `item` (the one `tab_name_for` names), `now` in seconds since 1970.
 /// Folders only match rules without file types (name or date rules).
 pub fn rule_index_for(item: &DeskItem, rules: &[CategoryRule], now: u64) -> Option<usize> {
-    rules.iter().position(|r| (!item.is_dir || r.exts.is_empty()) && r.matches(item, now))
+    rules.iter().position(|r| (!item.is_dir || r.exts.is_empty()) && r.matches_with(item, now, &|| shortcut_target(item)))
 }
 
 /// What one rule takes now: how many items and the first few names (see `rule_preview`).
@@ -1591,6 +1647,32 @@ mod rule_tests {
         assert!(!wildcard("screenshot*", "my screenshot"));
         assert!(wildcard("a?c", "abc"));
         assert!(!wildcard("a?c", "abbc"));
+    }
+
+    #[test]
+    fn size_kind_and_target_conditions() {
+        let now = 1_000_000_000;
+        let mut big = item("movie", "mkv", 1);
+        big.size = 3 * 1_048_576;
+        let small = item("note", "txt", 1);
+        let mut folder = item("stuff", "", 1);
+        folder.is_dir = true;
+        let over2 = CategoryRule { name: "Big".into(), min_mb: 2, ..Default::default() };
+        assert!(over2.matches(&big, now) && !over2.matches(&small, now) && !over2.matches(&folder, now));
+        let under1 = CategoryRule { name: "Tiny".into(), max_mb: 1, ..Default::default() };
+        assert!(under1.matches(&small, now) && !under1.matches(&big, now));
+        let files = CategoryRule { name: "F".into(), kind: 1, ..Default::default() };
+        let dirs = CategoryRule { name: "D".into(), kind: 2, ..Default::default() };
+        assert!(files.matches(&big, now) && !files.matches(&folder, now));
+        assert!(dirs.matches(&folder, now) && !dirs.matches(&big, now));
+        let games = CategoryRule { name: "Games".into(), target: "SteamApps".into(), ..Default::default() };
+        let at = |p: &'static str| move || Some(p.to_string());
+        assert!(games.matches_with(&small, now, &at("c:\\program files\\steam\\steamapps\\x.exe")));
+        assert!(!games.matches_with(&small, now, &at("c:\\tools\\a.exe")));
+        assert!(!games.matches_with(&small, now, &|| None), "a shortcut not read yet takes nothing");
+        assert!(!games.matches(&small, now));
+        assert!(target_matches("*\\games\\*", "d:\\games\\a\\b.exe"));
+        assert!(target_matches("d:/games", "d:\\games\\a.exe"));
     }
 
     #[test]

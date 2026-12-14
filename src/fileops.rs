@@ -693,6 +693,13 @@ pub(crate) fn read_link(lnk: &str) -> Option<LinkTarget> {
 
 /// Shortcuts already read: lower-case path -> (the shortcut's modified time, what it points to).
 static LINKS: std::sync::Mutex<Option<std::collections::HashMap<String, (u64, Option<LinkTarget>)>>> = std::sync::Mutex::new(None);
+static LINKS_READ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Counts the shortcuts read so far (changes whenever the background reader learns one).
+pub fn links_rev() -> u64 {
+    LINKS_READ.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The one helper thread that reads shortcuts (started on first use, lives on).
 static LINK_READER: std::sync::Mutex<Option<std::sync::mpsc::Sender<(String, u64)>>> = std::sync::Mutex::new(None);
 
@@ -726,6 +733,7 @@ pub fn link_target(lnk: &str, modified: u64) -> Option<Option<LinkTarget>> {
                 if let Ok(mut l) = LINKS.lock() {
                     l.get_or_insert_with(Default::default).insert(key, (modified, t));
                 }
+                LINKS_READ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 crate::runloop::wake_after(std::time::Duration::ZERO);
             }
         });

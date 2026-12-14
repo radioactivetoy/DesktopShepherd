@@ -765,4 +765,12 @@ pub(super) static CA: &[(&str, &str)] = &[
     ("Replace one of mine…", "Substitueix un dels meus…"),
     ("Replace…", "Substitueix…"),
     ("Replace “{}” for sure?", "Segur que vols substituir «{}»?"),
+    ("shortcut points to", "la drecera apunta a"),
+    ("e.g. steamapps", "p. ex. steamapps"),
+    ("Part of the path the shortcut opens, or a pattern with * and ?", "Part de la ruta que obre la drecera, o un patró amb * i ?"),
+    ("size from", "mida des de"),
+    ("0 = no limit", "0 = sense límit"),
+    ("files and folders", "fitxers i carpetes"),
+    ("files only", "només fitxers"),
+    ("folders only", "només carpetes"),
 ];

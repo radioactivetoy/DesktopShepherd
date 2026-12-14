@@ -1051,7 +1051,27 @@ pub(super) fn rules_editor(ui: &mut egui::Ui, salt: &str, rules: &mut Vec<crate:
                 remove = Some(i);
             }
         });
-        rects.push(row.response.rect);
+        // Second line: where a shortcut points, size range, files or folders.
+        let more = ui.horizontal(|ui| {
+            ui.add_space(22.0);
+            ui.label(t("shortcut points to"));
+            dirty |= ui.add_sized([150.0, 24.0], egui::TextEdit::singleline(&mut r.target).hint_text(t("e.g. steamapps"))).on_hover_text(t("Part of the path the shortcut opens, or a pattern with * and ?")).changed();
+            ui.label(t("size from"));
+            dirty |= ui.add(egui::DragValue::new(&mut r.min_mb).range(0..=1_000_000).suffix(" MB")).on_hover_text(t("0 = no limit")).changed();
+            ui.label(t("to"));
+            dirty |= ui.add(egui::DragValue::new(&mut r.max_mb).range(0..=1_000_000).suffix(" MB")).on_hover_text(t("0 = no limit")).changed();
+            let names = [t("files and folders"), t("files only"), t("folders only")];
+            let mut kind = (r.kind as usize).min(2);
+            egui::ComboBox::from_id_salt(editor_id.with(("kind", i))).selected_text(names[kind]).show_ui(ui, |ui| {
+                for (k, n) in names.iter().enumerate() {
+                    if ui.selectable_value(&mut kind, k, *n).changed() {
+                        r.kind = k as u8;
+                        dirty = true;
+                    }
+                }
+            });
+        });
+        rects.push(row.response.rect.union(more.response.rect));
         if let Some(p) = preview.get(i) {
             let text = if p.count == 0 { t("Takes nothing now").to_string() } else { tf("Takes {} items now", &[&p.count]) };
             ui.horizontal(|ui| {

@@ -18,6 +18,8 @@ impl DeskApp {
             &self.layout.settings.categories,
             // Rules about how recently a file changed: look again once a minute.
             has_age_rule.then(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() / 60).unwrap_or(0)),
+            // Rules about where a shortcut points: look again when the background reader learned more.
+            links_revision(&self.layout),
         );
         let desk = DeskState { items: &self.items, claimed: &claimed, spacing: self.spacing, rules: &self.layout.settings.categories, open_counts: &self.layout.open_counts, rev: desk_rev };
         // DirectX boxes: Windows draws the glass, egui draws the contents with the GPU.
@@ -290,19 +292,33 @@ impl DeskApp {
     }
 }
 
+/// How many shortcuts the background reader has read so far, but only while some rule asks where a
+/// shortcut points (0 otherwise, so boxes without such rules never redraw for it).
+fn links_revision(layout: &Layout) -> u64 {
+    let uses = |rs: &[crate::model::CategoryRule]| rs.iter().any(|r| !r.target.trim().is_empty());
+    let any = uses(&layout.settings.categories) || layout.fences.iter().any(|f| f.categories.as_deref().is_some_and(uses));
+    #[cfg(windows)]
+    if any {
+        return crate::fileops::links_rev();
+    }
+    let _ = any;
+    0
+}
+
 /// A fingerprint of everything the boxes' lists are built from; the boxes redraw when it changes.
 /// `age_minute` is given only when a rule is about how recently a file changed (minutes since
 /// 1970): then the fingerprint changes once a minute.
-fn desk_revision(items_rev: u64, layout_fp: u64, rules: &[crate::model::CategoryRule], age_minute: Option<u64>) -> u64 {
+fn desk_revision(items_rev: u64, layout_fp: u64, rules: &[crate::model::CategoryRule], age_minute: Option<u64>, links_rev: u64) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (items_rev, layout_fp).hash(&mut h);
     for r in rules {
-        (&r.name, &r.exts, &r.pattern, r.days).hash(&mut h);
+        (&r.name, &r.exts, &r.pattern, r.days, &r.target, r.min_mb, r.max_mb, r.kind).hash(&mut h);
     }
     if let Some(m) = age_minute {
         m.hash(&mut h);
     }
+    links_rev.hash(&mut h);
     h.finish()
 }
 
@@ -438,17 +454,17 @@ mod tests {
     #[test]
     fn desk_revision_follows_its_inputs() {
         let rules = vec![rule("Docs", 0)];
-        let base = desk_revision(1, 2, &rules, None);
-        assert_eq!(base, desk_revision(1, 2, &rules, None));
-        assert_ne!(base, desk_revision(2, 2, &rules, None));
-        assert_ne!(base, desk_revision(1, 3, &rules, None));
-        assert_ne!(base, desk_revision(1, 2, &[rule("Docs", 7)], None));
-        assert_ne!(base, desk_revision(1, 2, &[rule("Other", 0)], None));
+        let base = desk_revision(1, 2, &rules, None, 0);
+        assert_eq!(base, desk_revision(1, 2, &rules, None, 0));
+        assert_ne!(base, desk_revision(2, 2, &rules, None, 0));
+        assert_ne!(base, desk_revision(1, 3, &rules, None, 0));
+        assert_ne!(base, desk_revision(1, 2, &[rule("Docs", 7)], None, 0));
+        assert_ne!(base, desk_revision(1, 2, &[rule("Other", 0)], None, 0));
         // The minute only counts when an age rule asks for it.
-        let aged = desk_revision(1, 2, &rules, Some(100));
+        let aged = desk_revision(1, 2, &rules, Some(100), 0);
         assert_ne!(base, aged);
-        assert_ne!(aged, desk_revision(1, 2, &rules, Some(101)));
-        assert_eq!(aged, desk_revision(1, 2, &rules, Some(100)));
+        assert_ne!(aged, desk_revision(1, 2, &rules, Some(101), 0));
+        assert_eq!(aged, desk_revision(1, 2, &rules, Some(100), 0));
     }
 
     #[test]

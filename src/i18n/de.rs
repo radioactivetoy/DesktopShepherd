@@ -765,4 +765,12 @@ pub(super) static DE: &[(&str, &str)] = &[
     ("Replace one of mine…", "Eines meiner ersetzen…"),
     ("Replace…", "Ersetzen…"),
     ("Replace “{}” for sure?", "„{}“ wirklich ersetzen?"),
+    ("shortcut points to", "Verknüpfung zeigt auf"),
+    ("e.g. steamapps", "z. B. steamapps"),
+    ("Part of the path the shortcut opens, or a pattern with * and ?", "Ein Teil des Pfads, den die Verknüpfung öffnet, oder ein Muster mit * und ?"),
+    ("size from", "Größe von"),
+    ("0 = no limit", "0 = keine Grenze"),
+    ("files and folders", "Dateien und Ordner"),
+    ("files only", "nur Dateien"),
+    ("folders only", "nur Ordner"),
 ];
