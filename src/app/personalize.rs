@@ -295,6 +295,10 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
         if ui.button(t("Apply this look to all boxes")).on_hover_text(t("Gives every other box the look of this one")).clicked() {
             actions.push(Act::ApplyLookToAll(fence.id));
         }
+    });
+    // On their own line: in longer languages they don't fit beside the other buttons.
+    ui.horizontal(|ui| {
+        ui.add_space(12.0);
         if ui.button(t("Use this look for new boxes")).on_hover_text(t("Every box you make from now on starts with this look")).clicked() {
             settings.default_look = Some(Box::new(LookPreset::from_fence("", fence).look));
             settings.default_look_name = None;
