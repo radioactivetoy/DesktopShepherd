@@ -513,3 +513,8 @@ egui font atlases, and the icon textures.
   followed no opacity before, so its strength is raised to look the same; the old acrylic switch is `fold_acrylic`
   (on every load); the old plain grain switch keeps its switch with the default strength; new look fields start from
   their defaults (tests in `model.rs` `old_look_tests`).
+- New (2026-12-14, later): acrylic "Less colour" (`Fence.blur_gray`: veil of the wallpaper's own grey), border colour fade
+  (`Fence.border_gradient`, `fence_view::paint_gradient_border`, solid style only), names to the right of the icon
+  (`Fence.caption_pos`; `cell_size`, `paint_item`, rename in place) and own name colour (`Fence.name_color`), the colour fade can take
+  the wallpaper's colour (`Gradient.wallpaper`, `Fence::uses_wallpaper_colour` keeps the wallpaper reader on), and Esc in
+  Personalize asks before throwing changes away (a second Esc within 6 s). All new fields default to off, so old looks load unchanged.

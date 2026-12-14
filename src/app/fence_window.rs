@@ -204,10 +204,17 @@ pub(super) fn fence_window(
                         } else if renaming_this {
                             let plain = fv::TextStyle { captions: false, ..style.clone() };
                             fv::paint_item(ui.painter(), icons, it, cr, icon, 1.0, hl, &plain, resp.hovered(), selected);
-                            // Under the icon, as wide as the cell.
-                            let top = cr.min.y + 6.0 + icon + 2.0;
-                            let name_box = Rect::from_min_max(Pos2::new(cr.min.x + 1.0, top), Pos2::new(cr.max.x - 1.0, top + style.size * 1.45 + 6.0));
-                            rename_in_place(ui, st, actions, name_box, Align::Center, &style);
+                            if style.name_right {
+                                // To the right of the icon, as wide as what is left of the cell.
+                                let h = style.size * 1.45 + 6.0;
+                                let name_box = Rect::from_min_max(Pos2::new(cr.min.x + 8.0 + icon + 4.0, cr.center().y - h / 2.0), Pos2::new(cr.max.x - 2.0, cr.center().y + h / 2.0));
+                                rename_in_place(ui, st, actions, name_box, Align::LEFT, &style);
+                            } else {
+                                // Under the icon, as wide as the cell.
+                                let top = cr.min.y + 6.0 + icon + 2.0;
+                                let name_box = Rect::from_min_max(Pos2::new(cr.min.x + 1.0, top), Pos2::new(cr.max.x - 1.0, top + style.size * 1.45 + 6.0));
+                                rename_in_place(ui, st, actions, name_box, Align::Center, &style);
+                            }
                         } else {
                             fv::paint_item(ui.painter(), icons, it, cr, icon, 1.0, hl, &style, resp.hovered(), selected);
                         }
@@ -596,6 +603,13 @@ fn paint_box_background(painter: &egui::Painter, fence: &Fence, st: &UiState, re
         if fence.uses_wall_blur() {
             let px = [current.min.x * ppp, current.min.y * ppp, current.max.x * ppp, current.max.y * ppp];
             if crate::backdrop::paint_wall_blur(painter, fence, rect, px, &st.wall_blur, 1.0) {
+                // "Less colour": a veil of the wallpaper's own average grey takes some colour out of the
+                // blurred picture (a light wallpaper gets a light veil, a dark one a dark veil).
+                if fence.blur_gray > 0 {
+                    let g = crate::backdrop::brightness([px[0] as i32, px[1] as i32, px[2] as i32, px[3] as i32]).unwrap_or(0.4).clamp(0.0, 1.0);
+                    let v = (g * 255.0).round() as u8;
+                    painter.rect_filled(rect, fv::corner_cr(fence, 1.0, 0.0), Color32::from_rgba_unmultiplied(v, v, v, (fence.blur_gray.min(100) as f32 * 2.55).round() as u8));
+                }
                 fv::paint_tint(painter, fence, rect, 1.0);
             }
         }

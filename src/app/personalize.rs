@@ -198,6 +198,9 @@ fn look_swatch(ui: &mut egui::Ui, look: &Fence, name: &str, selected: bool, is_d
     resp.on_hover_text(name)
 }
 
+/// How long (seconds) the first Esc, after changes, waits for a second one.
+const ESC_ASK_SECS: f64 = 6.0;
+
 /// Where the look picked in the presets list is remembered, per box, while Personalize is open.
 fn sel_key(box_id: u64) -> egui::Id {
     egui::Id::new(("preset-sel", box_id))
@@ -532,6 +535,9 @@ fn tab_colour(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
         // Acrylic: lighter or darker wallpaper behind the tint, like Windows' own luminosity.
         let bright = format!("{:+}", fence.blur_bright);
         dirty |= slider_row(ui, t("Acrylic brightness"), bright, &mut |ui| ui.add(egui::Slider::new(&mut fence.blur_bright, -100..=100).show_value(false)).changed());
+        // How much of the wallpaper's colour shows through (100 % = a grey, frosted look).
+        let gray = format!("{}%", fence.blur_gray);
+        dirty |= slider_row(ui, t("Less colour"), gray, &mut |ui| ui.add(egui::Slider::new(&mut fence.blur_gray, 0..=100).show_value(false)).changed());
     }
     // The picture behind the icons is part of the same "Background" category.
     sep(ui);
@@ -561,6 +567,21 @@ fn tab_shape(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
     if picked {
         fence.border_color = border.to_srgba_unmultiplied();
         dirty = true;
+    }
+    // The border fading from its colour to a second one.
+    let mut fade = fence.border_gradient.is_some();
+    if check_row(ui, &mut fade, t("Border colour fade")) {
+        fence.border_gradient = if fade { Some([fence.border_color[0], fence.border_color[1], fence.border_color[2]].map(|v| 255 - v)) } else { None };
+        dirty = true;
+    }
+    if let Some([r, g, b]) = fence.border_gradient {
+        let mut c = Color32::from_rgb(r, g, b);
+        if color_row(ui, "border-fade-colour", t("Fade to colour…"), &mut c, false) {
+            let [r, g, b, _] = c.to_srgba_unmultiplied();
+            fence.border_gradient = Some([r, g, b]);
+            dirty = true;
+        }
+        hint(ui, t("Solid border style only; not with the accent border."));
     }
     // How see-through the border is (its colour picker has the same value; this is the quick way).
     let ba = format!("{}%", (fence.border_color[3] as f32 / 2.55).round());
@@ -884,6 +905,8 @@ impl DeskApp {
             let (claimed, _) = self.claimed_and_targets(layout_fingerprint(&self.layout).0);
             let all_items = &self.items;
             let fences = &mut self.layout.fences;
+            // The look as it was when the window opened, to tell whether Esc would throw changes away.
+            let before_look: Option<serde_json::Value> = self.personalize_before.as_ref().and_then(|f| serde_json::to_value(crate::model::LookPreset::from_fence("", f).look).ok());
             let presets = &mut self.layout.look_presets;
             let settings = &mut self.layout.settings;
             let actions = &mut self.actions;
@@ -896,8 +919,19 @@ impl DeskApp {
                 if pctx.input(|i| i.viewport().close_requested()) {
                     close = true;
                 }
+                // Esc undoes the changes, but after changes it asks first: a second Esc within a few seconds
+                // (or the Cancel button) does it.
+                let armed_id = egui::Id::new("personalize-esc-armed");
+                let now = pctx.input(|i| i.time);
+                let armed = pctx.data(|d| d.get_temp::<f64>(armed_id)).is_some_and(|t| now - t < ESC_ASK_SECS);
                 if pctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-                    cancel = true;
+                    let changed = fences.iter().find(|f| f.id == id).and_then(|f| serde_json::to_value(crate::model::LookPreset::from_fence("", f).look).ok()) != before_look;
+                    if changed && !armed {
+                        pctx.data_mut(|d| d.insert_temp(armed_id, now));
+                        pctx.request_repaint_after(std::time::Duration::from_secs_f64(ESC_ASK_SECS + 0.2));
+                    } else {
+                        cancel = true;
+                    }
                 }
                 let Some(fence) = fences.iter_mut().find(|f| f.id == id) else { return };
                 let widget_kind = fence.widget.as_ref().and_then(|w| widgets::find(&w.kind));
@@ -918,6 +952,9 @@ impl DeskApp {
                             }
                         });
                     });
+                    if armed {
+                        ui.label(egui::RichText::new(t("Press Esc again to undo your changes, or click Done to keep them.")).size(12.5).color(Color32::from_rgb(230, 170, 60)));
+                    }
                     ui.add_space(4.0);
                     dirty |= presets_row(ui, fence, presets, actions, settings);
                 });

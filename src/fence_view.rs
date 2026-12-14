@@ -65,16 +65,19 @@ pub struct TextStyle {
     pub lines: usize,
     /// Opacity of the names, 0.2..1.
     pub name_alpha: f32,
+    /// Names go to the right of the icon instead of under it.
+    pub name_right: bool,
 }
 
 pub fn text_style(fence: &Fence) -> TextStyle {
-    let [r, g, b] = ink_rgb(fence.text_color);
+    let [r, g, b] = ink_rgb(fence.name_color.unwrap_or(fence.text_color));
     TextStyle { family: family(fence), color: Color32::from_rgb(r, g, b), shadow: fence.text_shadow, captions: fence.show_captions, size: fence.caption_size, backing: fence.name_backing, zoom: fence.hover_zoom,
         calm: fence.calm_icons,
         hover: fence.item_hover,
         sel: fence.sel_color.map(|[r, g, b]| Color32::from_rgba_unmultiplied(r, g, b, 120)),
         lines: fence.caption_lines.clamp(1, 3) as usize,
         name_alpha: (fence.name_alpha.clamp(20, 100) as f32) / 100.0,
+        name_right: fence.caption_pos == 1,
     }
 }
 
@@ -255,6 +258,12 @@ pub fn cell_size(fence: &Fence, spacing: (f32, f32)) -> Vec2 {
     // Horizontal pitch = the box's own spacing, or Windows desktop icon spacing (75 px by
     // default); vertical pitch fits the icon plus the lines of caption (two by default) (≈100 px at 48 px icons
     // and 12 pt text, measured on the original's layout picture), or just the icon without captions.
+    if fence.show_captions && fence.caption_pos == 1 {
+        // Name to the right of the icon: a wide, low cell.
+        let x = if fence.icon_spacing > 0.0 { fence.icon_spacing.max(icon + 60.0) } else { (spacing.0 * 2.0).max(icon + 110.0) };
+        let y = (icon + 16.0).max(fence.caption_lines.clamp(1, 3) as f32 * fence.caption_size * 1.3 + 16.0);
+        return Vec2::new(x, y);
+    }
     let x = if fence.icon_spacing > 0.0 { fence.icon_spacing.max(icon + 8.0) } else { spacing.0.max(icon + 20.0) };
     let y = if fence.show_captions { icon + 28.0 + fence.caption_lines.clamp(1, 3) as f32 * fence.caption_size } else { icon + 16.0 };
     Vec2::new(x, y)
@@ -362,6 +371,13 @@ pub fn paint_border(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f
         return;
     }
     let w = stroke.width;
+    // A border that fades from one colour to another (solid style; not with the accent edge).
+    if let (0, Some(c2)) = (fence.border_style, fence.border_gradient) {
+        if fence.accent_border == 0 {
+            paint_gradient_border(painter, fence, rect, scale, w, stroke.color, c2);
+            return;
+        }
+    }
     match fence.border_style {
         1 | 2 => {
             // A closed path along the middle of the line (the stroke sits inside the edge).
@@ -393,6 +409,32 @@ pub fn paint_border(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f
             painter.rect_stroke(rect, corner_cr(fence, scale, 0.0), stroke, egui::StrokeKind::Inside);
         }
     }
+}
+
+/// The solid border as two rings of a mesh whose colour runs from `c1` (top left) to `c2` (bottom
+/// right), keeping `c1`'s opacity.
+fn paint_gradient_border(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f32, width: f32, c1: Color32, c2: [u8; 3]) {
+    let radii = scaled_radii(fence, scale);
+    const N: usize = 10;
+    let outer = glow_ring(rect, radii, 0.0, N);
+    let inner = glow_ring(rect, radii, width.min(rect.width().min(rect.height()) / 2.0), N);
+    let [r1, g1, b1, a] = c1.to_srgba_unmultiplied();
+    let colour_at = |p: Pos2| {
+        let t = (((p.x - rect.min.x) / rect.width().max(1.0) + (p.y - rect.min.y) / rect.height().max(1.0)) / 2.0).clamp(0.0, 1.0);
+        let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
+        Color32::from_rgba_unmultiplied(mix(r1, c2[0]), mix(g1, c2[1]), mix(b1, c2[2]), a)
+    };
+    let n = outer.len() as u32;
+    let mut mesh = egui::Mesh::default();
+    for p in outer.iter().chain(inner.iter()) {
+        mesh.colored_vertex(*p, colour_at(*p));
+    }
+    for j in 0..n {
+        let jn = (j + 1) % n;
+        mesh.add_triangle(j, jn, n + j);
+        mesh.add_triangle(jn, n + jn, n + j);
+    }
+    painter.add(egui::Shape::mesh(mesh));
 }
 
 /// A soft glow just inside the border while the mouse is over the box (`Fence.hover_glow`), in
@@ -477,7 +519,11 @@ pub fn paint_tint(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f32
 pub fn paint_body_overlays(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f32) {
     if let Some(g) = &fence.gradient {
         let pts = rounded_points(rect, scaled_radii(fence, scale), 8);
-        let c2 = crate::ink::night_rgb(g.color2);
+        // The fade's colour: its own, or the wallpaper's main colour behind the box when asked.
+        let c2 = crate::ink::night_rgb(match (g.wallpaper, fence.wall_rgb) {
+            (true, Some(rgb)) => rgb,
+            _ => g.color2,
+        });
         let t_at = |p: Pos2| {
             let u = ((p.x - rect.min.x) / rect.width().max(1.0)).clamp(0.0, 1.0);
             let v = ((p.y - rect.min.y) / rect.height().max(1.0)).clamp(0.0, 1.0);
@@ -1025,14 +1071,14 @@ pub fn paint_tabs(painter: &egui::Painter, fence: &Fence, strip: Rect, names: &[
     rects
 }
 
-pub fn caption_galley(painter: &egui::Painter, text: &str, width: f32, font: FontId, lines: usize) -> std::sync::Arc<egui::Galley> {
+pub fn caption_galley(painter: &egui::Painter, text: &str, width: f32, font: FontId, lines: usize, centred: bool) -> std::sync::Arc<egui::Galley> {
     let mut job = LayoutJob::simple(text.to_string(), font, Color32::WHITE, width);
     // One to three lines (two by default), broken between words (a word too long for a whole line is
     // still split); a name longer than that ends with "…".
     job.wrap.max_rows = lines.clamp(1, 3);
     job.wrap.break_anywhere = false;
     job.wrap.overflow_character = Some('…');
-    job.halign = Align::Center;
+    job.halign = if centred { Align::Center } else { Align::LEFT };
     painter.layout_job(job)
 }
 
@@ -1040,7 +1086,12 @@ pub fn caption_galley(painter: &egui::Painter, text: &str, width: f32, font: Fon
 #[allow(clippy::too_many_arguments)]
 pub fn paint_item(painter: &egui::Painter, icons: &mut IconCache, item: &DeskItem, cell: Rect, icon: f32, scale: f32, highlight: u8, style: &TextStyle, hot: bool, selected: bool) {
     paint_highlight(painter, cell.shrink(2.0 * scale), (4.0 * scale) as u8, scale, highlight, style, selected);
-    let icon_rect = Rect::from_center_size(Pos2::new(cell.center().x, cell.min.y + 6.0 * scale + icon / 2.0), Vec2::splat(icon));
+    let right = style.name_right && style.captions;
+    let icon_rect = if right {
+        Rect::from_center_size(Pos2::new(cell.min.x + 8.0 * scale + icon / 2.0, cell.center().y), Vec2::splat(icon))
+    } else {
+        Rect::from_center_size(Pos2::new(cell.center().x, cell.min.y + 6.0 * scale + icon / 2.0), Vec2::splat(icon))
+    };
     // Hover zoom: the icon under the mouse a little larger (the caption stays where it was).
     let draw_rect = if style.zoom && hot { Rect::from_center_size(icon_rect.center(), icon_rect.size() * 1.08) } else { icon_rect };
     // Calm icons: slightly dimmed until hovered or selected.
@@ -1063,8 +1114,14 @@ pub fn paint_item(painter: &egui::Painter, icons: &mut IconCache, item: &DeskIte
         return;
     }
     let font = FontId::new(style.size * scale, style.family.clone());
-    let galley = caption_galley(painter, &item.name, cell.width() - 4.0 * scale, font, style.lines);
-    let pos = Pos2::new(cell.center().x, icon_rect.max.y + 4.0 * scale);
+    let (width, pos) = if right {
+        (cell.max.x - icon_rect.max.x - 10.0 * scale, Pos2::ZERO)
+    } else {
+        (cell.width() - 4.0 * scale, Pos2::new(cell.center().x, icon_rect.max.y + 4.0 * scale))
+    };
+    let galley = caption_galley(painter, &item.name, width, font, style.lines, !right);
+    // To the right of the icon the name starts at the icon's edge and is centred on its height.
+    let pos = if right { Pos2::new(icon_rect.max.x + 6.0 * scale, cell.center().y - galley.size().y / 2.0) } else { pos };
     let clip = painter.with_clip_rect(cell);
     if style.backing {
         // A soft rounded backing behind the caption: dark behind light text, light behind dark ink.
@@ -1213,5 +1270,35 @@ mod vivid_tests {
         // A grey stays a grey (no hue to strengthen), just brighter.
         let [r, g, b, _] = super::vivid([100, 100, 100]).to_array();
         assert!(r == g && g == b && r >= 200, "{r} {g} {b}");
+    }
+}
+
+#[cfg(test)]
+mod name_position_tests {
+    use super::*;
+
+    #[test]
+    fn names_to_the_right_make_a_wide_low_cell() {
+        let under = Fence::default();
+        let right = Fence { caption_pos: 1, ..Fence::default() };
+        let (u, r) = (cell_size(&under, (75.0, 0.0)), cell_size(&right, (75.0, 0.0)));
+        assert!(r.x > u.x && r.y < u.y, "{u:?} {r:?}");
+        // Without names the position does not matter.
+        let none = Fence { caption_pos: 1, show_captions: false, ..Fence::default() };
+        assert_eq!(cell_size(&none, (75.0, 0.0)), cell_size(&Fence { show_captions: false, ..Fence::default() }, (75.0, 0.0)));
+        // Three lines of names are taller than one.
+        let tall = Fence { caption_lines: 3, ..Fence::default() };
+        let short = Fence { caption_lines: 1, ..Fence::default() };
+        assert!(cell_size(&tall, (75.0, 0.0)).y > cell_size(&short, (75.0, 0.0)).y);
+    }
+
+    #[test]
+    fn name_colour_and_position_reach_the_text_style() {
+        let f = Fence { name_color: Some([10, 20, 30]), caption_pos: 1, name_alpha: 50, ..Fence::default() };
+        let st = text_style(&f);
+        assert!(st.name_right);
+        assert_eq!(st.color, Color32::from_rgb(10, 20, 30));
+        assert!((st.name_alpha - 0.5).abs() < 0.001);
+        assert!(!text_style(&Fence::default()).name_right);
     }
 }

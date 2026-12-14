@@ -232,6 +232,15 @@ pub struct Fence {
     pub name_alpha: u8,
     /// Acrylic look (Blur at the maximum): -100 darker .. +100 lighter wallpaper behind the tint.
     pub blur_bright: i8,
+    /// Acrylic look: how much of the wallpaper's colour is taken out, 0..100 % (0 = none).
+    pub blur_gray: u8,
+    /// Second colour of the border: the border fades from `border_color` to this one, left to right
+    /// and top to bottom (None = one colour; solid border style only).
+    pub border_gradient: Option<[u8; 3]>,
+    /// Where an icon's name goes: 0 under the icon, 1 to its right.
+    pub caption_pos: u8,
+    /// Own colour of the icon names (None = the box's text colour).
+    pub name_color: Option<[u8; 3]>,
     /// Own border colour while the mouse is over the box (None = the usual one).
     pub border_hover_color: Option<[u8; 4]>,
     /// The box's look from the day, kept while the night look is on (None = not on).
@@ -373,11 +382,13 @@ pub struct Gradient {
     pub alpha2: u8,
     /// 0 vertical, 1 horizontal, 2 diagonal.
     pub angle: u8,
+    /// The fade takes the wallpaper's main colour behind the box instead of `color2`.
+    pub wallpaper: bool,
 }
 
 impl Default for Gradient {
     fn default() -> Self {
-        Self { color2: [60, 90, 160], alpha2: 90, angle: 0 }
+        Self { color2: [60, 90, 160], alpha2: 90, angle: 0, wallpaper: false }
     }
 }
 
@@ -470,6 +481,10 @@ impl Default for Fence {
             caption_lines: 2,
             name_alpha: 100,
             blur_bright: 0,
+            blur_gray: 0,
+            border_gradient: None,
+            caption_pos: 0,
+            name_color: None,
             border_hover_color: None,
             day_look: None,
             before_group: None,
@@ -482,6 +497,11 @@ impl Default for Fence {
 pub const MAX_BLUR: u8 = 40;
 
 impl Fence {
+    /// True when something about the box takes its colour from the wallpaper (box, border or colour fade).
+    pub fn uses_wallpaper_colour(&self) -> bool {
+        self.wallpaper_tint || self.wallpaper_border || self.gradient.as_ref().is_some_and(|g| g.wallpaper)
+    }
+
     /// True when the box shows the program's blurred wallpaper (Blur at its maximum).
     pub fn uses_wall_blur(&self) -> bool {
         self.blur >= MAX_BLUR
@@ -549,6 +569,10 @@ impl Fence {
         self.caption_lines = o.caption_lines;
         self.name_alpha = o.name_alpha;
         self.blur_bright = o.blur_bright;
+        self.blur_gray = o.blur_gray;
+        self.border_gradient = o.border_gradient;
+        self.caption_pos = o.caption_pos;
+        self.name_color = o.name_color;
         self.border_hover_color = o.border_hover_color;
     }
 
@@ -892,7 +916,7 @@ pub fn builtin_look_presets() -> Vec<LookPreset> {
         corner: 16.0,
         border_color: [90, 130, 200, 70],
         border_width: 1.0,
-        gradient: Some(Gradient { color2: [26, 48, 96], alpha2: 240, angle: 0 }),
+        gradient: Some(Gradient { color2: [26, 48, 96], alpha2: 240, angle: 0, wallpaper: false }),
         tab_style: 2,
         group_dots: true,
         header_style: 2,
@@ -1680,7 +1704,7 @@ mod move_tests {
         src.show_count = !src.show_count;
         src.title_on_hover = !src.title_on_hover;
         src.title_caps = !src.title_caps;
-        src.gradient = Some(Gradient { color2: [9, 9, 9], alpha2: 99, angle: 2 });
+        src.gradient = Some(Gradient { color2: [9, 9, 9], alpha2: 99, angle: 2, wallpaper: true });
         src.texture = !src.texture;
         src.texture_strength = 77;
         src.hover_lift = !src.hover_lift;
@@ -1711,6 +1735,10 @@ mod move_tests {
         src.caption_lines = 3;
         src.name_alpha = 60;
         src.blur_bright = -30;
+        src.blur_gray = 45;
+        src.border_gradient = Some([7, 8, 9]);
+        src.caption_pos = 1;
+        src.name_color = Some([9, 8, 7]);
         src.border_hover_color = Some([4, 5, 6, 200]);
 
         let saved = serde_json::to_string(&LookPreset::from_fence("Mine", &src)).expect("save");
@@ -2127,14 +2155,17 @@ mod old_look_tests {
         assert!(look.hover_glow);
         assert_eq!((look.color, look.alpha, look.border_width), ([10, 20, 30], 100, 2.0));
         assert_eq!((look.text_mode, look.item_hover, look.caption_lines, look.name_alpha, look.blur_bright), (0, 0, 2, 100, 0));
+        assert_eq!((look.blur_gray, look.caption_pos), (0, 0));
+        assert!(look.border_gradient.is_none() && look.name_color.is_none());
+        assert!(!look.gradient.as_ref().is_some_and(|g| g.wallpaper));
         assert!(look.sel_color.is_none() && look.border_hover_color.is_none() && look.day_look.is_none());
     }
 
     #[test]
     fn migration_clamps_odd_values_and_keeps_clear_or_solid_boxes() {
-        let mut clear = Fence { alpha: 0, gradient: Some(Gradient { color2: [0; 3], alpha2: 80, angle: 0 }), ..Fence::default() };
+        let mut clear = Fence { alpha: 0, gradient: Some(Gradient { color2: [0; 3], alpha2: 80, angle: 0, wallpaper: false }), ..Fence::default() };
         clear.blur = 200;
-        let solid = Fence { alpha: 255, gradient: Some(Gradient { color2: [0; 3], alpha2: 80, angle: 0 }), ..Fence::default() };
+        let solid = Fence { alpha: 255, gradient: Some(Gradient { color2: [0; 3], alpha2: 80, angle: 0, wallpaper: false }), ..Fence::default() };
         let mut l = Layout { fences: vec![clear, solid], ..Layout::default() };
         l.migrate_looks();
         assert_eq!(l.fences[0].blur, MAX_BLUR);
@@ -2162,5 +2193,25 @@ mod old_look_tests {
         // Without a chosen look nothing is swapped, and an unknown name is ignored.
         l.settings.night_look = Some("No such look".into());
         assert!(!l.sync_night_look(true));
+    }
+
+    #[test]
+    fn wallpaper_colour_is_asked_for_by_box_border_or_fade() {
+        let mut f = Fence::default();
+        assert!(!f.uses_wallpaper_colour());
+        f.gradient = Some(Gradient::default());
+        assert!(!f.uses_wallpaper_colour());
+        f.gradient = Some(Gradient { wallpaper: true, ..Gradient::default() });
+        assert!(f.uses_wallpaper_colour());
+        let b = Fence { wallpaper_border: true, ..Fence::default() };
+        assert!(b.uses_wallpaper_colour());
+    }
+
+    /// A fade saved before the fade could take the wallpaper's colour reads with that off.
+    #[test]
+    fn old_fade_has_no_wallpaper_colour() {
+        let g: Gradient = serde_json::from_str(r#"{"color2":[1,2,3],"alpha2":50,"angle":1}"#).expect("old fade");
+        assert!(!g.wallpaper);
+        assert_eq!((g.color2, g.alpha2, g.angle), ([1, 2, 3], 50, 1));
     }
 }

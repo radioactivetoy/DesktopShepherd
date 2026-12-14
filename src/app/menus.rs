@@ -259,8 +259,11 @@ pub(super) fn effect_options(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
         dirty = true;
     }
     if let Some(g) = fence.gradient.as_mut() {
+        // The fade can take the wallpaper's main colour behind the box instead of a colour of its own.
+        dirty |= check_row(ui, &mut g.wallpaper, t("Fade colour from the wallpaper"));
         let mut c = Color32::from_rgb(g.color2[0], g.color2[1], g.color2[2]);
-        if color_row(ui, "fade-colour", t("Fade colour…"), &mut c, false) {
+        let wallpaper_fade = g.wallpaper;
+        if ui.add_enabled_ui(!wallpaper_fade, |ui| color_row(ui, "fade-colour", t("Fade colour…"), &mut c, false)).inner {
             let [r, gg, b, _] = c.to_srgba_unmultiplied();
             g.color2 = [r, gg, b];
             dirty = true;
@@ -368,6 +371,27 @@ pub(super) fn icon_options(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
     if let Some(i) = pick_row(ui, t("Name lines"), &["1", "2", "3"], fence.caption_lines.clamp(1, 3) as usize - 1, 40.0) {
         fence.caption_lines = i as u8 + 1;
         dirty = true;
+    }
+    if let Some(i) = pick_row(ui, t("Name position"), &[t("Under the icon"), t("Right of the icon")], fence.caption_pos.min(1) as usize, 110.0) {
+        fence.caption_pos = i as u8;
+        dirty = true;
+    }
+    // Own colour for the names (else the box's text colour).
+    let [nr, ng, nb] = fence.name_color.unwrap_or(fence.text_color);
+    let mut name_c = Color32::from_rgb(nr, ng, nb);
+    if color_row(ui, "name-colour", t("Name colour…"), &mut name_c, false) {
+        let [r, g, b, _] = name_c.to_srgba_unmultiplied();
+        fence.name_color = Some([r, g, b]);
+        dirty = true;
+    }
+    if fence.name_color.is_some() {
+        ui.horizontal(|ui| {
+            ui.add_space(14.0);
+            if ui.button(t("Same as the text colour")).clicked() {
+                fence.name_color = None;
+                dirty = true;
+            }
+        });
     }
     let na = format!("{}%", fence.name_alpha);
     dirty |= slider_row(ui, t("Name opacity"), na, &mut |ui| ui.add(egui::Slider::new(&mut fence.name_alpha, 20..=100).show_value(false)).changed());
