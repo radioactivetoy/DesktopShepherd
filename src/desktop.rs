@@ -756,6 +756,58 @@ fn send_to_bottom_with(desk: Option<windows::Win32::Foundation::HWND>, hwnd: isi
     }
 }
 
+/// The box about to be carried goes to the front of the boxes and no further: just above the
+/// front-most other box, so still behind whatever is in front of that one. `send_to_bottom` is
+/// not enough for this: hidden windows of other programs can sit between the boxes, and it then
+/// puts the box under the ones above them.
+pub fn raise_above_boxes(hwnd: isize) {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::System::Threading::GetCurrentProcessId;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetClassNameW, GetTopWindow, GetWindow, GetWindowLongW, GetWindowThreadProcessId, IsWindowVisible, SetWindowPos, GWL_EXSTYLE, GW_HWNDNEXT, GW_HWNDPREV,
+            HWND_TOP, HWND_TOPMOST, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WS_EX_TOPMOST,
+        };
+        let me = GetCurrentProcessId();
+        let mut w = GetTopWindow(None).unwrap_or_default();
+        let mut guard = 0;
+        while !w.0.is_null() && guard < 4096 {
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(w, Some(&mut pid));
+            if pid == me && w.0 as isize != hwnd && IsWindowVisible(w).as_bool() {
+                let mut class = [0u16; 64];
+                let n = GetClassNameW(w, &mut class).max(0) as usize;
+                if String::from_utf16_lossy(&class[..n]) == "DesktopShepherdBox" {
+                    break;
+                }
+            }
+            w = GetWindow(w, GW_HWNDNEXT).unwrap_or_default();
+            guard += 1;
+        }
+        if w.0.is_null() {
+            return;
+        }
+        let above = GetWindow(w, GW_HWNDPREV).unwrap_or_default();
+        let after = if REVEAL.load(std::sync::atomic::Ordering::SeqCst) {
+            HWND_TOPMOST
+        } else if above.0 as isize == hwnd {
+            return;
+        } else if above.0.is_null() || (GetWindowLongW(above, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0) != 0 {
+            // Only always-on-top windows are above the front box.
+            HWND_TOP
+        } else {
+            above
+        };
+        let _ = SetWindowPos(HWND(hwnd as *mut _), after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+        crate::shadow::restack(hwnd);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+    }
+}
+
 /// True when the mouse is over another program's window (not the desktop, not one of ours):
 /// an icon dragged out of a box there is handed to that program (`droptarget::drag_out`).
 /// Click-through windows (our flying icon, shadows) are skipped by Windows itself.

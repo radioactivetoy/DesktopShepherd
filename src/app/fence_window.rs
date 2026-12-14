@@ -749,7 +749,7 @@ fn title_bar(
                 let snap = snap_targets(st, fence.id, 1.0);
                 // The box being moved goes to the top of the box stack (still behind every program's
                 // window), so it never slides under the other boxes while it is carried.
-                desktop::send_to_bottom(bh);
+                desktop::raise_above_boxes(bh);
                 crate::host::move_with_mouse(bh, (grab.0.round() as i32, grab.1.round() as i32), snap, followers);
             }
         }
