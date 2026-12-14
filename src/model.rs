@@ -624,6 +624,10 @@ pub struct Settings {
     pub look_keep_title_icon: bool,
     /// ... and keeps where its title is (top / side / hidden) and "title only on hover".
     pub look_keep_title_pos: bool,
+    /// The look every new box starts with (Personalize > "Use for new boxes"); None = the
+    /// program's own look. A Fence used only for its look fields.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_look: Option<Box<Fence>>,
 }
 
 impl Default for Settings {
@@ -670,6 +674,7 @@ impl Default for Settings {
             night_to: 7 * 60,
             look_keep_title_icon: false,
             look_keep_title_pos: false,
+            default_look: None,
         }
     }
 }
@@ -983,6 +988,15 @@ impl Layout {
             }
         }
         changed
+    }
+
+    /// A new box with the person's default look (if one is set), keeping the title placement
+    /// and symbol the caller chose for it.
+    pub fn with_default_look(&self, mut f: Fence) -> Fence {
+        if let Some(look) = &self.settings.default_look {
+            f.copy_look_keeping(look, true, true);
+        }
+        f
     }
 
     /// "Apply this look to all boxes": every other box gets the look of box `id`, keeping its own
@@ -1683,6 +1697,18 @@ mod move_tests {
             b.copy_look_keeping(&preset.look, true, true);
             assert_eq!((b.title_icon.as_str(), b.title_pos, b.title_align, b.title_on_hover), ("♪", TitlePos::Top, 1, false), "{}", preset.name);
         }
+    }
+
+    #[test]
+    fn new_boxes_get_the_default_look() {
+        let (own, look) = own_and_look();
+        let mut l = Layout::default();
+        let plain = l.with_default_look(own.clone());
+        assert_eq!(plain.color, own.color);
+        l.settings.default_look = Some(Box::new(look.clone()));
+        let b = l.with_default_look(Fence { id: 9, name: "N".into(), ..Fence::default() });
+        assert_eq!((b.color, b.alpha, b.corner), (look.color, look.alpha, look.corner));
+        assert_eq!((b.id, b.name.as_str()), (9, "N"));
     }
 
     fn three_boxes(keep_icon: bool, keep_pos: bool) -> Layout {

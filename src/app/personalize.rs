@@ -237,9 +237,21 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
             confirm_del = false;
         }
         ui.add_space(8.0);
-        if ui.button(t("Apply this look to all boxes")).clicked() {
+        if ui.button(t("Apply this look to all boxes")).on_hover_text(t("Gives every other box the look of this one")).clicked() {
             actions.push(Act::ApplyLookToAll(fence.id));
         }
+        if ui.button(t("Use this look for new boxes")).on_hover_text(t("Every box you make from now on starts with this look")).clicked() {
+            settings.default_look = Some(Box::new(LookPreset::from_fence("", fence).look));
+            dirty = true;
+        }
+        if settings.default_look.is_some() && ui.button(t("Back to the standard look")).on_hover_text(t("New boxes start with the program's own look again")).clicked() {
+            settings.default_look = None;
+            dirty = true;
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.add_space(12.0);
+        ui.label(egui::RichText::new(t("Changes below affect only this box. To give them to the other boxes, use \"Apply this look to all boxes\".")).size(12.0).color(crate::theme::soft()));
     });
     if saving {
         ui.horizontal(|ui| {
