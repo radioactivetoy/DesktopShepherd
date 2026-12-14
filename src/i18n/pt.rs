@@ -69,6 +69,8 @@ pub(super) static PT: &[(&str, &str)] = &[
     ("Back to the standard look", "Voltar ao aspeto padrão"),
     ("New boxes start with the program's own look again", "As caixas novas voltam a começar com o aspeto do programa"),
     ("Changes below affect only this box. To give them to the other boxes, use \"Apply this look to all boxes\".", "As alterações abaixo afetam só esta caixa. Para as dar às outras, use «Aplicar este aspeto a todas as caixas»."),
+    ("Set as default", "Definir como predefinido"),
+    ("Not the default", "Deixar de ser predefinido"),
     ("Apply this look to all boxes", "Aplicar este aspeto a todas as caixas"),
     ("When applying a look, keep each box's own:", "Ao aplicar um aspeto, manter em cada caixa o seu próprio:"),
     ("Title symbol", "Símbolo do título"),

@@ -69,6 +69,8 @@ pub(super) static CA: &[(&str, &str)] = &[
     ("Back to the standard look", "Torna a l'aspecte estàndard"),
     ("New boxes start with the program's own look again", "Les caixes noves tornen a començar amb l'aspecte del programa"),
     ("Changes below affect only this box. To give them to the other boxes, use \"Apply this look to all boxes\".", "Els canvis de sota només afecten aquesta caixa. Per donar-los a les altres, usa «Aplica aquest aspecte a totes les caixes»."),
+    ("Set as default", "Usa per defecte"),
+    ("Not the default", "Treu com a predeterminat"),
     ("Apply this look to all boxes", "Aplica aquest aspecte a totes les caixes"),
     ("When applying a look, keep each box's own:", "En aplicar un aspecte, mantén a cada caixa el seu propi:"),
     ("Title symbol", "Símbol del títol"),

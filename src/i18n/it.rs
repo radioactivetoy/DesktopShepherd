@@ -69,6 +69,8 @@ pub(super) static IT: &[(&str, &str)] = &[
     ("Back to the standard look", "Torna all'aspetto standard"),
     ("New boxes start with the program's own look again", "I nuovi riquadri tornano all'aspetto del programma"),
     ("Changes below affect only this box. To give them to the other boxes, use \"Apply this look to all boxes\".", "Le modifiche qui sotto riguardano solo questo riquadro. Per darle agli altri usa «Applica questo aspetto a tutti i riquadri»."),
+    ("Set as default", "Imposta come predefinito"),
+    ("Not the default", "Non più predefinito"),
     ("Apply this look to all boxes", "Applica questo aspetto a tutti i riquadri"),
     ("When applying a look, keep each box's own:", "Applicando un aspetto, mantieni per ogni riquadro il suo:"),
     ("Title symbol", "Simbolo del titolo"),

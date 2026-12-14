@@ -628,6 +628,8 @@ pub struct Settings {
     /// program's own look. A Fence used only for its look fields.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_look: Option<Box<Fence>>,
+    /// Name of the saved or built-in look `default_look` came from, to mark it in the list.
+    pub default_look_name: Option<String>,
 }
 
 impl Default for Settings {
@@ -675,6 +677,7 @@ impl Default for Settings {
             look_keep_title_icon: false,
             look_keep_title_pos: false,
             default_look: None,
+            default_look_name: None,
         }
     }
 }

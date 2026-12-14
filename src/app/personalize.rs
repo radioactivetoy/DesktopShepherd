@@ -26,8 +26,8 @@ fn apply_look_entry(fence: &mut Fence, builtin: &[crate::model::LookPreset], sav
 
 /// A small picture of a box with this look (colour, border, title line, icons, shadow) and its
 /// name under it; click to use it. Painted with the look's own colours on a neutral backdrop.
-fn look_swatch(ui: &mut egui::Ui, look: &Fence, name: &str, selected: bool) -> egui::Response {
-    let (r, resp) = ui.allocate_exact_size(Vec2::new(82.0, 70.0), Sense::click());
+fn look_swatch(ui: &mut egui::Ui, look: &Fence, name: &str, selected: bool, is_default: bool) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(82.0, 86.0), Sense::click());  // room for a two-line name
     let p = ui.painter_at(r);
     // A neutral "wallpaper" under the box, so glass and transparency read.
     let pic = Rect::from_min_size(r.min, Vec2::new(r.width(), 50.0));
@@ -78,6 +78,12 @@ fn look_swatch(ui: &mut egui::Ui, look: &Fence, name: &str, selected: bool) -> e
         p.rect_stroke(pic, egui::CornerRadius::same(5), egui::Stroke::new(2.0_f32, accent()), egui::StrokeKind::Inside);
     } else if resp.hovered() {
         p.rect_stroke(pic, egui::CornerRadius::same(5), egui::Stroke::new(1.0_f32, crate::theme::text().linear_multiply(0.5)), egui::StrokeKind::Inside);
+    }
+    if is_default {
+        // A small accent pill in the corner marks the look new boxes start with.
+        let pill = Rect::from_min_size(Pos2::new(pic.max.x - 40.0, pic.min.y + 2.0), Vec2::new(38.0, 13.0));
+        p.rect_filled(pill, egui::CornerRadius::same(6), accent());
+        p.text(pill.center(), egui::Align2::CENTER_CENTER, t("Default"), FontId::proportional(9.0), Color32::WHITE);
     }
     let g = ui.painter().layout(name.to_string(), FontId::proportional(11.5), if selected { crate::theme::strong() } else { crate::theme::soft() }, r.width());
     ui.painter().galley(Pos2::new(r.center().x - g.size().x / 2.0, pic.max.y + 3.0), g, crate::theme::soft());
@@ -148,6 +154,10 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
         let mut renaming: bool = ui.data(|d| d.get_temp(egui::Id::new("preset-renaming"))).unwrap_or(false);
         let mut new_name: String = ui.data(|d| d.get_temp(egui::Id::new("preset-new-name"))).unwrap_or_default();
         let mut delete_own: Option<usize> = None;
+        let mut set_default: Option<usize> = None;
+        let mut clear_default = false;
+        let default_name = settings.default_look_name.clone();
+        let is_def = |n: &str| default_name.as_deref() == Some(n);
         let mut rename_own: Option<(usize, String)> = None;
         egui::popup_below_widget(ui, pop_id, &btn, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
             ui.set_width(5.0 * 86.0);
@@ -156,7 +166,7 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
             ui.horizontal_wrapped(|ui| {
                 for (i, preset) in builtin.iter().enumerate() {
                     let label = t(crate::model::BUILTIN_LOOK_NAMES.get(i).copied().unwrap_or(""));
-                    if look_swatch(ui, &preset.look, label, sel == Some(i)).clicked() {
+                    if look_swatch(ui, &preset.look, label, sel == Some(i), is_def(crate::model::BUILTIN_LOOK_NAMES.get(i).copied().unwrap_or(""))).clicked() {
                         picked = Some(i);
                     }
                 }
@@ -167,7 +177,7 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
                 ui.horizontal_wrapped(|ui| {
                     for (k, preset) in presets.iter().enumerate() {
                         let i = builtin.len() + k;
-                        if look_swatch(ui, &preset.look, &preset.name, sel == Some(i)).clicked() {
+                        if look_swatch(ui, &preset.look, &preset.name, sel == Some(i), is_def(&preset.name)).clicked() {
                             picked = Some(i);
                             renaming = false;
                             confirm_del = false;
@@ -192,6 +202,13 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
                             }
                         } else {
                             ui.label(egui::RichText::new(&presets[k].name).color(crate::theme::text()));
+                            if is_def(&presets[k].name) {
+                                if ui.button(t("Not the default")).on_hover_text(t("New boxes start with the program's own look again")).clicked() {
+                                    clear_default = true;
+                                }
+                            } else if ui.button(t("Set as default")).on_hover_text(t("Every box you make from now on starts with this look")).clicked() {
+                                set_default = Some(k);
+                            }
                             if ui.button(t("Rename")).clicked() {
                                 renaming = true;
                                 confirm_del = false;
@@ -215,7 +232,22 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
             sel = Some(i);
             dirty = true;
         }
+        if let Some(k) = set_default {
+            if let Some(p) = presets.get(k) {
+                settings.default_look = Some(Box::new(p.look.clone()));
+                settings.default_look_name = Some(p.name.clone());
+                dirty = true;
+            }
+        }
+        if clear_default {
+            settings.default_look = None;
+            settings.default_look_name = None;
+            dirty = true;
+        }
         if let Some((k, n)) = rename_own {
+            if settings.default_look_name.as_deref() == presets.get(k).map(|p| p.name.as_str()) {
+                settings.default_look_name = Some(n.clone());
+            }
             if let Some(p) = presets.get_mut(k) {
                 p.name = n;
                 dirty = true;
@@ -223,6 +255,9 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
         }
         if let Some(k) = delete_own {
             if k < presets.len() {
+                if settings.default_look_name.as_deref() == Some(presets[k].name.as_str()) {
+                    settings.default_look_name = None;
+                }
                 presets.remove(k);
                 sel = None;
                 dirty = true;
@@ -242,10 +277,12 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
         }
         if ui.button(t("Use this look for new boxes")).on_hover_text(t("Every box you make from now on starts with this look")).clicked() {
             settings.default_look = Some(Box::new(LookPreset::from_fence("", fence).look));
+            settings.default_look_name = None;
             dirty = true;
         }
         if settings.default_look.is_some() && ui.button(t("Back to the standard look")).on_hover_text(t("New boxes start with the program's own look again")).clicked() {
             settings.default_look = None;
+            settings.default_look_name = None;
             dirty = true;
         }
     });
@@ -265,6 +302,9 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
                 let p = LookPreset::from_fence(&clean, fence);
                 let at = match presets.iter().position(|q| q.name.eq_ignore_ascii_case(&clean)) {
                     Some(i) => {
+                        if settings.default_look_name.as_deref() == Some(clean.as_str()) {
+                            settings.default_look = Some(Box::new(p.look.clone()));
+                        }
                         presets[i] = p;
                         i
                     }
