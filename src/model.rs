@@ -194,7 +194,8 @@ pub struct Fence {
     pub bg_blur: bool,
     /// A soft glow along the border while the mouse is over the box.
     pub hover_glow: bool,
-    /// The wallpaper behind the box blurred by the program itself (acrylic look), instead of Windows' backdrop.
+    /// Old acrylic switch, no longer used: `Layout::fold_acrylic` turns it into the maximum Blur
+    /// when a saved layout is loaded. Kept only so old layouts still read.
     pub wall_blur: bool,
     /// Tab look: 0 underline (the original), 1 rounded, 2 pill.
     pub tab_style: u8,
@@ -447,7 +448,16 @@ impl Default for Fence {
     }
 }
 
+/// The Blur slider's top value: there the box shows the program's own steady blurred wallpaper
+/// (the old "acrylic" look) instead of Windows' live backdrop blur.
+pub const MAX_BLUR: u8 = 40;
+
 impl Fence {
+    /// True when the box shows the program's blurred wallpaper (Blur at its maximum).
+    pub fn uses_wall_blur(&self) -> bool {
+        self.blur >= MAX_BLUR
+    }
+
     /// Takes over another box's whole look (colours, glass, border, text, icon size and
     /// spacing, title and tab placement) — for "Apply this look to all boxes".
     pub fn copy_look_from(&mut self, o: &Fence) {
@@ -856,12 +866,11 @@ pub fn builtin_look_presets() -> Vec<LookPreset> {
     let acrylic = Fence {
         color: [22, 24, 32],
         alpha: 130,
-        blur: 0,
+        blur: MAX_BLUR,
         corner: 8.0,
         border_color: [255, 255, 255, 40],
         border_width: 1.0,
         texture: false,
-        wall_blur: true,
         ..base
     };
     [glass, solid_dark, minimal, light_frost, accent, paper, neon, soft_shadow, wallpaper, blueprint, glow_edge, dark_card, acrylic]
@@ -872,6 +881,21 @@ pub fn builtin_look_presets() -> Vec<LookPreset> {
 }
 
 impl Layout {
+    /// Old layouts had a separate acrylic switch (`wall_blur`); it is now the Blur slider at its
+    /// maximum. Boxes and saved looks that had it on get the maximum Blur. Run on every load.
+    pub fn fold_acrylic(&mut self) {
+        let fold = |f: &mut Fence| {
+            if f.wall_blur {
+                f.blur = MAX_BLUR;
+                f.wall_blur = false;
+            }
+        };
+        self.fences.iter_mut().for_each(fold);
+        for p in &mut self.look_presets {
+            fold(&mut p.look);
+        }
+    }
+
     /// The index of the group box `id` belongs to.
     pub fn group_index(&self, id: u64) -> Option<usize> {
         self.groups.iter().position(|g| g.members.contains(&id))
@@ -1700,6 +1724,28 @@ mod move_tests {
             b.copy_look_keeping(&preset.look, true, true);
             assert_eq!((b.title_icon.as_str(), b.title_pos, b.title_align, b.title_on_hover), ("♪", TitlePos::Top, 1, false), "{}", preset.name);
         }
+    }
+
+    #[test]
+    fn old_acrylic_switch_becomes_max_blur() {
+        let (mut own, _) = own_and_look();
+        own.blur = 10;
+        own.wall_blur = true;
+        let mut preset = LookPreset::from_fence("Old", &own);
+        preset.look.wall_blur = true;
+        let mut l = Layout { fences: vec![own], look_presets: vec![preset], ..Layout::default() };
+        l.fold_acrylic();
+        assert!(l.fences[0].uses_wall_blur() && !l.fences[0].wall_blur);
+        assert!(l.look_presets[0].look.uses_wall_blur());
+        // A box without the old switch keeps its blur.
+        let mut plain = Fence::default();
+        plain.blur = 12;
+        let mut l2 = Layout { fences: vec![plain], ..Layout::default() };
+        l2.fold_acrylic();
+        assert_eq!(l2.fences[0].blur, 12);
+        // The built-in Acrylic look is at the maximum.
+        let acrylic = builtin_look_presets().into_iter().find(|p| p.name == "Acrylic").unwrap();
+        assert!(acrylic.look.uses_wall_blur());
     }
 
     #[test]

@@ -397,7 +397,7 @@ fn tab_colour(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
     let alpha_pct = format!("{}%", (fence.alpha as f32 / 2.55).round());
     dirty |= slider_row(ui, t("Opacity"), alpha_pct, &mut |ui| ui.add(egui::Slider::new(&mut fence.alpha, 0..=255).show_value(false)).changed());
     let blur_txt = format!("{}", fence.blur);
-    dirty |= slider_row(ui, t("Blur"), blur_txt, &mut |ui| ui.add(egui::Slider::new(&mut fence.blur, 0..=40).show_value(false)).changed());
+    dirty |= slider_row(ui, t("Blur"), blur_txt, &mut |ui| ui.add(egui::Slider::new(&mut fence.blur, 0..=crate::model::MAX_BLUR).show_value(false)).on_hover_text(t("At the maximum, the box shows a steady frosted copy of the wallpaper (acrylic)")).changed());
     // The picture behind the icons is part of the same "Background" category.
     sep(ui);
     dirty |= picture_options(ui, fence);
@@ -446,7 +446,6 @@ fn tab_depth(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
     }
     dirty |= check_row(ui, &mut fence.raised, t("Raised look"));
     dirty |= check_row(ui, &mut fence.hover_glow, t("Glow on hover"));
-    dirty |= check_row(ui, &mut fence.wall_blur, t("Blurred wallpaper (acrylic)"));
     sep(ui);
     heading(ui, t("Effects"));
     dirty |= effect_options(ui, fence);
