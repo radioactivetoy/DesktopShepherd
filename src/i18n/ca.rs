@@ -818,4 +818,12 @@ pub(super) static CA: &[(&str, &str)] = &[
     ("Show all looks", "Mostra tots els aspectes"),
     ("Pick a look for this box. Make one the default for new boxes, or give this look to every box.", "Tria un aspecte per a aquesta caixa. Pots fer-ne un el predeterminat per a les caixes noves, o donar aquest aspecte a totes les caixes."),
     ("Looks", "Aspectes"),
+    ("sort by", "ordenar per"),
+    ("like the box", "com la caixa"),
+    ("Newest first", "Més recents primer"),
+    ("Oldest first", "Més antics primer"),
+    ("Biggest first", "Més grans primer"),
+    ("Smallest first", "Més petits primer"),
+    ("A to Z", "De l'A a la Z"),
+    ("Z to A", "De la Z a l'A"),
 ];

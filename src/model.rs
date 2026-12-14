@@ -1370,6 +1370,12 @@ pub struct CategoryRule {
     /// 0 = files and folders, 1 = files only, 2 = folders only.
     #[serde(default)]
     pub kind: u8,
+    /// How this search's tab is ordered: 0 = like the box, 1 name, 2 date modified, 3 size, 4 type.
+    #[serde(default)]
+    pub sort: u8,
+    /// Turns the order round (name Z to A, oldest first, smallest first). Only with `sort` 1..=4.
+    #[serde(default)]
+    pub sort_reverse: bool,
 }
 
 impl CategoryRule {

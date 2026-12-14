@@ -140,6 +140,29 @@ pub fn sort_items(v: &mut [DeskItem], sort: SortKind, open_counts: &HashMap<Stri
     }
 }
 
+/// Sorts one tab's items: by the rule's own order when it has one (name A to Z, newest first,
+/// biggest first, type A to Z; `sort_reverse` turns it round), else like the box.
+pub fn sort_for_rule(v: &mut [DeskItem], rule: Option<&crate::model::CategoryRule>, box_sort: SortKind, open_counts: &HashMap<String, u32>) {
+    match rule.filter(|r| (1..=4).contains(&r.sort)) {
+        Some(r) => {
+            let kind = match r.sort {
+                1 => SortKind::Name,
+                2 => SortKind::Modified,
+                3 => SortKind::Size,
+                _ => SortKind::Type,
+            };
+            sort_items(v, kind, open_counts);
+            if kind == SortKind::Size {
+                v.reverse(); // sort_items puts the smallest first; the rule's natural order is biggest first
+            }
+            if r.sort_reverse {
+                v.reverse();
+            }
+        }
+        None => sort_items(v, box_sort, open_counts),
+    }
+}
+
 /// A fingerprint of everything `visible_tabs` depends on for this box, to tell whether a
 /// result kept from an earlier frame is still right.
 pub fn tabs_key(fence: &Fence, desk: &DeskState) -> u64 {
@@ -172,7 +195,7 @@ pub fn tabs_key(fence: &Fence, desk: &DeskState) -> u64 {
     } else if fence.rule_tabs() {
         if let Some(rs) = &fence.categories {
             for r in rs {
-                (&r.name, &r.exts, &r.pattern, r.days, &r.target, r.min_mb, r.max_mb, r.kind).hash(&mut h);
+                (&r.name, &r.exts, &r.pattern, r.days, &r.target, r.min_mb, r.max_mb, r.kind, r.sort, r.sort_reverse).hash(&mut h);
             }
         }
     }
@@ -194,7 +217,7 @@ fn group_by_rules(fence: &Fence, desk: &DeskState, items: Vec<DeskItem>, empty_n
     let mut tabs = Vec::new();
     for name in order {
         if let Some(mut v) = by_tab.remove(&name) {
-            sort_items(&mut v, sort, desk.open_counts);
+            sort_for_rule(&mut v, rules.iter().find(|r| r.name == name), sort, desk.open_counts);
             tabs.push((name, v));
         }
     }
@@ -240,7 +263,7 @@ fn visible_tabs_plain(fence: &Fence, desk: &DeskState) -> Vec<(String, Vec<DeskI
         let sort = if fence.sort == SortKind::Manual { SortKind::Modified } else { fence.sort };
         let mut tabs = Vec::new();
         for (r, mut v) in rules.iter().zip(by_tab) {
-            sort_items(&mut v, sort, desk.open_counts);
+            sort_for_rule(&mut v, Some(r), sort, desk.open_counts);
             tabs.push((r.name.clone(), v));
         }
         if tabs.is_empty() {
@@ -1324,6 +1347,35 @@ mod kind_tab_tests {
     fn item(dir: &str, name: &str, ext: &str) -> (String, DeskItem) {
         let path = format!("{dir}\\{name}.{ext}");
         (path.to_lowercase(), DeskItem { path, name: name.into(), ext: ext.into(), is_dir: false, category: Category::Other, on_desktop: false, size: 0, modified: 0, hidden: false })
+    }
+
+    #[test]
+    fn a_rule_can_have_its_own_order() {
+        let mk = |n: &str, size: u64, modified: u64| {
+            let (_, mut it) = item("C:\\D", n, "txt");
+            it.size = size;
+            it.modified = modified;
+            it
+        };
+        let base = vec![mk("b", 20, 100), mk("a", 30, 300), mk("c", 10, 200)];
+        let names = |v: &[DeskItem]| v.iter().map(|i| i.name.clone()).collect::<Vec<_>>().join("");
+        let counts = HashMap::new();
+        let rule = |sort: u8, reverse: bool| crate::model::CategoryRule { name: "r".into(), sort, sort_reverse: reverse, ..Default::default() };
+        let run = |sort: u8, reverse: bool| {
+            let mut v = base.clone();
+            sort_for_rule(&mut v, Some(&rule(sort, reverse)), SortKind::Manual, &counts);
+            names(&v)
+        };
+        assert_eq!(run(1, false), "abc");
+        assert_eq!(run(1, true), "cba");
+        assert_eq!(run(2, false), "acb"); // newest first
+        assert_eq!(run(2, true), "bca");
+        assert_eq!(run(3, false), "abc"); // biggest first
+        assert_eq!(run(3, true), "cba");
+        // No own order: the box's order counts.
+        let mut v = base.clone();
+        sort_for_rule(&mut v, Some(&rule(0, true)), SortKind::Name, &counts);
+        assert_eq!(names(&v), "abc");
     }
 
     #[test]
