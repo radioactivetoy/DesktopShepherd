@@ -826,4 +826,7 @@ pub(super) static DE: &[(&str, &str)] = &[
     ("Smallest first", "Kleinste zuerst"),
     ("A to Z", "A bis Z"),
     ("Z to A", "Z bis A"),
+    ("Gap between boxes", "Abstand zwischen Boxen"),
+    ("Grid size", "Rastergröße"),
+    ("Save the layout now", "Anordnung jetzt speichern"),
 ];

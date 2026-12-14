@@ -826,4 +826,7 @@ pub(super) static IT: &[(&str, &str)] = &[
     ("Smallest first", "Più piccoli prima"),
     ("A to Z", "Dalla A alla Z"),
     ("Z to A", "Dalla Z alla A"),
+    ("Gap between boxes", "Spazio tra i riquadri"),
+    ("Grid size", "Dimensione della griglia"),
+    ("Save the layout now", "Salva ora la disposizione"),
 ];

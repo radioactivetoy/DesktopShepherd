@@ -46,34 +46,97 @@ pub(super) fn group_heading(ui: &mut egui::Ui, text: &str) {
     ui.add_space(5.0);
 }
 
-/// One card. `title` and `hint` are the texts (the search looks at them), `glyph` a Segoe Fluent
-/// icon character. `control` is drawn at the right edge; wide controls go in `row_below`.
+/// A card (a group of settings). Inside it every `row`, `toggle_row`, `choice_row`, `radio_row` and
+/// `note` is one line of the same card, separated by thin dividers; a card with nothing to show
+/// (the search hides every line) is not drawn at all. A row used outside a card makes its own.
+pub(super) fn section(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    let id = egui::Id::new("kit-lines");
+    if ui.data(|d| d.get_temp::<usize>(id)).is_some() {
+        add(ui); // already inside a card
+        return;
+    }
+    let mut prepared = card_frame().begin(ui);
+    prepared.content_ui.set_width(prepared.content_ui.available_width());
+    prepared.content_ui.spacing_mut().item_spacing.y = 0.0;
+    ui.data_mut(|d| d.insert_temp(id, 0usize));
+    add(&mut prepared.content_ui);
+    let lines = ui.data_mut(|d| d.remove_temp::<usize>(id)).unwrap_or(0);
+    if lines > 0 {
+        prepared.end(ui);
+        ui.add_space(8.0);
+    }
+}
+
+fn in_section(ui: &egui::Ui) -> bool {
+    ui.data(|d| d.get_temp::<usize>(egui::Id::new("kit-lines"))).is_some()
+}
+
+/// Counts a line in the open card; returns how many lines were there before.
+fn count_line(ui: &egui::Ui) -> usize {
+    let id = egui::Id::new("kit-lines");
+    ui.data_mut(|d| {
+        let n = d.get_temp::<usize>(id).unwrap_or(0);
+        d.insert_temp(id, n + 1);
+        n
+    })
+}
+
+const TEXT_X: f32 = 40.0;
+
+/// One line of a card. `title` and `hint` are the texts (the search looks at them), `glyph` a
+/// Segoe Fluent icon character (none: the text is simply indented, for a detail of the line
+/// above). `control` is drawn at the right edge, centred. Everything is centred on the line.
 pub(super) fn row(ui: &mut egui::Ui, glyph: Option<char>, title: &str, hint: Option<&str>, control: impl FnOnce(&mut egui::Ui)) {
     if !shown(ui.ctx(), &[title, hint.unwrap_or("")]) {
         return;
     }
-    card_frame().show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            glyph_box(ui, glyph);
-            let left = (ui.available_width() * 0.62).max(160.0);
-            ui.allocate_ui_with_layout(Vec2::new(left, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-                ui.set_width(left);
-                title_and_hint(ui, title, hint);
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), control);
-        });
-    });
-    ui.add_space(3.0);
+    if !in_section(ui) {
+        section(ui, |ui| row(ui, glyph, title, hint, control));
+        return;
+    }
+    let before = count_line(ui);
+    let w = ui.available_width();
+    let text_w = ((w - TEXT_X) * 0.62).max(160.0).min((w - TEXT_X - 8.0).max(60.0));
+    let painter = ui.painter().clone();
+    let tg = painter.layout(title.to_owned(), FontId::proportional(14.5), crate::theme::text(), text_w);
+    let hg = hint.map(|h| painter.layout(h.to_owned(), FontId::proportional(12.0), crate::theme::faint(), text_w));
+    let block = tg.size().y + hg.as_ref().map(|g| 3.0 + g.size().y).unwrap_or(0.0);
+    let height = block.max(24.0) + 20.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, height), Sense::hover());
+    if before > 0 {
+        painter.hline(rect.x_range(), rect.top(), egui::Stroke::new(1.0_f32, crate::theme::line()));
+    }
+    if let Some(g) = glyph {
+        painter.text(Pos2::new(rect.left() + 14.0, rect.center().y), egui::Align2::CENTER_CENTER, g, FontId::proportional(19.0), crate::theme::text());
+    }
+    let top = rect.center().y - block / 2.0;
+    let x = rect.left() + TEXT_X;
+    let title_h = tg.size().y;
+    painter.galley(Pos2::new(x, top), tg, crate::theme::text());
+    if let Some(g) = hg {
+        painter.galley(Pos2::new(x, top + title_h + 3.0), g, crate::theme::faint());
+    }
+    let area = egui::Rect::from_min_max(Pos2::new(x + text_w, rect.top()), rect.right_bottom());
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::right_to_left(egui::Align::Center)));
+    control(&mut child);
 }
 
-/// A small note under the cards (hidden while searching).
+/// A small note (hidden while searching). Inside a card it is a quiet line under the row above,
+/// lined up with the texts; outside, a plain label.
 pub(super) fn note(ui: &mut egui::Ui, text: &str, warn: bool) {
     if !query(ui.ctx()).is_empty() {
         return;
     }
     let c = if warn { crate::theme::warn() } else { crate::theme::faint() };
-    ui.label(egui::RichText::new(text).size(12.0).color(c));
+    if !in_section(ui) {
+        ui.label(egui::RichText::new(text).size(12.0).color(c));
+        return;
+    }
+    let before = count_line(ui);
+    let w = ui.available_width();
+    let g = ui.painter().layout(text.to_owned(), FontId::proportional(12.0), c, (w - TEXT_X).max(60.0));
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, g.size().y + if before == 0 { 20.0 } else { 12.0 }), Sense::hover());
+    ui.painter().galley(Pos2::new(rect.left() + TEXT_X, rect.center().y - g.size().y / 2.0 + if before == 0 { 0.0 } else { -2.0 }), g, c);
 }
 
 fn card_frame() -> egui::Frame {
@@ -81,21 +144,7 @@ fn card_frame() -> egui::Frame {
         .fill(crate::theme::card())
         .corner_radius(egui::CornerRadius::same(7))
         .stroke(egui::Stroke::new(1.0_f32, crate::theme::line()))
-        .inner_margin(egui::Margin::symmetric(14, 10))
-}
-
-fn glyph_box(ui: &mut egui::Ui, glyph: Option<char>) {
-    let (r, _) = ui.allocate_exact_size(Vec2::new(30.0, 21.0), Sense::hover());
-    if let Some(g) = glyph {
-        ui.painter().text(r.center() + Vec2::new(0.0, 11.0), egui::Align2::CENTER_CENTER, g, FontId::proportional(19.0), crate::theme::text());
-    }
-}
-
-fn title_and_hint(ui: &mut egui::Ui, title: &str, hint: Option<&str>) {
-    ui.label(egui::RichText::new(title).size(14.5).color(crate::theme::text()));
-    if let Some(h) = hint {
-        ui.label(egui::RichText::new(h).size(12.0).color(crate::theme::faint()));
-    }
+        .inner_margin(egui::Margin::symmetric(14, 0))
 }
 
 /// An on/off switch. Returns the response (`changed()` when flipped).
