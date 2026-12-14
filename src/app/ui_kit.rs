@@ -6,6 +6,7 @@
 use super::*;
 
 const SEARCH_KEY: &str = "settings-search";
+const GROUP_KEY: &str = "settings-group";
 
 /// What is typed in the "Find a setting" box (lower case, trimmed; empty = not searching).
 pub(super) fn query(ctx: &egui::Context) -> String {
@@ -26,7 +27,8 @@ pub(super) fn search_box(ui: &mut egui::Ui) {
 /// Whether a setting with these texts is shown now (always, unless a search is typed).
 pub(super) fn shown(ctx: &egui::Context, texts: &[&str]) -> bool {
     let q = query(ctx);
-    q.is_empty() || texts.iter().any(|t| t.to_lowercase().contains(&q))
+    let group = ctx.data(|d| d.get_temp::<String>(egui::Id::new(GROUP_KEY))).unwrap_or_default();
+    q.is_empty() || texts.iter().chain([&group.as_str()]).any(|t| t.to_lowercase().contains(&q))
 }
 
 /// The big title of a page.
@@ -44,6 +46,21 @@ pub(super) fn group_heading(ui: &mut egui::Ui, text: &str) {
     ui.add_space(12.0);
     ui.label(egui::RichText::new(text).size(15.0).strong().color(crate::theme::strong()));
     ui.add_space(5.0);
+}
+
+/// Names the group whose lines follow, so a search for the group ("sync") finds them; "" ends it.
+pub(super) fn search_group(ui: &egui::Ui, name: &str) {
+    ui.data_mut(|d| d.insert_temp(egui::Id::new(GROUP_KEY), name.to_string()));
+}
+
+/// A line that belongs to the one above (its value, such as the gap or grid size): no divider in
+/// between, so it reads as part of it. While searching it is an ordinary line.
+pub(super) fn detail_row(ui: &mut egui::Ui, title: &str, control: impl FnOnce(&mut egui::Ui)) {
+    let id = egui::Id::new("kit-detail");
+    let plain = query(ui.ctx()).is_empty(); // read first: asking inside data_mut would deadlock
+    ui.data_mut(|d| d.insert_temp(id, plain));
+    row(ui, None, title, None, control);
+    ui.data_mut(|d| d.remove::<bool>(id));
 }
 
 /// A card (a group of settings). Inside it every `row`, `toggle_row`, `choice_row`, `radio_row` and
@@ -82,6 +99,8 @@ fn count_line(ui: &egui::Ui) -> usize {
 }
 
 const TEXT_X: f32 = 40.0;
+/// One width for every drop-down of the settings.
+pub(super) const COMBO_W: f32 = 260.0;
 
 /// One line of a card. `title` and `hint` are the texts (the search looks at them), `glyph` a
 /// Segoe Fluent icon character (none: the text is simply indented, for a detail of the line
@@ -101,9 +120,10 @@ pub(super) fn row(ui: &mut egui::Ui, glyph: Option<char>, title: &str, hint: Opt
     let tg = painter.layout(title.to_owned(), FontId::proportional(14.5), crate::theme::text(), text_w);
     let hg = hint.map(|h| painter.layout(h.to_owned(), FontId::proportional(12.0), crate::theme::faint(), text_w));
     let block = tg.size().y + hg.as_ref().map(|g| 3.0 + g.size().y).unwrap_or(0.0);
-    let height = block.max(24.0) + 20.0;
+    let detail = ui.data(|d| d.get_temp::<bool>(egui::Id::new("kit-detail"))).unwrap_or(false);
+    let height = block.max(24.0) + if detail { 14.0 } else { 20.0 };
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, height), Sense::hover());
-    if before > 0 {
+    if before > 0 && !detail {
         painter.hline(rect.x_range(), rect.top(), egui::Stroke::new(1.0_f32, crate::theme::line()));
     }
     if let Some(g) = glyph {
@@ -204,7 +224,7 @@ pub(super) fn choice_row(ui: &mut egui::Ui, glyph: Option<char>, title: &str, hi
     let salt = (title, "choice");
     row(ui, glyph, title, hint, |ui| {
         let shown = options.get(*index).copied().unwrap_or("");
-        egui::ComboBox::from_id_salt(salt).selected_text(shown).width(190.0).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt(salt).selected_text(shown).width(COMBO_W).show_ui(ui, |ui| {
             for (i, name) in options.iter().enumerate() {
                 if ui.selectable_value(index, i, *name).changed() {
                     changed = true;

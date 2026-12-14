@@ -222,7 +222,7 @@ impl DeskApp {
                 for f in self.layout.fences.iter_mut() {
                     // A fixed size: in a grid, a text field otherwise keeps the column's first
                     // (tiny) width forever.
-                    dirty |= ui.add_sized([200.0, 26.0], egui::TextEdit::singleline(&mut f.name)).changed();
+                    dirty |= ui.add_sized([200.0, 26.0], egui::TextEdit::singleline(&mut f.name).vertical_align(egui::Align::Center)).changed();
                     let kind = match &f.widget {
                         Some(w) => t(widgets::find(&w.kind).map(|k| k.label).unwrap_or("Widget")).to_string(),
                         None if f.auto_sort => t("Auto-sort box").into(),
@@ -267,12 +267,15 @@ impl DeskApp {
     /// Settings > Broken shortcuts: finds desktop shortcuts whose program or file is gone (after
     /// uninstalling…) and sends the ticked ones to the Recycle Bin (Ctrl+Z brings them back).
     pub(super) fn broken_shortcuts_section(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(14.0);
-        ui.label(egui::RichText::new(t("Broken shortcuts")).size(15.0).color(crate::theme::soft()));
-        ui.label(egui::RichText::new(t("Shortcuts on the desktop whose program or file no longer exists. Shortcuts to network folders or to drives that aren't plugged in are never listed.")).size(12.0).color(crate::theme::faint()));
+        ui_kit::group_heading(ui, t("Broken shortcuts"));
+        ui_kit::section(ui, |ui| self.broken_shortcuts_lines(ui));
+    }
+
+    fn broken_shortcuts_lines(&mut self, ui: &mut egui::Ui) {
+        ui_kit::note(ui, t("Shortcuts on the desktop whose program or file no longer exists. Shortcuts to network folders or to drives that aren't plugged in are never listed."), false);
         let busy = self.broken_busy.load(std::sync::atomic::Ordering::SeqCst);
         let found = self.broken.lock().ok().and_then(|b| b.clone());
-        ui.horizontal(|ui| {
+        ui_kit::row(ui, None, "", None, |ui| {
             if ui.add_enabled(!busy, egui::Button::new(if busy { t("Looking…") } else { t("Look for broken shortcuts") })).clicked() {
                 let links: Vec<String> = self.items.values().filter(|it| it.on_desktop && it.ext == "lnk").map(|it| it.path.clone()).collect();
                 let out = self.broken.clone();
@@ -296,13 +299,17 @@ impl DeskApp {
         // Only those still on the desktop (some may have been removed meanwhile).
         let list: Vec<(String, String)> = list.into_iter().filter(|(p, _)| std::path::Path::new(p).exists()).collect();
         if list.is_empty() {
-            ui.label(egui::RichText::new(t("No broken shortcuts found.")).size(12.5).color(crate::theme::soft()));
+            ui_kit::note(ui, t("No broken shortcuts found."), false);
             return;
         }
         for (path, target) in &list {
             let name = std::path::Path::new(path).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
             let mut on = self.broken_ticked.contains(path);
-            if ui.checkbox(&mut on, &name).on_hover_text(tf("It points to {}, which no longer exists.", &[target])).changed() {
+            let mut flipped = false;
+            ui_kit::row(ui, None, &name, Some(&tf("It points to {}, which no longer exists.", &[target])), |ui| {
+                flipped = ui.checkbox(&mut on, "").changed();
+            });
+            if flipped {
                 if on {
                     self.broken_ticked.insert(path.clone());
                 } else {
@@ -310,7 +317,7 @@ impl DeskApp {
                 }
             }
         }
-        ui.horizontal(|ui| {
+        ui_kit::row(ui, None, "", None, |ui| {
             if ui.button(t("Tick all")).clicked() {
                 self.broken_ticked = list.iter().map(|(p, _)| p.clone()).collect();
             }
@@ -684,7 +691,7 @@ fn settings_general(ui: &mut egui::Ui, s: &mut crate::model::Settings, _view: &S
         let shown = |v: u8, name: &'static str| if v == 0 { crate::i18n::t(name) } else { name };
         let current = crate::i18n::CHOICES.iter().find(|(v, _)| *v == s.language).map(|(v, n)| shown(*v, n)).unwrap_or("");
         let mut picked = s.language;
-        egui::ComboBox::from_id_salt("language").selected_text(current).width(220.0).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("language").selected_text(current).width(ui_kit::COMBO_W).show_ui(ui, |ui| {
             for (v, name) in crate::i18n::CHOICES {
                 ui.selectable_value(&mut picked, *v, shown(*v, name));
             }
@@ -822,7 +829,7 @@ fn settings_appearance(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: 
     // A whole look for the evening hours, instead of only darkening the box.
     row(ui, Some('\u{E708}'), label("Look in the evening:"), Some(t("Every box wears this look in the evening hours and gets its own back in the morning; changes made to a box's look in the evening are replaced then.")), |ui| {
         let shown = s.night_look.as_deref().map(look_label).unwrap_or_else(|| t("Only darker (per box)").to_string());
-        egui::ComboBox::from_id_salt("night-look").selected_text(shown).width(190.0).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt("night-look").selected_text(shown).width(ui_kit::COMBO_W).show_ui(ui, |ui| {
             if ui.selectable_label(s.night_look.is_none(), t("Only darker (per box)")).clicked() && s.night_look.is_some() {
                 s.night_look = None;
                 dirty = true;
@@ -901,7 +908,7 @@ fn settings_desktop(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &Se
                 name_of(used_box)
             };
             ui.add_enabled_ui(!has_auto, |ui| {
-                egui::ComboBox::from_id_salt("default-box").selected_text(current).width(220.0).show_ui(ui, |ui| {
+                egui::ComboBox::from_id_salt("default-box").selected_text(current).width(ui_kit::COMBO_W).show_ui(ui, |ui| {
                     dirty |= ui.selectable_value(&mut s.default_box, None, t("The first box made")).changed();
                     for (id, name) in plain_boxes {
                         dirty |= ui.selectable_value(&mut s.default_box, Some(*id), name.as_str()).changed();
@@ -917,7 +924,7 @@ fn settings_desktop(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &Se
     dirty |= toggle_row(ui, Some('\u{E70D}'), t("Open rolled-up boxes while the mouse is over them"), None, &mut s.expand_on_hover);
     dirty |= toggle_row(ui, Some('\u{E706}'), t("Fade boxes while the mouse is away"), None, &mut s.fade_idle);
     if s.fade_idle {
-        row(ui, None, t("Fade strength and delay"), None, |ui| {
+        detail_row(ui, t("Fade strength and delay"), |ui| {
             dirty |= ui.add(egui::DragValue::new(&mut s.fade_delay).range(1..=60).suffix(" s")).changed();
             ui.label(t("after"));
             dirty |= ui.add(egui::Slider::new(&mut s.fade_opacity, 5..=90).suffix(" %")).changed();
@@ -926,13 +933,13 @@ fn settings_desktop(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &Se
     }
     dirty |= toggle_row(ui, Some('\u{E7C9}'), t("Snap boxes to each other and to the screen edges"), Some(t("Hold Alt while moving or resizing a box to place it freely.")), &mut s.snap);
     if s.snap {
-        row(ui, None, t("Gap between boxes"), None, |ui| {
+        detail_row(ui, t("Gap between boxes"), |ui| {
             dirty |= ui.add(egui::DragValue::new(&mut s.snap_gap).range(0.0..=40.0).speed(0.5).suffix(" pt")).changed();
         });
     }
     dirty |= toggle_row(ui, Some('\u{E80A}'), t("Also snap to a grid"), None, &mut s.snap_grid);
     if s.snap_grid {
-        row(ui, None, t("Grid size"), None, |ui| {
+        detail_row(ui, t("Grid size"), |ui| {
             dirty |= ui.add(egui::DragValue::new(&mut s.grid_size).range(4.0..=200.0).speed(1.0).suffix(" pt")).changed();
         });
     }
@@ -983,7 +990,7 @@ fn settings_monitors(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &S
         for key in view.setups.iter() {
             let here = *key == view.current_setup;
             row(ui, None, &format!("{}{key}", if here { "● " } else { "" }), None, |ui| {
-                if !here && ui.small_button(t("Forget")).clicked() {
+                if !here && ui.button(t("Forget")).clicked() {
                     forget = Some(key.clone());
                 }
             });
@@ -1075,6 +1082,7 @@ fn settings_sync(ui: &mut egui::Ui, s: &mut crate::model::Settings, _view: &Sett
     use ui_kit::*;
     let mut dirty = false;
     group_heading(ui, t("Sync"));
+    search_group(ui, t("Sync"));
     section(ui, |ui| match storage::sync_path() {
         Some(p) => {
             if toggle_row(ui, Some('\u{E753}'), t("Keep my boxes and settings in OneDrive (shared between my PCs)"), None, &mut s.sync_onedrive) {
@@ -1089,6 +1097,7 @@ fn settings_sync(ui: &mut egui::Ui, s: &mut crate::model::Settings, _view: &Sett
             row(ui, Some('\u{E753}'), t("OneDrive isn't set up on this PC."), None, |_| {});
         }
     });
+    search_group(ui, "");
     out.dirty |= dirty;
 }
 
@@ -1141,7 +1150,7 @@ fn settings_backups(ui: &mut egui::Ui, _s: &mut crate::model::Settings, view: &S
         for b in view.backups.iter().rev().filter(|b| !storage::is_snapshot(b)).take(10) {
             let name = b.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
             row(ui, None, &name, None, |ui| {
-                if view.persist && ui.small_button(t("Restore")).clicked() {
+                if view.persist && ui.button(t("Restore")).clicked() {
                     restore = Some(b.clone());
                 }
             });
@@ -1154,10 +1163,10 @@ fn settings_backups(ui: &mut egui::Ui, _s: &mut crate::model::Settings, view: &S
             note(ui, t("Save the layout under a name (for example \"Work\") and come back to it any time."), false);
             for b in view.backups.iter().filter(|b| storage::is_snapshot(b)) {
                 row(ui, None, &storage::snapshot_name(b), None, |ui| {
-                    if ui.small_button(t("Remove")).clicked() {
+                    if ui.button(t("Remove")).clicked() {
                         delete = Some(b.clone());
                     }
-                    if ui.small_button(t("Restore")).clicked() {
+                    if ui.button(t("Restore")).clicked() {
                         restore = Some(b.clone());
                     }
                 });
@@ -1168,7 +1177,8 @@ fn settings_backups(ui: &mut egui::Ui, _s: &mut crate::model::Settings, view: &S
                 if ui.add_enabled(!name.trim().is_empty(), egui::Button::new(t("Save snapshot"))).clicked() {
                     out.save_snapshot = Some(std::mem::take(&mut name));
                 }
-                ui.add_sized([180.0, 26.0], egui::TextEdit::singleline(&mut name).hint_text(t("snapshot name")));
+                let h = ui.spacing().interact_size.y.max(32.0); // as tall as the button beside it
+                ui.add_sized([180.0, h], egui::TextEdit::singleline(&mut name).vertical_align(egui::Align::Center).hint_text(t("snapshot name")));
             });
             ui.data_mut(|d| d.insert_temp(id, name));
         });
