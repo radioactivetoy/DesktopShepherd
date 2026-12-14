@@ -813,4 +813,6 @@ pub(super) static CA: &[(&str, &str)] = &[
     ("Smart box: each tab is a search through this folder and the folders inside it. A file shows in every tab whose conditions it meets; files that meet none are not shown.", "Caixa intel·ligent: cada pestanya és una cerca en aquesta carpeta i en les carpetes que conté. Un fitxer apareix a cada pestanya les condicions de la qual compleix; els que no en compleixen cap no es mostren."),
     ("Folders deep to look:", "Nivells de carpetes a mirar:"),
     ("Add search", "Afegeix cerca"),
+    ("Smart box", "Caixa intel·ligent"),
+    ("Takes 1 item now", "Ara pren 1 element"),
 ];

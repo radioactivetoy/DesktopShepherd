@@ -813,4 +813,6 @@ pub(super) static ES: &[(&str, &str)] = &[
     ("Smart box: each tab is a search through this folder and the folders inside it. A file shows in every tab whose conditions it meets; files that meet none are not shown.", "Caja inteligente: cada pestaña es una búsqueda en esta carpeta y en las carpetas que contiene. Un archivo aparece en cada pestaña cuyas condiciones cumple; los que no cumplen ninguna no se muestran."),
     ("Folders deep to look:", "Niveles de carpetas a mirar:"),
     ("Add search", "Añadir búsqueda"),
+    ("Smart box", "Caja inteligente"),
+    ("Takes 1 item now", "Ahora recoge 1 elemento"),
 ];

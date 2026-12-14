@@ -226,10 +226,11 @@ impl DeskApp {
                     let kind = match &f.widget {
                         Some(w) => t(widgets::find(&w.kind).map(|k| k.label).unwrap_or("Widget")).to_string(),
                         None if f.auto_sort => t("Auto-sort box").into(),
+                        None if f.smart.is_some() => t("Smart box").into(),
                         None => t("Box").into(),
                     };
                     ui.label(kind);
-                    if f.widget.is_some() {
+                    if f.widget.is_some() || f.smart.is_some() {
                         ui.label("—");
                     } else if f.auto_sort {
                         ui.label(tf("{} items", &[&unsorted]));
@@ -1233,7 +1234,11 @@ pub(super) fn rules_editor(ui: &mut egui::Ui, salt: &str, rules: &mut Vec<crate:
         });
         rects.push(row.response.rect.union(more.response.rect));
         if let Some(p) = preview.get(i) {
-            let text = if p.count == 0 { t("Takes nothing now").to_string() } else { tf("Takes {} items now", &[&p.count]) };
+            let text = match p.count {
+                0 => t("Takes nothing now").to_string(),
+                1 => t("Takes 1 item now").to_string(),
+                n => tf("Takes {} items now", &[&n]),
+            };
             ui.horizontal(|ui| {
                 ui.add_space(22.0);
                 let l = ui.label(egui::RichText::new(text).size(11.5).color(crate::theme::faint()));

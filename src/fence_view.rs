@@ -1048,6 +1048,24 @@ pub fn paint_tabs(painter: &egui::Painter, fence: &Fence, strip: Rect, names: &[
     let n = names.len().max(1) as f32;
     let mut rects = Vec::new();
     let font = FontId::new(fence.caption_size * scale, family(fence));
+    // Tabs along the top: each is at least the usual width and as wide as its name needs (a long
+    // name is not cut) while they all fit in the strip; when they don't, they share it.
+    let widths: Vec<f32> = if fence.tab_pos == TabPos::Top {
+        let inset = if fence.tab_style > 0 { 8.0 * scale } else { 0.0 };
+        let avail = (strip.width() - 2.0 * inset).max(1.0);
+        let base = (avail / n).min(if fence.tab_icons { 120.0 } else { 90.0 } * scale);
+        let icon_w = if fence.tab_icons { 14.0 * scale } else { 0.0 };
+        let mut w: Vec<f32> = names.iter().map(|nm| base.max(painter.layout_no_wrap(nm.clone(), font.clone(), Color32::WHITE).size().x + icon_w + 16.0 * scale)).collect();
+        let total: f32 = w.iter().sum();
+        if total > avail {
+            let k = avail / total;
+            w.iter_mut().for_each(|x| *x *= k);
+        }
+        w
+    } else {
+        Vec::new()
+    };
+    let mut x_acc = 0.0f32;
     for (i, name) in names.iter().enumerate() {
         let r = match fence.tab_pos {
             TabPos::Right => {
@@ -1059,10 +1077,12 @@ pub fn paint_tabs(painter: &egui::Painter, fence: &Fence, strip: Rect, names: &[
                 // and the line start and end together.
                 let inset = if fence.tab_style > 0 { 8.0 * scale } else { 0.0 };
                 let (x0, x1) = (strip.min.x + inset, strip.max.x - inset);
-                let w = ((x1 - x0) / n).min(if fence.tab_icons { 120.0 } else { 90.0 } * scale);
+                let w = widths.get(i).copied().unwrap_or(1.0);
                 // Right aligned: the group of tabs ends at the strip's right end.
-                let start = if fence.tab_align == 1 { x1 - w * names.len() as f32 } else { x0 };
-                Rect::from_min_size(Pos2::new(start + i as f32 * w, strip.min.y), Vec2::new(w, strip.height()))
+                let start = if fence.tab_align == 1 { x1 - widths.iter().sum::<f32>() } else { x0 };
+                let r = Rect::from_min_size(Pos2::new(start + x_acc, strip.min.y), Vec2::new(w, strip.height()));
+                x_acc += w;
+                r
             }
         };
         let active = i == sel;

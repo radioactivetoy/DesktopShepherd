@@ -813,4 +813,6 @@ pub(super) static DE: &[(&str, &str)] = &[
     ("Smart box: each tab is a search through this folder and the folders inside it. A file shows in every tab whose conditions it meets; files that meet none are not shown.", "Intelligente Box: Jeder Reiter ist eine Suche in diesem Ordner und seinen Unterordnern. Eine Datei erscheint in jedem Reiter, dessen Bedingungen sie erfüllt; Dateien ohne Treffer werden nicht angezeigt."),
     ("Folders deep to look:", "Ordnerebenen tief suchen:"),
     ("Add search", "Suche hinzufügen"),
+    ("Smart box", "Intelligente Box"),
+    ("Takes 1 item now", "Erfasst jetzt 1 Element"),
 ];
