@@ -411,7 +411,12 @@ pub(super) fn look_card(ui: &mut egui::Ui, look: &Fence, name: &str, selected: b
         p.circle_filled(radio, 4.0, accent());
     }
     let name_w = r.width() - 44.0 - if is_default { 52.0 } else { 0.0 };
-    let g = p.layout(name.to_string(), FontId::proportional(13.0), crate::theme::text(), name_w.max(40.0));
+    // One line: a name that does not fit ends with "…" (the whole name is in the tooltip).
+    let mut job = egui::text::LayoutJob::simple(name.to_string(), FontId::proportional(13.0), crate::theme::text(), name_w.max(40.0));
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    job.wrap.overflow_character = Some('…');
+    let g = p.layout_job(job);
     p.galley(Pos2::new(r.min.x + 30.0, radio.y - g.size().y.min(16.0) / 2.0 - 1.0), g, crate::theme::text());
     if is_default {
         let g = p.layout_no_wrap(t("Default").to_string(), FontId::proportional(10.0), Color32::WHITE);

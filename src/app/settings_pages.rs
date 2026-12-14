@@ -1018,7 +1018,7 @@ fn settings_auto_tabs(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &
             .color(crate::theme::faint())
             .size(12.0),
     );
-    dirty |= rules_editor(ui, "cats", &mut s.categories, &view.rule_items);
+    dirty |= rules_editor(ui, "cats", &mut s.categories, &view.rule_items, false);
     ui.horizontal(|ui| {
         if ui.button(t("Add tab rule")).clicked() {
             s.categories.push(crate::model::CategoryRule { name: t("New tab").into(), ..Default::default() });
@@ -1174,11 +1174,11 @@ struct RuleDrag(usize, egui::Id);
 /// file types, name pattern, age and Remove. Returns true when anything changed.
 /// `items`: the desktop items these rules would sort now, to show under each rule how many it
 /// takes (with the first names on hover).
-pub(super) fn rules_editor(ui: &mut egui::Ui, salt: &str, rules: &mut Vec<crate::model::CategoryRule>, items: &[&DeskItem]) -> bool {
+pub(super) fn rules_editor(ui: &mut egui::Ui, salt: &str, rules: &mut Vec<crate::model::CategoryRule>, items: &[&DeskItem], each: bool) -> bool {
     let mut dirty = false;
     let mut remove = None;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let preview = crate::model::rule_preview(rules, items.iter().copied(), now);
+    let preview = if each { crate::model::rule_preview_each(rules, items.iter().copied(), now) } else { crate::model::rule_preview(rules, items.iter().copied(), now) };
     let editor_id = egui::Id::new(("rules-editor", salt));
     let mut rects: Vec<egui::Rect> = Vec::with_capacity(rules.len());
     for (i, r) in rules.iter_mut().enumerate() {

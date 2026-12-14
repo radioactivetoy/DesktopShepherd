@@ -995,7 +995,7 @@ impl DeskApp {
                                     let rule_items: Vec<&DeskItem> = all_items.values().filter(|it| { let l = it.path.to_lowercase(); l.starts_with(&format!("{root_l}\\")) || l.starts_with(&format!("{root_l}/")) }).collect();
                                     let rules = fence.categories.get_or_insert_with(Vec::new);
                                     ui.add_space(4.0);
-                                    dirty |= rules_editor(ui, "box-rules", rules, &rule_items);
+                                    dirty |= rules_editor(ui, "box-rules", rules, &rule_items, true);
                                     if ui.button(t("Add search")).clicked() {
                                         rules.push(crate::model::CategoryRule { name: t("New tab").into(), kind: 1, ..Default::default() });
                                         dirty = true;
@@ -1021,7 +1021,7 @@ impl DeskApp {
                                 };
                                 if let Some(rules) = fence.categories.as_mut() {
                                     ui.add_space(4.0);
-                                    dirty |= rules_editor(ui, "box-rules", rules, &rule_items);
+                                    dirty |= rules_editor(ui, "box-rules", rules, &rule_items, false);
                                     ui.horizontal(|ui| {
                                         if ui.button(t("Add tab rule")).clicked() {
                                             rules.push(crate::model::CategoryRule { name: t("New tab").into(), ..Default::default() });

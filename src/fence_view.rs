@@ -498,10 +498,10 @@ fn paint_glass_edge(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f
     let n = rings[0].len() as u32;
     let mut mesh = egui::Mesh::default();
     for p in &rings[0] {
-        mesh.colored_vertex(*p, colour(*p, 235.0));
+        mesh.colored_vertex(*p, colour(*p, 190.0));
     }
     for p in &rings[1] {
-        mesh.colored_vertex(*p, colour(*p, 150.0));
+        mesh.colored_vertex(*p, colour(*p, 100.0));
     }
     for p in &rings[2] {
         mesh.colored_vertex(*p, Color32::TRANSPARENT);

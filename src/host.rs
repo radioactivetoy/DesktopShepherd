@@ -437,10 +437,11 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             DefWindowProcW(h, m, wp, lp)
         }
         WM_ACTIVATE => {
-            // Safety net: a box that became active is sent back just above the desktop (it keeps
-            // the keyboard; the move is asynchronous and never activates anything).
+            // Safety net: a box that became active goes back behind the programs' windows but stays in
+            // front of the other boxes (it keeps the keyboard; the move is asynchronous and never
+            // activates anything).
             if (wp.0 & 0xFFFF) != 0 && shared.lock().map(|s| s.is_box).unwrap_or(false) {
-                crate::desktop::send_to_bottom(h.0 as isize);
+                crate::desktop::raise_above_boxes(h.0 as isize);
             }
             DefWindowProcW(h, m, wp, lp)
         }

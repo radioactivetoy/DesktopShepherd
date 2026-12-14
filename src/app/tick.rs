@@ -773,7 +773,10 @@ impl DeskApp {
                 crate::model::CategoryRule { name: t("Changed this week").into(), days: 7, kind: 1, ..Default::default() },
                 crate::model::CategoryRule { name: t("Big files").into(), min_mb: 100, kind: 1, ..Default::default() },
             ];
-            let f = self.layout.with_default_look(Fence { id, rect, name, sort: SortKind::Modified, smart: Some(crate::model::SmartSpec { root: dir, depth }), categories: Some(rules), page, ..Fence::default() });
+            let mut f = self.layout.with_default_look(Fence { id, rect, name, sort: SortKind::Modified, smart: Some(crate::model::SmartSpec { root: dir, depth }), categories: Some(rules), page, ..Fence::default() });
+            // The searches have long names: title and tabs along the top, whatever the default look says.
+            f.title_pos = crate::model::TitlePos::Top;
+            f.tab_pos = crate::model::TabPos::Top;
             self.layout.fences.push(f);
             self.mark_dirty();
             self.refresh_watched_paths();

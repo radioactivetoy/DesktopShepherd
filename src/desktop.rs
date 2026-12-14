@@ -827,13 +827,18 @@ pub fn raise_above_boxes(hwnd: isize) {
             guard += 1;
         }
         if w.0.is_null() {
+            // No other box in the stack: the usual place (just above the desktop).
+            send_to_bottom(hwnd);
             return;
         }
-        let above = GetWindow(w, GW_HWNDPREV).unwrap_or_default();
+        let mut above = GetWindow(w, GW_HWNDPREV).unwrap_or_default();
+        // The box itself may sit right above the front box (or above everything, after it was
+        // activated): look past it.
+        if above.0 as isize == hwnd {
+            above = GetWindow(above, GW_HWNDPREV).unwrap_or_default();
+        }
         let after = if REVEAL.load(std::sync::atomic::Ordering::SeqCst) {
             HWND_TOPMOST
-        } else if above.0 as isize == hwnd {
-            return;
         } else if above.0.is_null() || (GetWindowLongW(above, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0) != 0 {
             // Only always-on-top windows are above the front box.
             HWND_TOP

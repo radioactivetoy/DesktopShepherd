@@ -979,11 +979,11 @@ pub fn builtin_look_presets() -> Vec<LookPreset> {
     // Frosted pale glass with a lit, translucent rim (brightest at the top left) and dark text.
     let bright_edge = Fence {
         color: [226, 244, 250],
-        alpha: 85,
+        alpha: 50,
         blur: 30,
         corner: 16.0,
-        border_color: [255, 255, 255, 255],
-        border_width: 1.5,
+        border_color: [255, 255, 255, 200],
+        border_width: 1.2,
         border_style: 4,
         text_color: [18, 40, 48],
         text_shadow: false,
@@ -1507,6 +1507,21 @@ pub fn rule_preview<'a>(rules: &[CategoryRule], items: impl IntoIterator<Item = 
     let mut out = vec![RulePreview::default(); rules.len()];
     for it in items {
         if let Some(i) = rule_index_for(it, rules, now) {
+            out[i].count += 1;
+            if out[i].sample.len() < 5 {
+                out[i].sample.push(it.name.clone());
+            }
+        }
+    }
+    out
+}
+
+/// Like `rule_preview`, but every rule counts all the items it takes (a smart box shows a file in each
+/// tab whose search it meets).
+pub fn rule_preview_each<'a>(rules: &[CategoryRule], items: impl IntoIterator<Item = &'a DeskItem>, now: u64) -> Vec<RulePreview> {
+    let mut out = vec![RulePreview::default(); rules.len()];
+    for it in items {
+        for i in rules_matching(it, rules, now) {
             out[i].count += 1;
             if out[i].sample.len() < 5 {
                 out[i].sample.push(it.name.clone());
