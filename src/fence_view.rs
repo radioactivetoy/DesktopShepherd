@@ -479,29 +479,29 @@ fn paint_gradient_border(painter: &egui::Painter, fence: &Fence, rect: Rect, sca
 fn paint_glass_edge(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f32, width: f32, base: Color32) {
     const N: usize = 10;
     let radii = scaled_radii(fence, scale);
-    let rim = width.clamp(1.0 * scale, 1.6 * scale);
-    let band = rim + 2.5 * scale;
+    let rim = width.clamp(1.3 * scale, 1.8 * scale);
+    let band = rim + 3.0 * scale;
     let limit = rect.width().min(rect.height()) / 2.0;
     let rings = [glow_ring(rect, radii, 0.0, N), glow_ring(rect, radii, rim.min(limit), N), glow_ring(rect, radii, band.min(limit), N)];
     // Light colours only: the border colour pushed towards white.
     let [r0, g0, b0, a0] = base.to_srgba_unmultiplied();
-    let mix = |c: u8| (c as f32 + (255.0 - c as f32) * 0.6).round() as u8;
+    let mix = |c: u8| (c as f32 + (255.0 - c as f32) * 0.9).round() as u8;
     let (lr, lg, lb) = (mix(r0), mix(g0), mix(b0));
     let strength = (a0 as f32 / 255.0).clamp(0.55, 1.0);
     // How lit a point is: 1 at the top left, fading towards the bottom right.
     let lit = |p: Pos2| {
         let ty = ((p.y - rect.min.y) / rect.height().max(1.0)).clamp(0.0, 1.0);
         let tx = ((p.x - rect.min.x) / rect.width().max(1.0)).clamp(0.0, 1.0);
-        (1.0 - 0.9 * ty - 0.3 * tx).clamp(0.08, 1.0)
+        (1.0 - 0.75 * ty - 0.25 * tx).clamp(0.25, 1.0)
     };
     let colour = |p: Pos2, peak: f32| Color32::from_rgba_unmultiplied(lr, lg, lb, (peak * strength * lit(p)).round().clamp(0.0, 255.0) as u8);
     let n = rings[0].len() as u32;
     let mut mesh = egui::Mesh::default();
     for p in &rings[0] {
-        mesh.colored_vertex(*p, colour(*p, 230.0));
+        mesh.colored_vertex(*p, colour(*p, 255.0));
     }
     for p in &rings[1] {
-        mesh.colored_vertex(*p, colour(*p, 60.0));
+        mesh.colored_vertex(*p, colour(*p, 90.0));
     }
     for p in &rings[2] {
         mesh.colored_vertex(*p, Color32::TRANSPARENT);
