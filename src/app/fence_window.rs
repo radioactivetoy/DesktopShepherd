@@ -806,6 +806,8 @@ fn title_bar(
         let c = crate::app::style::accent();
         painter.rect_filled(r, r.height() / 2.0, c.gamma_multiply(0.30));
         painter.rect_stroke(r, r.height() / 2.0, egui::Stroke::new(2.0_f32, c), egui::StrokeKind::Inside);
+        // The whole box gets an outline too: the box being carried can cover the title itself.
+        painter.rect_stroke(ctx.screen_rect(), fv::corner_cr(fence, 1.0, 0.0), egui::Stroke::new(3.0_f32, c), egui::StrokeKind::Inside);
     }
     dirty
 }

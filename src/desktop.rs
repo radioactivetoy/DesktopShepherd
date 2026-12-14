@@ -158,6 +158,13 @@ pub fn scan(extra: &[String]) -> HashMap<String, DeskItem> {
         }
     }
     for p in extra {
+        // "smart:<depth>:<folder>": a smart box searches this folder and the ones inside it.
+        if let Some(rest) = p.strip_prefix("smart:") {
+            if let Some((depth, dir)) = rest.split_once(':') {
+                scan_tree(Path::new(dir), depth.parse().unwrap_or(3), &mut out);
+            }
+            continue;
+        }
         // "dir:<folder>": a folder box's folder: list what is in it (not hidden, at most 2000).
         if let Some(dir) = p.strip_prefix("dir:") {
             let Ok(rd) = std::fs::read_dir(dir) else { continue };
@@ -185,6 +192,40 @@ pub fn scan(extra: &[String]) -> HashMap<String, DeskItem> {
         out.insert(it.path.to_lowercase(), it);
     }
     out
+}
+
+/// Most entries one smart box looks at, and most items it keeps (bounded time and memory).
+const SMART_VISIT_MAX: usize = 20_000;
+const SMART_KEEP_MAX: usize = 3_000;
+
+/// Lists the files and folders under `root`, down to `depth` levels (1 = just the folder itself),
+/// into `out`. Skips hidden entries and links (no loops), stops at the caps above.
+fn scan_tree(root: &Path, depth: u8, out: &mut HashMap<String, DeskItem>) {
+    let mut stack = vec![(root.to_path_buf(), 1u8)];
+    let (mut visited, mut kept) = (0usize, 0usize);
+    while let Some((dir, level)) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            visited += 1;
+            if visited > SMART_VISIT_MAX {
+                return;
+            }
+            let path = e.path();
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_symlink() || is_hidden(&path) {
+                continue;
+            }
+            if ft.is_dir() && level < depth.min(crate::model::SmartSpec::MAX_DEPTH) {
+                stack.push((path.clone(), level + 1));
+            }
+            if kept < SMART_KEEP_MAX {
+                if let Some(it) = item_from_path(&path) {
+                    out.entry(it.path.to_lowercase()).or_insert(it);
+                    kept += 1;
+                }
+            }
+        }
+    }
 }
 
 /// Opens a file, folder or shortcut the way a double-click on the desktop would, on its own
@@ -1735,7 +1776,7 @@ pub fn focus_desktop() {
 /// when one of them changes and returns false to stop. In between the thread sleeps inside
 /// Windows (change notifications), so watching costs no CPU. Every 4 s it also re-hides
 /// Windows' own desktop icons if Explorer showed them again.
-pub fn watch_folders(dirs: impl Fn() -> Vec<PathBuf> + Send + 'static, changed: impl Fn() -> bool + Send + 'static) {
+pub fn watch_folders(dirs: impl Fn() -> Vec<(PathBuf, bool)> + Send + 'static, changed: impl Fn() -> bool + Send + 'static) {
     #[cfg(windows)]
     {
         let spawned = std::thread::Builder::new().name("folder-watch".into()).spawn(move || unsafe {
@@ -1749,7 +1790,7 @@ pub fn watch_folders(dirs: impl Fn() -> Vec<PathBuf> + Send + 'static, changed: 
             // Names only: the reader compares just path and name (app.rs), so a write to a file that
             // is downloading or being edited (size / date changes) would wake it for nothing.
             let filter = FILE_NOTIFY_CHANGE(FILE_NOTIFY_CHANGE_FILE_NAME.0 | FILE_NOTIFY_CHANGE_DIR_NAME.0);
-            let mut watched: Vec<PathBuf> = Vec::new();
+            let mut watched: Vec<(PathBuf, bool)> = Vec::new();
             let mut handles: Vec<HANDLE> = Vec::new();
             let close_all = |hs: &mut Vec<HANDLE>| {
                 for h in hs.drain(..) {
@@ -1767,7 +1808,7 @@ pub fn watch_folders(dirs: impl Fn() -> Vec<PathBuf> + Send + 'static, changed: 
                     for d in &want {
                         // A folder that doesn't exist (yet) is just not watched; the scanner's
                         // once-a-minute read still covers it.
-                        match FindFirstChangeNotificationW(&HSTRING::from(d.as_os_str()), BOOL(0), filter) {
+                        match FindFirstChangeNotificationW(&HSTRING::from(d.0.as_os_str()), BOOL(d.1 as i32), filter) {
                             Ok(h) if !h.is_invalid() => handles.push(h),
                             _ => all_open = false,
                         }

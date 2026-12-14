@@ -124,6 +124,10 @@ pub struct Fence {
     pub icon_spacing: f32,
     /// A folder box: shows the live contents of this folder instead of its own tabs.
     pub folder: Option<String>,
+    /// A smart box: a live search through a folder and its subfolders; the tab rules (`categories`)
+    /// are the searches, one tab each, and only what a rule takes is shown.
+    #[serde(default)]
+    pub smart: Option<SmartSpec>,
     /// A folder box showing one of its subfolders now (opened by double-clicking it; Back returns).
     /// Not saved: after a restart the box shows its own folder again.
     #[serde(skip)]
@@ -318,7 +322,7 @@ impl Fence {
     /// True when this box's tabs come from the tab rules: an auto-sort box, or a folder box
     /// split by kind.
     pub fn rule_tabs(&self) -> bool {
-        self.auto_sort || (self.folder.is_some() && self.kind_tabs)
+        self.auto_sort || self.smart.is_some() || (self.folder.is_some() && self.kind_tabs)
     }
 
     /// A folder box can't also be a collector: older layouts that had both become "by kind".
@@ -334,6 +338,23 @@ impl Fence {
     pub fn rules<'a>(&'a self, default: &'a [CategoryRule]) -> &'a [CategoryRule] {
         self.categories.as_deref().unwrap_or(default)
     }
+}
+
+/// Where a smart box searches: this folder and the folders inside it, at most `depth` levels down.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub struct SmartSpec {
+    pub root: String,
+    #[serde(default = "default_smart_depth")]
+    pub depth: u8,
+}
+
+fn default_smart_depth() -> u8 {
+    3
+}
+
+impl SmartSpec {
+    /// Deepest level that can be asked for (the search stays cheap and bounded).
+    pub const MAX_DEPTH: u8 = 6;
 }
 
 /// Radius of each corner (top left, top right, bottom right, bottom left) for a box with corner
@@ -443,6 +464,7 @@ impl Default for Fence {
             show_captions: true,
             icon_spacing: 0.0,
             folder: None,
+            smart: None,
             browse: None,
             page: 0,
             overflow: 0,
@@ -1201,6 +1223,10 @@ impl Layout {
     /// Put an item into tab `tab` of box `to` (the tab is clamped; a box without tabs gets a
     /// "Main" tab). It first leaves every box that is not an auto-sort box.
     pub fn move_item(&mut self, path: &str, to: u64, tab: usize) {
+        // Nothing is moved into a smart box (it only shows what its searches find).
+        if self.fences.iter().any(|f| f.id == to && f.smart.is_some()) {
+            return;
+        }
         for f in &mut self.fences {
             if !f.auto_sort {
                 f.remove_item(path);
@@ -1664,6 +1690,20 @@ mod group_tests {
 
 #[cfg(test)]
 mod rule_tests {
+    #[test]
+    fn smart_box_saves_and_old_layouts_have_none() {
+        let f = Fence { smart: Some(SmartSpec { root: "C:\\Work".into(), depth: 4 }), ..Fence::default() };
+        let back: Fence = serde_json::from_str(&serde_json::to_string(&f).unwrap()).unwrap();
+        assert_eq!(back.smart, f.smart);
+        assert!(back.rule_tabs(), "a smart box sorts into the tabs of its searches");
+        let spec: SmartSpec = serde_json::from_str(r#"{"root":"D:\\x"}"#).unwrap();
+        assert_eq!(spec.depth, 3, "a missing depth is the default");
+        let mut v = serde_json::to_value(Fence::default()).unwrap();
+        v.as_object_mut().unwrap().remove("smart");
+        let old: Fence = serde_json::from_value(v).unwrap();
+        assert!(old.smart.is_none());
+    }
+
     use super::*;
 
     fn item(name: &str, ext: &str, days_old: u64) -> DeskItem {

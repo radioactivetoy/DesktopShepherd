@@ -683,6 +683,10 @@ fn fence_menu(ui: &mut egui::Ui, fence: &mut Fence, st: &mut UiState, page: &mut
                 actions.push(Act::NewFolderBox);
                 close = true;
             }
+            if row(ui, icon::SEARCH, t("Smart box…"), None, true).on_hover_text(t("A box that searches a folder and the folders inside it, live")).clicked() {
+                actions.push(Act::NewSmartBox);
+                close = true;
+            }
             sep(ui);
             for k in widgets::REGISTRY {
                 if row(ui, k.icon, &tf("{} widget", &[&t(k.label)]), None, true).clicked() {
@@ -709,6 +713,10 @@ fn create_menu(ui: &mut egui::Ui, actions: &mut Vec<Act>) -> bool {
     }
     if row(ui, icon::FOLDER, t("Folder box…"), None, true).clicked() {
         actions.push(Act::NewFolderBox);
+        close = true;
+    }
+    if row(ui, icon::SEARCH, t("Smart box…"), None, true).on_hover_text(t("A box that searches a folder and the folders inside it, live")).clicked() {
+        actions.push(Act::NewSmartBox);
         close = true;
     }
     sep(ui);

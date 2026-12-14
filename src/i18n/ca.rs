@@ -804,4 +804,13 @@ pub(super) static CA: &[(&str, &str)] = &[
     ("Report", "Informe"),
     ("Music", "Música"),
     ("The search looks through the settings pages, not the boxes, layout or sorting rules.", "La cerca recorre les pàgines d'ajustos, no les caixes, la disposició ni les regles d'ordre."),
+    ("Smart box…", "Caixa intel·ligent…"),
+    ("➕ New smart box…", "➕ Nova caixa intel·ligent…"),
+    ("A box that searches a folder and the folders inside it, live", "Una caixa que cerca en una carpeta i en les carpetes que conté, en viu"),
+    ("Choose the folder to search", "Tria la carpeta on cercar"),
+    ("Changed this week", "Canviats aquesta setmana"),
+    ("Big files", "Fitxers grans"),
+    ("Smart box: each tab is a search through this folder and the folders inside it. A file shows in the first tab whose conditions it meets; files that meet none are not shown.", "Caixa intel·ligent: cada pestanya és una cerca en aquesta carpeta i en les carpetes que conté. Un fitxer apareix a la primera pestanya les condicions de la qual compleix; els que no en compleixen cap no es mostren."),
+    ("Folders deep to look:", "Nivells de carpetes a mirar:"),
+    ("Add search", "Afegeix cerca"),
 ];

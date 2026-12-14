@@ -162,7 +162,10 @@ pub fn tabs_key(fence: &Fence, desk: &DeskState) -> u64 {
         }
         (sum, desk.open_counts.len()).hash(&mut h);
     }
-    if fence.folder.is_none() && !fence.auto_sort {
+    if let Some(sm) = &fence.smart {
+        (&sm.root, sm.depth).hash(&mut h);
+    }
+    if fence.folder.is_none() && !fence.auto_sort && fence.smart.is_none() {
         for t in &fence.tabs {
             (&t.name, &t.items).hash(&mut h);
         }
@@ -216,6 +219,34 @@ pub fn visible_tabs(fence: &Fence, desk: &DeskState) -> Vec<(String, Vec<DeskIte
 }
 
 fn visible_tabs_plain(fence: &Fence, desk: &DeskState) -> Vec<(String, Vec<DeskItem>)> {
+    if let Some(sm) = &fence.smart {
+        // A smart box: what lies under its folder and is taken by one of its searches (tab rules).
+        let root = sm.root.trim_end_matches(['\\', '/']).to_lowercase();
+        let prefix_a = format!("{root}\\");
+        let prefix_b = format!("{root}/");
+        let rules = fence.rules(desk.rules);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let mut by_tab: Vec<Vec<DeskItem>> = vec![Vec::new(); rules.len()];
+        for it in desk.items.values() {
+            let pl = it.path.to_lowercase();
+            if !(pl.starts_with(&prefix_a) || pl.starts_with(&prefix_b)) {
+                continue;
+            }
+            if let Some(i) = crate::model::rule_index_for(it, rules, now) {
+                by_tab[i].push(it.clone());
+            }
+        }
+        let sort = if fence.sort == SortKind::Manual { SortKind::Modified } else { fence.sort };
+        let mut tabs = Vec::new();
+        for (r, mut v) in rules.iter().zip(by_tab) {
+            sort_items(&mut v, sort, desk.open_counts);
+            tabs.push((r.name.clone(), v));
+        }
+        if tabs.is_empty() {
+            tabs.push((fence.name.clone(), vec![]));
+        }
+        return tabs;
+    }
     if let Some(dir) = fence.shown_folder() {
         // A folder box: whatever is in the folder (or the subfolder opened in it) right now.
         let dir_l = dir.trim_end_matches(['\\', '/']).to_lowercase();

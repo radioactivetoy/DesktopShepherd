@@ -163,6 +163,9 @@ impl DeskApp {
             if ui.button(t("➕ New folder box…")).on_hover_text(t("A box that shows what is in a folder, live")).clicked() {
                 self.actions.push(Act::NewFolderBox);
             }
+            if ui.button(t("➕ New smart box…")).on_hover_text(t("A box that searches a folder and the folders inside it, live")).clicked() {
+                self.actions.push(Act::NewSmartBox);
+            }
             ui.separator();
             ui.menu_button(tf("➕ Add widget  {}", &[&icon::DOWN]), |ui| {
                 ui.set_min_width(230.0);

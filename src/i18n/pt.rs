@@ -804,4 +804,13 @@ pub(super) static PT: &[(&str, &str)] = &[
     ("Report", "Relatório"),
     ("Music", "Música"),
     ("The search looks through the settings pages, not the boxes, layout or sorting rules.", "A pesquisa percorre as páginas de definições, não as caixas, a disposição nem as regras de ordenação."),
+    ("Smart box…", "Caixa inteligente…"),
+    ("➕ New smart box…", "➕ Nova caixa inteligente…"),
+    ("A box that searches a folder and the folders inside it, live", "Uma caixa que pesquisa uma pasta e as pastas dentro dela, em direto"),
+    ("Choose the folder to search", "Escolha a pasta a pesquisar"),
+    ("Changed this week", "Alterados esta semana"),
+    ("Big files", "Ficheiros grandes"),
+    ("Smart box: each tab is a search through this folder and the folders inside it. A file shows in the first tab whose conditions it meets; files that meet none are not shown.", "Caixa inteligente: cada separador é uma pesquisa nesta pasta e nas pastas dentro dela. Um ficheiro aparece no primeiro separador cujas condições cumpre; os que não cumprem nenhuma não são mostrados."),
+    ("Folders deep to look:", "Níveis de pastas a ver:"),
+    ("Add search", "Adicionar pesquisa"),
 ];

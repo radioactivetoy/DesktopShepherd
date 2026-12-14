@@ -969,7 +969,35 @@ impl DeskApp {
                                         dirty = true;
                                     }
                                 }
-                                if fence.rule_tabs() {
+                                if let Some(sm) = fence.smart.clone() {
+                                    ui.label(egui::RichText::new(t("Smart box: each tab is a search through this folder and the folders inside it. A file shows in the first tab whose conditions it meets; files that meet none are not shown.")).color(crate::theme::faint()).size(12.0));
+                                    ui.label(egui::RichText::new(sm.root.clone()).size(12.5).color(crate::theme::soft()));
+                                    let mut depth = sm.depth.clamp(1, crate::model::SmartSpec::MAX_DEPTH);
+                                    ui.horizontal(|ui| {
+                                        ui.label(t("Folders deep to look:"));
+                                        egui::ComboBox::from_id_salt("smart-depth").selected_text(depth.to_string()).width(60.0).show_ui(ui, |ui| {
+                                            for d in 1..=crate::model::SmartSpec::MAX_DEPTH {
+                                                ui.selectable_value(&mut depth, d, d.to_string());
+                                            }
+                                        });
+                                    });
+                                    if depth != sm.depth {
+                                        if let Some(s) = fence.smart.as_mut() {
+                                            s.depth = depth;
+                                        }
+                                        dirty = true;
+                                        actions.push(Act::RefreshWatched);
+                                    }
+                                    let root_l = sm.root.trim_end_matches(['\\', '/']).to_lowercase();
+                                    let rule_items: Vec<&DeskItem> = all_items.values().filter(|it| { let l = it.path.to_lowercase(); l.starts_with(&format!("{root_l}\\")) || l.starts_with(&format!("{root_l}/")) }).collect();
+                                    let rules = fence.categories.get_or_insert_with(Vec::new);
+                                    ui.add_space(4.0);
+                                    dirty |= rules_editor(ui, "box-rules", rules, &rule_items);
+                                    if ui.button(t("Add search")).clicked() {
+                                        rules.push(crate::model::CategoryRule { name: t("New tab").into(), kind: 1, ..Default::default() });
+                                        dirty = true;
+                                    }
+                                } else if fence.rule_tabs() {
                                 ui.label(egui::RichText::new(t("Each tab collects items by file type, name pattern (* and ?) and/or how recently they changed; the first matching rule wins. Drag the handle to change the order of the tabs. Folders and everything else get their own tabs.")).color(crate::theme::faint()).size(12.0));
                                 let own = fence.categories.is_some();
                                 if ui.radio(!own, t("Use the default tabs (set in Settings)")).clicked() && own {

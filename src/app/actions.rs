@@ -65,6 +65,10 @@ impl DeskApp {
 
     pub(super) fn act_drop_files(&mut self, paths: Vec<String>, to: u64, tab: usize, op: u8, folder: Option<String>) {
         // (`op`: 0 like the desktop, 1 move, 2 copy, 3 shortcut; see `drop_op_code`.)
+        // A smart box only shows search results: nothing is dropped into it.
+        if folder.is_none() && self.layout.fences.iter().any(|f| f.id == to && f.smart.is_some()) {
+            return;
+        }
         // Into a folder (a folder icon in a box, or a folder box): the folder shows them.
         #[cfg(windows)]
         if let Some(dir) = folder {
@@ -386,15 +390,16 @@ impl DeskApp {
         let _ = (from, path);
     }
 
-    pub(super) fn act_new_folder_box(&mut self) {
+    pub(super) fn act_new_folder_box(&mut self, smart: bool) {
         #[cfg(windows)]
         {
             let wake = self.scan_wake.clone();
             let picked = self.picked_folder.clone();
             let _ = std::thread::Builder::new().name("folder-picker".into()).spawn(move || {
-                if let Some(dir) = desktop::pick_folder("Choose a folder for the box") {
+                if let Some(dir) = desktop::pick_folder(if smart { "Choose the folder to search" } else { "Choose a folder for the box" }) {
                     if let Ok(mut p) = picked.lock() {
-                        *p = Some(dir);
+                        // A smart box is marked by a prefix no real folder path can have.
+                        *p = Some(if smart { format!("smart:{dir}") } else { dir });
                     }
                     let _ = wake.send(());
                     crate::runloop::wake_after(Duration::ZERO);

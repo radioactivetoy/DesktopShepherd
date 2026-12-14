@@ -160,6 +160,10 @@ enum Act {
     SetBoxHotkey(u64, u8),
     /// Pick a folder (Windows' folder picker, on its own thread) and make a folder box for it.
     NewFolderBox,
+    /// Pick a folder and make a smart box (a live search through it) for it.
+    NewSmartBox,
+    /// The folders boxes read changed (a smart box searches deeper): tell the reader.
+    RefreshWatched,
     /// Right-click on an item: Windows' own menu (and the other selected items with it), with
     /// DesktopShepherd' entries on top, shown by a helper process.
     ItemMenu { from: u64, path: String },
@@ -536,7 +540,7 @@ fn layout_fingerprint(layout: &Layout) -> (u64, bool) {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for f in &layout.fences {
-        (f.id, f.auto_sort, f.kind_tabs, f.widget.is_some(), &f.name, &f.folder, &f.browse, f.hide_when_empty).hash(&mut h);
+        (f.id, f.auto_sort, f.kind_tabs, f.widget.is_some(), &f.name, &f.folder, &f.browse, f.hide_when_empty, &f.smart).hash(&mut h);
         if let Some(rs) = &f.categories {
             for r in rs {
                 (&r.name, &r.exts, &r.pattern, r.days, &r.target, r.min_mb, r.max_mb, r.kind).hash(&mut h);
@@ -564,6 +568,7 @@ fn clean_paths(layout: &Layout) -> Vec<String> {
     let mut v: Vec<String> = layout.fences.iter().flat_map(|f| f.tabs.iter().flat_map(|t| t.items.iter().cloned())).collect();
     // Folder boxes: the scanner lists these folders too.
     v.extend(layout.fences.iter().filter_map(|f| f.shown_folder()).map(|d| format!("dir:{d}")));
+    v.extend(layout.fences.iter().filter_map(|f| f.smart.as_ref()).map(|s| format!("smart:{}:{}", s.depth, s.root)));
     v
 }
 
@@ -652,6 +657,8 @@ impl DeskApp {
                         Ok(f) => f,
                         Err(_) => continue,
                     };
+                    // A smart box reads whole folder trees: at most one read every 5 s while one exists.
+                    let has_smart = extras.iter().any(|p| p.starts_with("smart:"));
                     let mut keys: Vec<String> = found.iter().map(|(k, v)| format!("{k}|{}", v.name)).collect();
                     keys.sort();
                     if keys != last {
@@ -660,6 +667,9 @@ impl DeskApp {
                             break;
                         }
                         ctx.request_repaint();
+                    }
+                    if has_smart {
+                        std::thread::sleep(Duration::from_secs(5));
                     }
                 }
             });
@@ -672,9 +682,11 @@ impl DeskApp {
             let wake = wake_tx.clone();
             desktop::watch_folders(
                 move || {
-                    let mut dirs = desktop::desktop_dirs();
+                    let mut dirs: Vec<(std::path::PathBuf, bool)> = desktop::desktop_dirs().into_iter().map(|d| (d, false)).collect();
                     if let Ok(e) = extra.lock() {
-                        dirs.extend(e.iter().filter_map(|p| p.strip_prefix("dir:")).map(std::path::PathBuf::from));
+                        dirs.extend(e.iter().filter_map(|p| p.strip_prefix("dir:")).map(|d| (std::path::PathBuf::from(d), false)));
+                        // A smart box also hears about changes in the folders inside its folder.
+                        dirs.extend(e.iter().filter_map(|p| p.strip_prefix("smart:")).filter_map(|r| r.split_once(':')).map(|(_, d)| (std::path::PathBuf::from(d), true)));
                     }
                     dirs
                 },
@@ -974,7 +986,9 @@ impl DeskApp {
                 Act::RecycleFiles(paths) => self.act_recycle(paths),
                 Act::OpenWith { program, paths } => self.act_open_with(program, paths),
                 Act::PrepareMenu { from, path } => self.act_prepare_menu(from, path),
-                Act::NewFolderBox => self.act_new_folder_box(),
+                Act::NewFolderBox => self.act_new_folder_box(false),
+                Act::NewSmartBox => self.act_new_folder_box(true),
+                Act::RefreshWatched => self.refresh_watched_paths(),
                 Act::Personalize(id) => {
                     self.personalize = Some(id);
                     self.personalize_tab = personalize::PTab::Colour;
