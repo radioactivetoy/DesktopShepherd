@@ -438,7 +438,9 @@ pub fn paint_body_overlays(painter: &egui::Painter, fence: &Fence, rect: Rect, s
                 _ => v,
             }
         };
-        let col = |p: Pos2| Color32::from_rgba_unmultiplied(c2[0], c2[1], c2[2], (g.alpha2 as f32 * t_at(p)).round().clamp(0.0, 255.0) as u8);
+        // The fade follows the box's Opacity (at 0 % the box is clear glass and shows no fade).
+        let k = fence.alpha as f32 / 255.0;
+        let col = |p: Pos2| Color32::from_rgba_unmultiplied(c2[0], c2[1], c2[2], (g.alpha2 as f32 * k * t_at(p)).round().clamp(0.0, 255.0) as u8);
         let mut mesh = egui::Mesh::default();
         let c = rect.center();
         mesh.colored_vertex(c, col(c));
