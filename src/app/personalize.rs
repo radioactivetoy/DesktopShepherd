@@ -99,7 +99,6 @@ pub(super) enum PTab {
     Colour,
     Shape,
     Depth,
-    Picture,
     Title,
     Text,
     Icons,
@@ -350,7 +349,7 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
     dirty
 }
 
-/// Personalize > Colour: swatches, any colour, opacity, blur.
+/// Personalize > Background: swatches, any colour, opacity, blur.
 fn tab_colour(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
     let mut dirty = false;
     heading(ui, t("Colour"));
@@ -399,6 +398,9 @@ fn tab_colour(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
     dirty |= slider_row(ui, t("Opacity"), alpha_pct, &mut |ui| ui.add(egui::Slider::new(&mut fence.alpha, 0..=255).show_value(false)).changed());
     let blur_txt = format!("{}", fence.blur);
     dirty |= slider_row(ui, t("Blur"), blur_txt, &mut |ui| ui.add(egui::Slider::new(&mut fence.blur, 0..=40).show_value(false)).changed());
+    // The picture behind the icons is part of the same "Background" category.
+    sep(ui);
+    dirty |= picture_options(ui, fence);
     dirty
 }
 
@@ -553,7 +555,7 @@ fn tab_title(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
 /// Personalize > Text: colour, shadow, size and font.
 fn tab_text(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
     let mut dirty = false;
-    heading(ui, t("Text"));
+    heading(ui, t("Text and font"));
     let [r, g, b] = fence.text_color;
     let mut text = Color32::from_rgb(r, g, b);
     if color_row(ui, "text-colour", t("Text colour…"), &mut text, false) {
@@ -706,13 +708,12 @@ impl DeskApp {
                     .frame(egui::Frame::new().fill(crate::theme::bar()).inner_margin(8.0))
                     .show(pctx, |ui| {
                         let entries = [
-                            (PTab::Colour, t("Colour")),
+                            (PTab::Colour, t("Background")),
                             (PTab::Shape, t("Shape and border")),
                             (PTab::Depth, t("Depth and effects")),
-                            (PTab::Picture, t("Background picture")),
                             (PTab::Title, t("Title and tabs")),
-                            (PTab::Text, t("Text")),
-                            (PTab::Icons, t("Icons and view")),
+                            (PTab::Text, t("Text and font")),
+                            (PTab::Icons, t("Icons and layout")),
                             (PTab::Widget, t("Widget settings")),
                             (PTab::Kinds, t("Tabs by kind")),
                         ];
@@ -790,7 +791,6 @@ impl DeskApp {
                                     PTab::Colour => tab_colour(ui, fence),
                                     PTab::Shape => tab_shape(ui, fence),
                                     PTab::Depth => tab_depth(ui, fence),
-                                    PTab::Picture => picture_options(ui, fence),
                                     PTab::Title => tab_title(ui, fence),
                                     PTab::Text => tab_text(ui, fence),
                                     _ => tab_icons(ui, fence),

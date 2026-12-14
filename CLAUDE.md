@@ -148,7 +148,7 @@ smaller, so the debug build, which is opt-level 3, is fine for daily use.)
   sets `Fence.sort`), `detail_columns` hides size, then date, when narrow. Grouping only reorders the shown list:
   `fv::visible_tabs` calls `group_order` (stable, the sort or manual order applies inside a group), `TabsData.runs`
   (`group_runs`) tells the loop where headings go; `tabs_key` includes the grouping and, for date groups, today's date.
-  Pages-and-dots boxes (`overflow == 1`) show no groups (`grouping()`). Menus: `MenuPage::View` / `MenuPage::Group`; Personalize "Icons and view":
+  Pages-and-dots boxes (`overflow == 1`) show no groups (`grouping()`). Menus: `MenuPage::View` / `MenuPage::Group`; Personalize "Icons and layout":
   `tab_icons`. Pure functions with unit tests: `date_group`, `name_group`, `size_group`, `layout_grid`, `detail_columns`.
 - Built-in look gallery → `model::builtin_look_presets` / `BUILTIN_LOOK_NAMES` (defined in code, never saved) and `look_swatch` /
   `presets_row` in `src/app/personalize.rs` (clickable mini boxes; applying one keeps the box's own picture, `apply_look_entry`).
@@ -157,7 +157,7 @@ smaller, so the debug build, which is opt-level 3, is fine for daily use.)
   the pass loop in `src/app/boxes.rs`) makes the one texture per box in `UiState.box_pics` and frees it when the box is hidden / on another page /
   paused; drawn by `fence_layout::paint_box_picture` (rounded mesh, cover, dimmed by vertex colour); its average brightness (dim
   applied, `picture_brightness`) replaces the wallpaper reading for the box's adaptive text (`self.ink.pic`, see `src/app/boxes.rs`). Chooser:
-  `picture_options` (the "Background picture" category; file picker on its own thread, `boxpic::start_choose`).
+  `picture_options` (the lower part of the "Background" category, below colour, opacity and blur; file picker on its own thread, `boxpic::start_choose`).
 - Quick search → `src/search.rs` (ranking, unit tests) + `show_search` in `src/app/search_ui.rs`; the shortcut
   is in `runloop.rs` (`SEARCH_HOTKEYS`, `take_search_request`).
 - Drop shadow -> `src/shadow.rs`: separate click-through layered window under each box, only exists when `Fence.shadow` is on (synced from the box pass in `src/app/boxes.rs`, restacked in `desktop::send_to_bottom`). Per-box size and intensity: `Fence.shadow_size` /
