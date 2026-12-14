@@ -257,8 +257,8 @@ fn look_wall(ctx: &egui::Context) -> Option<(egui::TextureId, egui::TextureId, [
                 for y in y0..y1.min(p.h) {
                     for x in x0..x1.min(p.w) {
                         let o = (y * p.w + x) * 4;
-                        for c in 0..3 {
-                            s[c] += p.sharp[o + c] as u64;
+                        for (c, v) in s.iter_mut().enumerate() {
+                            *v += p.sharp[o + c] as u64;
                         }
                         n += 1;
                     }
