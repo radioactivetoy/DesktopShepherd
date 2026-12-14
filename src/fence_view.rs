@@ -473,45 +473,59 @@ fn paint_gradient_border(painter: &egui::Painter, fence: &Fence, rect: Rect, sca
     painter.add(egui::Shape::mesh(mesh));
 }
 
-/// The "glass" edge: a light, translucent rim that is brightest along the top and left (as if lit
-/// from above), with a soft bright band just inside it, like the thick edge of a pane of glass.
-/// It adds light over whatever the box shows there; the frosted glass itself comes from the box.
+/// The "glass" edge, drawn like the cut edge of a pane of crystal: a hairline of shadow on the very
+/// outside (so the pane separates from what is behind it), a thin bright specular line just inside
+/// it, and a short soft glow that fades into the glass. The light comes from the top left, with a
+/// weaker reflection from the bottom right; how bright a point is depends on which way the edge
+/// faces there (so corners catch the light as a curve, not as a straight gradient), and a faint
+/// minimum keeps the whole outline visible. One static mesh, no animation: nothing repaints for it.
 fn paint_glass_edge(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f32, width: f32, base: Color32) {
     const N: usize = 10;
     let radii = scaled_radii(fence, scale);
-    let rim = width.clamp(1.3 * scale, 1.8 * scale);
-    let band = rim + 3.0 * scale;
+    let hair = 0.9 * scale;
+    let rim = width.clamp(1.2 * scale, 1.8 * scale);
+    let band = 4.0 * scale;
     let limit = rect.width().min(rect.height()) / 2.0;
-    let rings = [glow_ring(rect, radii, 0.0, N), glow_ring(rect, radii, rim.min(limit), N), glow_ring(rect, radii, band.min(limit), N)];
-    // Light colours only: the border colour pushed towards white.
-    let [r0, g0, b0, a0] = base.to_srgba_unmultiplied();
-    let mix = |c: u8| (c as f32 + (255.0 - c as f32) * 0.9).round() as u8;
-    let (lr, lg, lb) = (mix(r0), mix(g0), mix(b0));
-    let strength = (a0 as f32 / 255.0).clamp(0.55, 1.0);
-    // How lit a point is: 1 at the top left, fading towards the bottom right.
-    let lit = |p: Pos2| {
-        let ty = ((p.y - rect.min.y) / rect.height().max(1.0)).clamp(0.0, 1.0);
-        let tx = ((p.x - rect.min.x) / rect.width().max(1.0)).clamp(0.0, 1.0);
-        (1.0 - 0.75 * ty - 0.25 * tx).clamp(0.25, 1.0)
+    let ring = |inset: f32| glow_ring(rect, radii, inset.min(limit), N);
+    let (r0, r1, r2, r3) = (ring(0.0), ring(hair), ring(hair + rim), ring(hair + rim + band));
+    // Light colours only: the border colour pushed almost to white.
+    let [cr, cg, cb, ca] = base.to_srgba_unmultiplied();
+    let mix = |c: u8| (c as f32 + (255.0 - c as f32) * 0.92).round() as u8;
+    let (lr, lg, lb) = (mix(cr), mix(cg), mix(cb));
+    let strength = (ca as f32 / 255.0).clamp(0.6, 1.0);
+    // Brightness (0.0 .. 1.0) of the edge at a point, from the way it faces (outward normal).
+    let light = |outer: Pos2, inner: Pos2| {
+        let n = (outer - inner).normalized();
+        let n = if n.x.is_finite() && n.y.is_finite() { n } else { egui::vec2(0.0, -1.0) };
+        let key = (n.dot(egui::vec2(-0.6, -0.8))).max(0.0).powf(1.6);
+        let back = (n.dot(egui::vec2(0.6, 0.8))).max(0.0).powf(2.0) * 0.5;
+        (0.22 + key + back).min(1.0)
     };
-    let colour = |p: Pos2, peak: f32| Color32::from_rgba_unmultiplied(lr, lg, lb, (peak * strength * lit(p)).round().clamp(0.0, 255.0) as u8);
-    let n = rings[0].len() as u32;
+    let n = r0.len() as u32;
     let mut mesh = egui::Mesh::default();
-    for p in &rings[0] {
-        mesh.colored_vertex(*p, colour(*p, 255.0));
-    }
-    for p in &rings[1] {
-        mesh.colored_vertex(*p, colour(*p, 90.0));
-    }
-    for p in &rings[2] {
-        mesh.colored_vertex(*p, Color32::TRANSPARENT);
-    }
-    for ring in 0..2u32 {
-        let (a, b) = (ring * n, (ring + 1) * n);
+    let mut add_ring = |pts: &[Pos2], col: &dyn Fn(usize) -> Color32| -> u32 {
+        let first = mesh.vertices.len() as u32;
+        for (i, p) in pts.iter().enumerate() {
+            mesh.colored_vertex(*p, col(i));
+        }
+        first
+    };
+    let shadow = Color32::from_black_alpha((90.0 * strength) as u8);
+    let spec = |i: usize, k: f32| {
+        let l = light(r1[i], r2[i]);
+        Color32::from_rgba_unmultiplied(lr, lg, lb, (255.0 * strength * l * k).round().clamp(0.0, 255.0) as u8)
+    };
+    let a0 = add_ring(&r0, &|_| shadow);
+    let a1 = add_ring(&r1, &|_| shadow);
+    let b1 = add_ring(&r1, &|i| spec(i, 1.0));
+    let b2 = add_ring(&r2, &|i| spec(i, 0.9));
+    let c2 = add_ring(&r2, &|i| spec(i, 0.30));
+    let c3 = add_ring(&r3, &|_| Color32::TRANSPARENT);
+    for (o, i) in [(a0, a1), (b1, b2), (c2, c3)] {
         for j in 0..n {
             let jn = (j + 1) % n;
-            mesh.add_triangle(a + j, a + jn, b + j);
-            mesh.add_triangle(a + jn, b + jn, b + j);
+            mesh.add_triangle(o + j, o + jn, i + j);
+            mesh.add_triangle(o + jn, i + jn, i + j);
         }
     }
     painter.add(egui::Shape::mesh(mesh));
