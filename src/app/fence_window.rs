@@ -593,7 +593,7 @@ fn paint_box_background(painter: &egui::Painter, fence: &Fence, st: &UiState, re
         // Only the border: Windows draws the glass, tint and rounded corners. Drawn on the very
         // edge, so no glass shows outside it.
         // Acrylic look: the program's own blurred wallpaper and the tint over it, under everything.
-        if fence.uses_wall_blur() && showing_full {
+        if fence.uses_wall_blur() {
             let px = [current.min.x * ppp, current.min.y * ppp, current.max.x * ppp, current.max.y * ppp];
             if crate::backdrop::paint_wall_blur(painter, fence, rect, px, &st.wall_blur, 1.0) {
                 fv::paint_tint(painter, fence, rect, 1.0);

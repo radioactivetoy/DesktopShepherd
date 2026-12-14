@@ -443,9 +443,7 @@ pub fn date_text(modified: u64) -> String {
 /// the name out (while it is being renamed in place).
 #[allow(clippy::too_many_arguments)]
 pub fn paint_row(painter: &egui::Painter, icons: &mut IconCache, item: &DeskItem, row: Rect, cols: &DetailCols, scale: f32, highlight: u8, style: &TextStyle, hot: bool, selected: bool, with_name: bool) {
-    if highlight > 0 {
-        painter.rect_filled(row.shrink2(Vec2::new(2.0 * scale, 1.0 * scale)), CornerRadius::same((4.0 * scale) as u8), if crate::ink::is_dark() { Color32::from_black_alpha(highlight) } else { Color32::from_white_alpha(highlight) });
-    }
+    crate::fence_view::paint_highlight(painter, row.shrink2(Vec2::new(2.0 * scale, 1.0 * scale)), (4.0 * scale) as u8, scale, highlight, style, selected);
     let icon = DETAILS_ICON * scale;
     let icon_rect = Rect::from_center_size(Pos2::new(row.min.x + 8.0 * scale + icon / 2.0, row.center().y), Vec2::splat(icon));
     let tint = if style.calm && !hot && !selected { Color32::from_rgba_unmultiplied(200, 200, 200, 210) } else { Color32::WHITE };

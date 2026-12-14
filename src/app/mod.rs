@@ -1017,6 +1017,7 @@ impl DeskApp {
         self.update_icon_sizes(cfg_changed);
         let colour_changed = self.refresh_colours();
         self.refresh_wallpaper_colours();
+        self.sync_night_look();
         self.sync_adaptive_text(colour_changed);
         self.refresh_theme(colour_changed);
         self.update_fonts(ctx, cfg_changed);

@@ -57,11 +57,52 @@ pub struct TextStyle {
     pub backing: bool,
     pub zoom: bool,
     pub calm: bool,
+    /// How an icon looks under the mouse (`Fence.item_hover`).
+    pub hover: u8,
+    /// Colour of the patch behind a selected icon (None = the usual veil).
+    pub sel: Option<Color32>,
+    /// Most lines of an icon's name.
+    pub lines: usize,
+    /// Opacity of the names, 0.2..1.
+    pub name_alpha: f32,
 }
 
 pub fn text_style(fence: &Fence) -> TextStyle {
     let [r, g, b] = ink_rgb(fence.text_color);
-    TextStyle { family: family(fence), color: Color32::from_rgb(r, g, b), shadow: fence.text_shadow, captions: fence.show_captions, size: fence.caption_size, backing: fence.name_backing, zoom: fence.hover_zoom, calm: fence.calm_icons }
+    TextStyle { family: family(fence), color: Color32::from_rgb(r, g, b), shadow: fence.text_shadow, captions: fence.show_captions, size: fence.caption_size, backing: fence.name_backing, zoom: fence.hover_zoom,
+        calm: fence.calm_icons,
+        hover: fence.item_hover,
+        sel: fence.sel_color.map(|[r, g, b]| Color32::from_rgba_unmultiplied(r, g, b, 120)),
+        lines: fence.caption_lines.clamp(1, 3) as usize,
+        name_alpha: (fence.name_alpha.clamp(20, 100) as f32) / 100.0,
+    }
+}
+
+/// The patch behind an icon or row that is selected or under the mouse (`highlight` is 50 for a
+/// selected one, 22 for one under the mouse, 0 for neither), in the box's chosen style.
+pub fn paint_highlight(painter: &egui::Painter, rect: Rect, radius: u8, scale: f32, highlight: u8, style: &TextStyle, selected: bool) {
+    if highlight == 0 {
+        return;
+    }
+    let cr = CornerRadius::same(radius);
+    let veil = if crate::ink::is_dark() { Color32::from_black_alpha(highlight) } else { Color32::from_white_alpha(highlight) };
+    if selected {
+        painter.rect_filled(rect, cr, style.sel.unwrap_or(veil));
+        return;
+    }
+    match style.hover {
+        1 => {
+            let y = rect.max.y - 1.5 * scale;
+            painter.line_segment([Pos2::new(rect.min.x + 6.0 * scale, y), Pos2::new(rect.max.x - 6.0 * scale, y)], Stroke::new(1.5 * scale, crate::ink::soft()));
+        }
+        2 => {
+            painter.rect_stroke(rect, cr, Stroke::new(1.0 * scale, crate::ink::soft().gamma_multiply(0.7)), egui::StrokeKind::Inside);
+        }
+        3 => {}
+        _ => {
+            painter.rect_filled(rect, cr, veil);
+        }
+    }
 }
 
 /// Everything about the desktop a box needs to draw itself.
@@ -212,10 +253,10 @@ fn visible_tabs_plain(fence: &Fence, desk: &DeskState) -> Vec<(String, Vec<DeskI
 pub fn cell_size(fence: &Fence, spacing: (f32, f32)) -> Vec2 {
     let icon = fence.icon_size as f32;
     // Horizontal pitch = the box's own spacing, or Windows desktop icon spacing (75 px by
-    // default); vertical pitch fits the icon plus two lines of caption (≈100 px at 48 px icons
+    // default); vertical pitch fits the icon plus the lines of caption (two by default) (≈100 px at 48 px icons
     // and 12 pt text, measured on the original's layout picture), or just the icon without captions.
     let x = if fence.icon_spacing > 0.0 { fence.icon_spacing.max(icon + 8.0) } else { spacing.0.max(icon + 20.0) };
-    let y = if fence.show_captions { icon + 28.0 + 2.0 * fence.caption_size } else { icon + 16.0 };
+    let y = if fence.show_captions { icon + 28.0 + fence.caption_lines.clamp(1, 3) as f32 * fence.caption_size } else { icon + 16.0 };
     Vec2::new(x, y)
 }
 
@@ -418,10 +459,18 @@ fn glow_ring(r: Rect, radii: [f32; 4], inset: f32, n: usize) -> Vec<Pos2> {
 }
 
 /// The box's tint colour over what is behind it (used above the program's own blurred wallpaper;
-/// otherwise Windows draws the tint under the box).
+/// otherwise Windows draws the tint under the box). It is the tint the box pass worked out for this
+/// box (`ink::tint`: the wallpaper's colour when chosen, the night look), plus the acrylic
+/// brightness: a veil of black (darker) or white (lighter) between the wallpaper and the tint.
 pub fn paint_tint(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f32) {
-    let [r, g, b] = crate::ink::night_rgb(fence.color);
-    painter.rect_filled(rect, corner_cr(fence, scale, 0.0), Color32::from_rgba_unmultiplied(r, g, b, crate::ink::night_alpha(fence.alpha)));
+    let [r, g, b, a] = crate::ink::tint();
+    let cr = corner_cr(fence, scale, 0.0);
+    let k = fence.blur_bright.clamp(-100, 100) as i32;
+    if k != 0 {
+        let veil = if k < 0 { Color32::from_black_alpha((-k * 2) as u8) } else { Color32::from_white_alpha((k * 2 * 3 / 4) as u8) };
+        painter.rect_filled(rect, cr, veil);
+    }
+    painter.rect_filled(rect, cr, Color32::from_rgba_unmultiplied(r, g, b, a));
 }
 
 /// The optional colour fade and acrylic noise over the box body (on top of the glass tint).
@@ -456,7 +505,8 @@ pub fn paint_body_overlays(painter: &egui::Painter, fence: &Fence, rect: Rect, s
     if fence.texture {
         // Fainter on a see-through box (the backdrop's own texture shows there), full on a solid one.
         let k = 0.5 + 0.5 * (fence.alpha as f32 / 255.0);
-        paint_noise(painter, rect.shrink(1.0 * scale), (fence.texture_strength.min(100) as f32 * k).round() as u8, crate::ink::night_rgb(fence.color));
+        let [tr, tg, tb, _] = crate::ink::tint();
+        paint_noise(painter, rect.shrink(1.0 * scale), (fence.texture_strength.min(100) as f32 * k).round() as u8, [tr, tg, tb]);
     }
 }
 
@@ -668,6 +718,9 @@ pub fn border_stroke_h(fence: &Fence, scale: f32, hover: bool) -> Stroke {
         _ => crate::app::accent(),
     };
     let mut c = if accent { accent_colour } else { Color32::from_rgba_unmultiplied(br, bg, bb, ba) };
+    if let (true, false, Some([hr, hg, hb, ha])) = (hover, accent, fence.border_hover_color) {
+        c = Color32::from_rgba_unmultiplied(hr, hg, hb, ha);
+    }
     if hover && fence.hover_lift {
         let [r, g, b, a] = c.to_srgba_unmultiplied();
         let up = |v: u8| (v as f32 + (255.0 - v as f32) * 0.35).round() as u8;
@@ -972,11 +1025,11 @@ pub fn paint_tabs(painter: &egui::Painter, fence: &Fence, strip: Rect, names: &[
     rects
 }
 
-pub fn caption_galley(painter: &egui::Painter, text: &str, width: f32, font: FontId) -> std::sync::Arc<egui::Galley> {
+pub fn caption_galley(painter: &egui::Painter, text: &str, width: f32, font: FontId, lines: usize) -> std::sync::Arc<egui::Galley> {
     let mut job = LayoutJob::simple(text.to_string(), font, Color32::WHITE, width);
-    // Two lines at most, broken between words (a word too long for a whole line is still split);
-    // a name longer than that ends with "…".
-    job.wrap.max_rows = 2;
+    // One to three lines (two by default), broken between words (a word too long for a whole line is
+    // still split); a name longer than that ends with "…".
+    job.wrap.max_rows = lines.clamp(1, 3);
     job.wrap.break_anywhere = false;
     job.wrap.overflow_character = Some('…');
     job.halign = Align::Center;
@@ -986,9 +1039,7 @@ pub fn caption_galley(painter: &egui::Painter, text: &str, width: f32, font: Fon
 /// Paints one icon cell (icon + caption). Returns nothing; interaction is done by the caller.
 #[allow(clippy::too_many_arguments)]
 pub fn paint_item(painter: &egui::Painter, icons: &mut IconCache, item: &DeskItem, cell: Rect, icon: f32, scale: f32, highlight: u8, style: &TextStyle, hot: bool, selected: bool) {
-    if highlight > 0 {
-        painter.rect_filled(cell.shrink(2.0 * scale), CornerRadius::same((4.0 * scale) as u8), if crate::ink::is_dark() { Color32::from_black_alpha(highlight) } else { Color32::from_white_alpha(highlight) });
-    }
+    paint_highlight(painter, cell.shrink(2.0 * scale), (4.0 * scale) as u8, scale, highlight, style, selected);
     let icon_rect = Rect::from_center_size(Pos2::new(cell.center().x, cell.min.y + 6.0 * scale + icon / 2.0), Vec2::splat(icon));
     // Hover zoom: the icon under the mouse a little larger (the caption stays where it was).
     let draw_rect = if style.zoom && hot { Rect::from_center_size(icon_rect.center(), icon_rect.size() * 1.08) } else { icon_rect };
@@ -1012,7 +1063,7 @@ pub fn paint_item(painter: &egui::Painter, icons: &mut IconCache, item: &DeskIte
         return;
     }
     let font = FontId::new(style.size * scale, style.family.clone());
-    let galley = caption_galley(painter, &item.name, cell.width() - 4.0 * scale, font);
+    let galley = caption_galley(painter, &item.name, cell.width() - 4.0 * scale, font, style.lines);
     let pos = Pos2::new(cell.center().x, icon_rect.max.y + 4.0 * scale);
     let clip = painter.with_clip_rect(cell);
     if style.backing {
@@ -1024,7 +1075,7 @@ pub fn paint_item(painter: &egui::Painter, icons: &mut IconCache, item: &DeskIte
         clip.galley_with_override_text_color(pos + Vec2::splat(1.0 * scale.max(0.6)), galley.clone(), crate::ink::halo());
     }
     // The galley is laid out white: the colour is given here (the box's text colour, or dark ink).
-    clip.galley_with_override_text_color(pos, galley, style.color);
+    clip.galley_with_override_text_color(pos, galley, style.color.gamma_multiply(style.name_alpha));
 }
 
 /// Non-interactive drawing of a whole box at `rect` (used by the layout preview).

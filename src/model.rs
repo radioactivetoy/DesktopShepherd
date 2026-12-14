@@ -219,6 +219,24 @@ pub struct Fence {
     pub square_corners: u8,
     /// How much darker the box gets between the night times of Settings, 0..100 (0 = off).
     pub night_dim: u8,
+    /// Text colour mode: 0 follows Settings > Adaptive text, 1 always light text, 2 always dark text.
+    pub text_mode: u8,
+    /// How an icon looks while the mouse is over it: 0 soft patch (the original), 1 underline,
+    /// 2 outline, 3 none (a selected icon always shows).
+    pub item_hover: u8,
+    /// Colour of the patch behind selected icons (None = the usual white or black veil).
+    pub sel_color: Option<[u8; 3]>,
+    /// Most lines of an icon's name (1..3).
+    pub caption_lines: u8,
+    /// How opaque the icon names are, 20..100 %.
+    pub name_alpha: u8,
+    /// Acrylic look (Blur at the maximum): -100 darker .. +100 lighter wallpaper behind the tint.
+    pub blur_bright: i8,
+    /// Own border colour while the mouse is over the box (None = the usual one).
+    pub border_hover_color: Option<[u8; 4]>,
+    /// The box's look from the day, kept while the night look is on (None = not on).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub day_look: Option<Box<Fence>>,
     /// The box's own place, size and look from before it joined a group (None = not in one);
     /// they come back when it leaves.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -446,6 +464,14 @@ impl Default for Fence {
             border_style: 0,
             square_corners: 0,
             night_dim: 0,
+            text_mode: 0,
+            item_hover: 0,
+            sel_color: None,
+            caption_lines: 2,
+            name_alpha: 100,
+            blur_bright: 0,
+            border_hover_color: None,
+            day_look: None,
             before_group: None,
         }
     }
@@ -517,6 +543,13 @@ impl Fence {
         self.border_style = o.border_style;
         self.square_corners = o.square_corners;
         self.night_dim = o.night_dim;
+        self.text_mode = o.text_mode;
+        self.item_hover = o.item_hover;
+        self.sel_color = o.sel_color;
+        self.caption_lines = o.caption_lines;
+        self.name_alpha = o.name_alpha;
+        self.blur_bright = o.blur_bright;
+        self.border_hover_color = o.border_hover_color;
     }
 
     /// `copy_look_from`, but optionally keeping this box's own title symbol and / or its title
@@ -642,6 +675,9 @@ pub struct Settings {
     /// program's own look. A Fence used only for its look fields.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_look: Option<Box<Fence>>,
+    /// Name of a built-in or saved look every box wears between the night times (None = only the
+    /// darkening each box asks for). The day looks come back in the morning (`Fence.day_look`).
+    pub night_look: Option<String>,
     /// Name of the saved or built-in look `default_look` came from, to mark it in the list.
     pub default_look_name: Option<String>,
 }
@@ -691,6 +727,7 @@ impl Default for Settings {
             look_keep_title_icon: false,
             look_keep_title_pos: false,
             default_look: None,
+            night_look: None,
             default_look_name: None,
         }
     }
@@ -885,6 +922,29 @@ pub fn builtin_look_presets() -> Vec<LookPreset> {
 }
 
 impl Layout {
+    /// Version 4 of the saved layout: the look options that changed meaning since older versions,
+    /// for every box and every saved look. Run once, when a layout older than version 4 is loaded.
+    /// - The colour fade used to be drawn at its own strength whatever the box's Opacity; now it follows
+    ///   the Opacity, so the strength is raised to give the same fade as before.
+    /// - Blur above the slider's maximum (a damaged or hand-made file) is cut to it.
+    /// (The old acrylic switch is `fold_acrylic`; the old grain, a plain on/off, keeps its switch and
+    /// takes the default strength; every look option added later starts from its default.)
+    pub fn migrate_looks(&mut self) {
+        let fix = |f: &mut Fence| {
+            if let Some(g) = f.gradient.as_mut() {
+                if f.alpha > 0 && f.alpha < 255 {
+                    g.alpha2 = ((g.alpha2 as f32 * 255.0 / f.alpha as f32).round()).min(255.0) as u8;
+                }
+            }
+            f.blur = f.blur.min(MAX_BLUR);
+            f.texture_strength = f.texture_strength.min(100);
+        };
+        self.fences.iter_mut().for_each(fix);
+        for p in &mut self.look_presets {
+            fix(&mut p.look);
+        }
+    }
+
     /// Old layouts had a separate acrylic switch (`wall_blur`); it is now the Blur slider at its
     /// maximum. Boxes and saved looks that had it on get the maximum Blur. Run on every load.
     pub fn fold_acrylic(&mut self) {
@@ -898,6 +958,47 @@ impl Layout {
         for p in &mut self.look_presets {
             fold(&mut p.look);
         }
+    }
+
+    /// The look called `name`: one of the person's own, else a built-in one.
+    pub fn find_look(&self, name: &str) -> Option<Fence> {
+        self.look_presets
+            .iter()
+            .find(|p| p.name == name)
+            .map(|p| p.look.clone())
+            .or_else(|| builtin_look_presets().into_iter().find(|p| p.name == name).map(|p| p.look))
+    }
+
+    /// The night look (Settings): while it is night every box wears the chosen look (keeping its own
+    /// title symbol and placement), and its day look is kept in `day_look` and put back in the
+    /// morning. True when any box changed.
+    pub fn sync_night_look(&mut self, night: bool) -> bool {
+        // Nothing to do (the usual case, every pass): all boxes already are as they should be.
+        let on = night && self.settings.night_look.is_some();
+        if !self.fences.iter().any(|f| f.day_look.is_some() != on) {
+            return false;
+        }
+        let want = if on { self.settings.night_look.clone().and_then(|n| self.find_look(&n)) } else { None };
+        let mut changed = false;
+        for f in &mut self.fences {
+            match (&want, f.day_look.is_some()) {
+                (Some(look), false) => {
+                    let mut day = Fence::default();
+                    day.copy_look_from(f);
+                    f.day_look = Some(Box::new(day));
+                    f.copy_look_keeping(look, true, true);
+                    changed = true;
+                }
+                (None, true) => {
+                    if let Some(day) = f.day_look.take() {
+                        f.copy_look_keeping(&day, true, true);
+                    }
+                    changed = true;
+                }
+                _ => {}
+            }
+        }
+        changed
     }
 
     /// The index of the group box `id` belongs to.
@@ -1604,6 +1705,13 @@ mod move_tests {
         src.border_style = 3;
         src.square_corners = 0b0110;
         src.night_dim = 55;
+        src.text_mode = 2;
+        src.item_hover = 2;
+        src.sel_color = Some([1, 2, 3]);
+        src.caption_lines = 3;
+        src.name_alpha = 60;
+        src.blur_bright = -30;
+        src.border_hover_color = Some([4, 5, 6, 200]);
 
         let saved = serde_json::to_string(&LookPreset::from_fence("Mine", &src)).expect("save");
         let preset: LookPreset = serde_json::from_str(&saved).expect("load");
@@ -1989,5 +2097,70 @@ mod move_item_tests {
         l.fences = vec![boxed(1, false, &["x"])];
         l.move_item("x", 99, 0);
         assert!(l.fences[0].tabs[0].items.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod old_look_tests {
+    use super::*;
+
+    /// A look saved by an older version: only the fields that existed then.
+    const OLD_PRESET: &str = r#"{"name":"Old","look":{"color":[10,20,30],"alpha":100,"blur":40,"texture":true,
+        "wall_blur":true,"gradient":{"color2":[1,2,3],"alpha2":50,"angle":0},"hover_glow":true,"border_width":2.0}}"#;
+
+    #[test]
+    fn old_saved_look_loads_and_maps_every_changed_option() {
+        let p: LookPreset = serde_json::from_str(OLD_PRESET).expect("old preset reads");
+        let mut l = Layout { version: 3, look_presets: vec![p], ..Layout::default() };
+        l.fold_acrylic();
+        l.migrate_looks();
+        let look = &l.look_presets[0].look;
+        // The acrylic switch became the maximum Blur.
+        assert!(look.uses_wall_blur() && !look.wall_blur);
+        // The plain grain switch stays on and takes the default strength.
+        assert!(look.texture);
+        assert_eq!(look.texture_strength, Fence::default().texture_strength);
+        // The fade followed no Opacity before: its strength is raised so it looks the same (50 at
+        // opacity 100/255 becomes 128).
+        assert_eq!(look.gradient.as_ref().map(|g| g.alpha2), Some(128));
+        // Options that were already there are kept, new ones start from their defaults.
+        assert!(look.hover_glow);
+        assert_eq!((look.color, look.alpha, look.border_width), ([10, 20, 30], 100, 2.0));
+        assert_eq!((look.text_mode, look.item_hover, look.caption_lines, look.name_alpha, look.blur_bright), (0, 0, 2, 100, 0));
+        assert!(look.sel_color.is_none() && look.border_hover_color.is_none() && look.day_look.is_none());
+    }
+
+    #[test]
+    fn migration_clamps_odd_values_and_keeps_clear_or_solid_boxes() {
+        let mut clear = Fence { alpha: 0, gradient: Some(Gradient { color2: [0; 3], alpha2: 80, angle: 0 }), ..Fence::default() };
+        clear.blur = 200;
+        let solid = Fence { alpha: 255, gradient: Some(Gradient { color2: [0; 3], alpha2: 80, angle: 0 }), ..Fence::default() };
+        let mut l = Layout { fences: vec![clear, solid], ..Layout::default() };
+        l.migrate_looks();
+        assert_eq!(l.fences[0].blur, MAX_BLUR);
+        assert_eq!(l.fences[0].gradient.as_ref().map(|g| g.alpha2), Some(80));
+        assert_eq!(l.fences[1].gradient.as_ref().map(|g| g.alpha2), Some(80));
+    }
+
+    #[test]
+    fn night_look_swaps_in_and_back() {
+        let mut a = Fence { id: 1, name: "A".into(), color: [9, 9, 9], title_icon: "★".into(), ..Fence::default() };
+        a.corner = 3.0;
+        let mut l = Layout { fences: vec![a], ..Layout::default() };
+        l.settings.night_look = Some("Solid dark".into());
+        assert!(!l.sync_night_look(false), "by day nothing happens");
+        assert!(l.sync_night_look(true));
+        assert!(l.fences[0].day_look.is_some());
+        assert_eq!(l.fences[0].title_icon, "★", "keeps its own title symbol");
+        assert!(!l.sync_night_look(true), "already on");
+        let dark = l.find_look("Solid dark").unwrap();
+        assert_eq!(l.fences[0].color, dark.color);
+        assert!(l.sync_night_look(false));
+        assert!(l.fences[0].day_look.is_none());
+        assert_eq!((l.fences[0].color, l.fences[0].corner), ([9, 9, 9], 3.0));
+        assert_eq!(l.fences[0].name, "A");
+        // Without a chosen look nothing is swapped, and an unknown name is ignored.
+        l.settings.night_look = Some("No such look".into());
+        assert!(!l.sync_night_look(true));
     }
 }
