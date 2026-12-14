@@ -297,10 +297,6 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
             actions.push(Act::ApplyLookToAll(fence.id));
         }
     });
-    ui.horizontal(|ui| {
-        ui.add_space(12.0);
-        ui.label(egui::RichText::new(t("Changes here only affect this box.")).size(12.0).color(crate::theme::soft()));
-    });
     if saving {
         ui.horizontal(|ui| {
             ui.add_space(12.0);
@@ -676,7 +672,7 @@ impl DeskApp {
                         // One line, one size: "Personalize  Weather" (the box name softer).
                         let mut job = egui::text::LayoutJob::default();
                         let fmt = |c: Color32| egui::TextFormat { font_id: FontId::proportional(18.0), color: c, valign: Align::Center, ..Default::default() };
-                        job.append(t("Personalize"), 0.0, fmt(crate::theme::strong()));
+                        job.append(t("Personalizing box"), 0.0, fmt(crate::theme::strong()));
                         job.append(&fence.name, 12.0, fmt(crate::theme::soft()));
                         ui.label(job);
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
