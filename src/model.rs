@@ -979,11 +979,11 @@ pub fn builtin_look_presets() -> Vec<LookPreset> {
     // Frosted pale glass with a lit, translucent rim (brightest at the top left) and dark text.
     let bright_edge = Fence {
         color: [226, 244, 250],
-        alpha: 50,
+        alpha: 24,
         blur: 30,
         corner: 16.0,
-        border_color: [255, 255, 255, 200],
-        border_width: 1.2,
+        border_color: [255, 255, 255, 255],
+        border_width: 1.0,
         border_style: 4,
         text_color: [18, 40, 48],
         text_shadow: false,
