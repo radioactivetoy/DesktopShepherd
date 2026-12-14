@@ -87,7 +87,7 @@ fn card_frame() -> egui::Frame {
 fn glyph_box(ui: &mut egui::Ui, glyph: Option<char>) {
     let (r, _) = ui.allocate_exact_size(Vec2::new(30.0, 21.0), Sense::hover());
     if let Some(g) = glyph {
-        ui.painter().text(r.center() + Vec2::new(0.0, 3.0), egui::Align2::CENTER_CENTER, g, FontId::proportional(19.0), crate::theme::text());
+        ui.painter().text(r.center() + Vec2::new(0.0, 11.0), egui::Align2::CENTER_CENTER, g, FontId::proportional(19.0), crate::theme::text());
     }
 }
 
@@ -334,7 +334,7 @@ pub(super) fn look_card(ui: &mut egui::Ui, look: &Fence, name: &str, selected: b
         let a = f.alpha as f32 / 255.0;
         let t0 = if f.wallpaper_tint { [avg[0] / 2, avg[1] / 2, avg[2] / 2] } else { f.color };
         let lum = (0..3).map(|c| (t0[c] as f32 * a + avg[c] as f32 * (1.0 - a)) * [0.2126, 0.7152, 0.0722][c]).sum::<f32>() / 255.0;
-        crate::ink::set(lum > 0.6);
+        crate::ink::set(lum > 0.5);
     }
     let cr = fv::corner_cr(&f, scale, 0.0);
     let uv_of = |q: Pos2| Pos2::new(crop.min.x + (q.x - pic.min.x) / pic.width() * crop.width(), crop.min.y + (q.y - pic.min.y) / pic.height() * crop.height());
