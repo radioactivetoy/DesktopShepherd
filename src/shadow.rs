@@ -276,11 +276,12 @@ mod imp {
                         }
                         let a = if fi == 1 { ab[i] } else { sample(&ab, lw, lh, f, x, y) };
                         // The shadow is softened in the first few pixels next to the box, so on a light
-                        // wallpaper it does not read as a black border: about 15 % of its strength at the
-                        // edge, rising to full strength about 10 px out.
+                        // wallpaper it does not read as a black border: about 45 % of its strength at the
+                        // edge, rising smoothly to full strength 14 points out (a steeper dip showed as a light
+                        // halo between the box and the shadow).
                         let dist = rr_dist(x as f32 + 0.5, y as f32 + 0.5, cx, cy, ihx, ihy, ir).max(0.0);
-                        let t = (dist / 10.0).clamp(0.0, 1.0);
-                        let soften = 0.15 + 0.85 * t * t * (3.0 - 2.0 * t);
+                        let t = (dist / (14.0 * scale)).clamp(0.0, 1.0);
+                        let soften = 0.45 + 0.55 * t * t * (3.0 - 2.0 * t);
                         let a = (a * soften * (1.0 - inside)).clamp(0.0, 1.0);
                         // Black: premultiplied colour is zero.
                         px[i] = ((a * 255.0 + 0.5) as u32) << 24;
