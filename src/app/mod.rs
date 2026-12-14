@@ -76,6 +76,9 @@ pub(crate) mod panel_ids {
 
 use layout_plan::{bind_to_monitor, dedupe_items, default_layout, sanitize};
 use nav::nav_list;
+/// The saved looks, the default look and its name (what Personalize's Cancel puts back).
+type LookSnapshot = (Vec<crate::model::LookPreset>, Option<Box<Fence>>, Option<String>);
+
 use menus::{check_row, color_row, corner_toggles, effect_options, header_options, heading, hint, icon_options, pick_row, LABEL_W, sep, slider_row};
 pub(crate) use panel_ids::*;
 pub use style::{accent, TrayCmd};
@@ -366,7 +369,7 @@ pub struct DeskApp {
     /// The box as it was when Personalize opened (Cancel puts it back).
     personalize_before: Option<Fence>,
     /// The saved looks and the default look as they were when Personalize opened, for Cancel.
-    personalize_before_looks: Option<(Vec<crate::model::LookPreset>, Option<Box<Fence>>, Option<String>)>,
+    personalize_before_looks: Option<LookSnapshot>,
     /// Widget settings the Personalize window changed (Cancel undoes only these, not what was
     /// typed into the widget meanwhile, like a note's text).
     personalize_touched: HashSet<String>,

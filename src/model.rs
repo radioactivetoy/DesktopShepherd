@@ -924,11 +924,11 @@ pub fn builtin_look_presets() -> Vec<LookPreset> {
 impl Layout {
     /// Version 4 of the saved layout: the look options that changed meaning since older versions,
     /// for every box and every saved look. Run once, when a layout older than version 4 is loaded.
-    /// - The colour fade used to be drawn at its own strength whatever the box's Opacity; now it follows
-    ///   the Opacity, so the strength is raised to give the same fade as before.
-    /// - Blur above the slider's maximum (a damaged or hand-made file) is cut to it.
-    /// (The old acrylic switch is `fold_acrylic`; the old grain, a plain on/off, keeps its switch and
-    /// takes the default strength; every look option added later starts from its default.)
+    /// The colour fade used to be drawn at its own strength whatever the box's Opacity; now it follows
+    /// the Opacity, so the strength is raised to give the same fade as before. Blur above the
+    /// slider's maximum (a damaged or hand-made file) is cut to it. The old acrylic switch is
+    /// `fold_acrylic`; the old grain, a plain on/off, keeps its switch and takes the default
+    /// strength; every look option added later starts from its default.
     pub fn migrate_looks(&mut self) {
         let fix = |f: &mut Fence| {
             if let Some(g) = f.gradient.as_mut() {

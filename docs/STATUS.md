@@ -497,3 +497,19 @@ egui font atlases, and the icon textures.
   redrawn forced when visible again); other monitors keep running. A real full-screen app also gives back all global
   shortcuts (`runloop::set_hotkeys_paused`) and holds the toasts. Screen off (power-setting notice) or session locked
   (WTS notice) pauses all boxes. Log lines "paused: ..." / "resumed". Not yet checked live with a game.
+- New (2026-12-14): look and feel review. Fixed: the acrylic layer (Blur at its maximum) now uses the same tint as
+  glass boxes (`ink::set_tint` / `ink::tint`, so "Colour from the wallpaper", night look and the grain match) and also
+  draws on rolled-up boxes; Blur shows in % ("Acrylic" at the maximum) with an "Acrylic brightness" slider
+  (`Fence.blur_bright`); the presets list is remembered per box and shows "Custom look" after a hand edit; Cancel also
+  puts back saved looks and the default look; "Any colour" no longer has its own opacity (the Opacity slider does);
+  preset thumbnails show acrylic, fade, grain and glow. Rows that do nothing are greyed (title, tabs); the three hover
+  effects sit together under Effects. New: "Reset to default look", "Quick styles" for title and tabs
+  (`apply_header_style`), contrast warning with "Make it readable" (`text_hard_to_read`), "Text ink" Auto/Light/Dark per box
+  (`Fence.text_mode`), icon hover style / selection colour / name lines / name opacity (`item_hover`, `sel_color`,
+  `caption_lines`, `name_alpha`; `fence_view::paint_highlight`), border opacity and own border colour on hover,
+  font filter, corners up to 32, and a whole look for the evening hours (`Settings.night_look`, `Layout::sync_night_look`,
+  the day look is kept in `Fence.day_look` and put back in the morning).
+- Old saved looks: layout version 4 (`Layout::migrate_looks`, run from `sanitize` in `layout_plan.rs`): the colour fade
+  followed no opacity before, so its strength is raised to look the same; the old acrylic switch is `fold_acrylic`
+  (on every load); the old plain grain switch keeps its switch with the default strength; new look fields start from
+  their defaults (tests in `model.rs` `old_look_tests`).
