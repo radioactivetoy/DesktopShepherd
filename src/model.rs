@@ -184,6 +184,9 @@ pub struct Fence {
     /// A folder box split into tabs by kind (using the auto-sort tab rules). Folder boxes only.
     #[serde(default)]
     pub kind_tabs: bool,
+    /// The box hides itself while it holds nothing (and shows again when something arrives).
+    #[serde(default)]
+    pub hide_when_empty: bool,
     /// How the items are laid out: 0 icons, 1 details (a row per item: name, date modified, size).
     pub view: u8,
     /// Group the items under headings: 0 none, 1 type, 2 date modified, 3 name, 4 size.
@@ -459,6 +462,7 @@ impl Default for Fence {
             calm_icons: false,
             categories: None,
             kind_tabs: false,
+            hide_when_empty: false,
             view: 0,
             group_by: 0,
             bg_image: None,

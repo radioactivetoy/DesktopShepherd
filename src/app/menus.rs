@@ -429,6 +429,13 @@ fn fence_menu(ui: &mut egui::Ui, fence: &mut Fence, st: &mut UiState, page: &mut
                 dirty = true;
                 close = true;
             }
+            if fence.widget.is_none()
+                && row(ui, icon::REMOVE, t("Hide when empty"), fence.hide_when_empty.then_some(icon::CHECK), true).on_hover_text(t("The box disappears while it holds nothing, and comes back when something arrives")).clicked()
+            {
+                fence.hide_when_empty = !fence.hide_when_empty;
+                dirty = true;
+                close = true;
+            }
             sep(ui);
             if fence.widget.is_none() {
                 if sub(ui, icon::VIEW, t("View")) {

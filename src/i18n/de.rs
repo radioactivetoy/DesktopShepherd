@@ -777,4 +777,6 @@ pub(super) static DE: &[(&str, &str)] = &[
     ("Save the layout under a name (for example \"Work\") and come back to it any time.", "Speichere das Layout unter einem Namen (zum Beispiel „Arbeit“) und kehre jederzeit dazu zurück."),
     ("snapshot name", "Name des Schnappschusses"),
     ("Save snapshot", "Schnappschuss speichern"),
+    ("Hide when empty", "Ausblenden, wenn leer"),
+    ("The box disappears while it holds nothing, and comes back when something arrives", "Die Box verschwindet, solange sie leer ist, und kommt zurück, sobald etwas ankommt"),
 ];

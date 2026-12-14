@@ -272,6 +272,7 @@ impl DeskApp {
             }
         }
         let mut all = self.monitor_away.clone();
+        all.extend(self.empty_hidden.iter().copied());
         all.extend(self.layout.inactive_members());
         if all != self.away {
             self.away = all;
@@ -284,8 +285,9 @@ impl DeskApp {
     /// right spot when picked.
     pub(super) fn sync_groups(&mut self) {
         // Which boxes are hidden by a group may be out of date (a layout was loaded or restored).
-        if !self.layout.groups.is_empty() || self.away.len() != self.monitor_away.len() {
+        if !self.layout.groups.is_empty() || self.away.len() != self.monitor_away.len() + self.empty_hidden.len() {
             let mut expected = self.monitor_away.clone();
+            expected.extend(self.empty_hidden.iter().copied());
             expected.extend(self.layout.inactive_members());
             if expected != self.away {
                 self.update_away();

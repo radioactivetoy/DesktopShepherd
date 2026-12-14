@@ -423,6 +423,10 @@ pub struct DeskApp {
     /// The part of `away` that is boxes whose monitor isn't connected (the rest of `away` is
     /// boxes in a group that are not the one shown).
     monitor_away: HashSet<u64>,
+    /// Boxes with "Hide when empty" that hold nothing now (hidden like boxes of a missing monitor).
+    empty_hidden: HashSet<u64>,
+    /// The `desk_rev` the empty check last ran for.
+    empty_rev: u64,
     /// Boxes whose monitor isn't connected but that the person chose to show on the main screen
     /// for now (Layout page). Their monitor assignment is kept; cleared when monitors change.
     visiting: HashSet<u64>,
@@ -526,7 +530,7 @@ fn layout_fingerprint(layout: &Layout) -> (u64, bool) {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for f in &layout.fences {
-        (f.id, f.auto_sort, f.kind_tabs, f.widget.is_some(), &f.name, &f.folder, &f.browse).hash(&mut h);
+        (f.id, f.auto_sort, f.kind_tabs, f.widget.is_some(), &f.name, &f.folder, &f.browse, f.hide_when_empty).hash(&mut h);
         if let Some(rs) = &f.categories {
             for r in rs {
                 (&r.name, &r.exts, &r.pattern, r.days, &r.target, r.min_mb, r.max_mb, r.kind).hash(&mut h);
@@ -758,6 +762,8 @@ impl DeskApp {
             boxes_hidden: false,
             away: HashSet::new(),
             monitor_away: HashSet::new(),
+            empty_hidden: HashSet::new(),
+            empty_rev: 0,
             visiting: HashSet::new(),
             current_setup: String::new(),
             shown_for: None,

@@ -21,6 +21,21 @@ impl DeskApp {
             // Rules about where a shortcut points: look again when the background reader learned more.
             links_revision(&self.layout),
         );
+        // Boxes that hide themselves while empty: looked at only when what the boxes show changed.
+        if desk_rev != self.empty_rev {
+            self.empty_rev = desk_rev;
+            let wanted = self.layout.fences.iter().any(|f| f.hide_when_empty);
+            if wanted || !self.empty_hidden.is_empty() {
+                let empties: HashSet<u64> = {
+                    let d = DeskState { items: &self.items, claimed: &claimed, spacing: self.spacing, rules: &self.layout.settings.categories, open_counts: &self.layout.open_counts, rev: desk_rev };
+                    self.layout.fences.iter().filter(|f| f.hide_when_empty && f.widget.is_none()).filter(|f| crate::fence_view::visible_tabs(f, &d).iter().all(|(_, v)| v.is_empty())).map(|f| f.id).collect()
+                };
+                if empties != self.empty_hidden {
+                    self.empty_hidden = empties;
+                    self.update_away();
+                }
+            }
+        }
         let desk = DeskState { items: &self.items, claimed: &claimed, spacing: self.spacing, rules: &self.layout.settings.categories, open_counts: &self.layout.open_counts, rev: desk_rev };
         // DirectX boxes: Windows draws the glass, egui draws the contents with the GPU.
         #[cfg(windows)]
