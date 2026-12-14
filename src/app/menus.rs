@@ -244,6 +244,7 @@ pub(super) fn header_options(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
         }
     }
     dirty |= check_row(ui, &mut fence.title_on_hover, t("Show the title only when the mouse is over"));
+    dirty |= check_row(ui, &mut fence.title_hover_pill, t("Pill highlight and arrow when the mouse is over the title"));
     if fence.widget.is_none() {
         dirty |= check_row(ui, &mut fence.show_count, t("Number of items badge"));
     }

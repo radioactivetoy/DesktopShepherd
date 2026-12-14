@@ -58,40 +58,82 @@ impl DeskApp {
 
     pub(super) fn manager_contents(&mut self, ctx: &egui::Context) {
         {
-            egui::TopBottomPanel::top("mgr-top").frame(egui::Frame::new().fill(crate::theme::bar()).inner_margin(10.0)).show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    // The name and, smaller, the version, on one baseline (also in Settings > Updates).
-                    let mut job = egui::text::LayoutJob::default();
-                    job.append("DesktopShepherd", 0.0, egui::TextFormat { font_id: FontId::proportional(18.0), color: crate::theme::strong(), ..Default::default() });
-                    job.append(env!("CARGO_PKG_VERSION"), 8.0, egui::TextFormat { font_id: FontId::proportional(12.0), color: crate::theme::faint(), ..Default::default() });
-                    ui.label(job);
-                });
-            });
-            // The list of pages down the left side: the two big pages, then one entry per settings section.
-            egui::SidePanel::left("mgr-nav").resizable(false).exact_width(200.0).frame(egui::Frame::new().fill(crate::theme::bar()).inner_margin(8.0)).show(ctx, |ui| {
-                let items: [Option<(Page, &str)>; 12] = [
+            // The list of pages down the left side, under the name and the "Find a setting" box.
+            egui::SidePanel::left("mgr-nav").resizable(false).exact_width(230.0).frame(egui::Frame::new().fill(crate::theme::bar()).inner_margin(10.0)).show(ctx, |ui| {
+                // The name and, smaller, the version, on one baseline.
+                let mut job = egui::text::LayoutJob::default();
+                job.append("DesktopShepherd", 0.0, egui::TextFormat { font_id: FontId::proportional(18.0), color: crate::theme::strong(), ..Default::default() });
+                job.append(env!("CARGO_PKG_VERSION"), 8.0, egui::TextFormat { font_id: FontId::proportional(11.0), color: crate::theme::faint(), ..Default::default() });
+                ui.add_space(4.0);
+                ui.label(job);
+                ui.add_space(10.0);
+                ui_kit::search_box(ui);
+                ui.add_space(8.0);
+                let items: [Option<(Page, &str)>; 7] = [
                     Some((Page::Boxes, t("Boxes"))),
                     Some((Page::Layout, t("Layout"))),
-                    None,
                     Some((Page::General, t("General"))),
-                    Some((Page::Desktop, t("Desktop"))),
                     Some((Page::Monitors, t("Monitors"))),
-                    Some((Page::AutoTabs, t("Auto-sort tabs"))),
-                    Some((Page::Computer, t("Computer"))),
-                    Some((Page::Sync, t("Sync"))),
-                    Some((Page::Updates, t("Updates"))),
-                    Some((Page::Backups, t("Saved layouts"))),
-                    Some((Page::Broken, t("Broken shortcuts"))),
+                    Some((Page::AutoTabs, t("Sorting rules"))),
+                    Some((Page::Computer, t("Computer and sync"))),
+                    Some((Page::Updates, t("Updates and backups"))),
                 ];
-                nav_list(ui, &items, &mut self.page);
+                if nav_list(ui, &items, &mut self.page) {
+                    // Choosing a page leaves the search.
+                    ctx.data_mut(|d| d.insert_temp(egui::Id::new("settings-search"), String::new()));
+                }
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                    let counts = tf("Boxes: {} · Items: {}", &[&self.layout.fences.len(), &self.items.len()]);
+                    ui.label(egui::RichText::new(counts).size(11.5).color(crate::theme::faint()));
+                });
             });
-            egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::deep()).inner_margin(12.0)).show(ctx, |ui| {
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::deep()).inner_margin(egui::Margin { left: 24, right: 24, top: 14, bottom: 10 })).show(ctx, |ui| {
+                let searching = !ui_kit::query(ctx).is_empty();
+                if searching {
+                    ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                        ui_kit::page_title(ui, t("Search results"));
+                        self.page_settings(ui, Page::General);
+                        self.page_settings(ui, Page::Desktop);
+                        ui.add_space(10.0);
+                        ui.label(egui::RichText::new(t("The search looks through the General page for now.")).size(12.0).color(crate::theme::faint()));
+                    });
+                    return;
+                }
                 match self.page {
                     Page::Boxes => self.page_boxes(ui),
                     Page::Layout => self.page_layout(ui),
                     page => {
                         // Longer than the window: scroll.
-                        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| self.page_settings(ui, page));
+                        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                            match page {
+                                Page::General => {
+                                    ui_kit::page_title(ui, t("General"));
+                                    self.page_settings(ui, Page::General);
+                                    ui_kit::group_heading(ui, t("Desktop"));
+                                    self.page_settings(ui, Page::Desktop);
+                                }
+                                Page::Computer => {
+                                    ui_kit::page_title(ui, t("Computer and sync"));
+                                    self.page_settings(ui, Page::Computer);
+                                    self.page_settings(ui, Page::Sync);
+                                }
+                                Page::Updates => {
+                                    ui_kit::page_title(ui, t("Updates and backups"));
+                                    self.page_settings(ui, Page::Updates);
+                                    self.page_settings(ui, Page::Backups);
+                                    self.page_settings(ui, Page::Broken);
+                                }
+                                Page::AutoTabs => {
+                                    ui_kit::page_title(ui, t("Sorting rules"));
+                                    self.page_settings(ui, Page::AutoTabs);
+                                }
+                                Page::Monitors => {
+                                    ui_kit::page_title(ui, t("Monitors"));
+                                    self.page_settings(ui, Page::Monitors);
+                                }
+                                other => self.page_settings(ui, other),
+                            }
+                        });
                     }
                 }
             });
@@ -591,44 +633,43 @@ struct SettingsOut {
     delete_snapshot: Option<PathBuf>,
 }
 
-/// Language, and what applying a look keeps.
+/// Language, the look of menus and settings, and what applying a look keeps.
 fn settings_general(ui: &mut egui::Ui, s: &mut crate::model::Settings, _view: &SettingsView, out: &mut SettingsOut) {
+    use ui_kit::*;
     let mut dirty = false;
-    ui.horizontal_wrapped(|ui| {
-        ui.label(crate::i18n::t("Language"));
+    row(ui, Some('\u{E774}'), t("Language"), None, |ui| {
         // A drop-down list (each language in its own name; "Automatic" translated).
         let shown = |v: u8, name: &'static str| if v == 0 { crate::i18n::t(name) } else { name };
         let current = crate::i18n::CHOICES.iter().find(|(v, _)| *v == s.language).map(|(v, n)| shown(*v, n)).unwrap_or("");
         let mut picked = s.language;
-        egui::ComboBox::from_id_salt("language")
-            .selected_text(current)
-            .width(220.0)
-            .show_ui(ui, |ui| {
-                for (v, name) in crate::i18n::CHOICES {
-                    ui.selectable_value(&mut picked, *v, shown(*v, name));
-                }
-            });
+        egui::ComboBox::from_id_salt("language").selected_text(current).width(220.0).show_ui(ui, |ui| {
+            for (v, name) in crate::i18n::CHOICES {
+                ui.selectable_value(&mut picked, *v, shown(*v, name));
+            }
+        });
         if picked != s.language {
             s.language = picked;
             crate::i18n::set_lang(picked);
             dirty = true;
         }
     });
-    // What a look leaves alone when it is applied (a preset, a built-in look or "to all boxes").
-    ui.add_space(10.0);
-    ui.label(t("When applying a look, keep each box's own:"));
-    dirty |= ui.checkbox(&mut s.look_keep_title_icon, t("Title symbol")).changed();
-    dirty |= ui.checkbox(&mut s.look_keep_title_pos, t("Title position and visibility")).changed();
+    group_heading(ui, t("Appearance"));
+    if shown(ui.ctx(), &[t("Menus and settings"), t("Like Windows"), t("Dark"), t("Light")]) {
+        ui.label(egui::RichText::new(t("Menus and settings")).size(14.5).color(crate::theme::text()));
+        ui.add_space(4.0);
+        let mut idx = (s.theme as usize).min(2);
+        if picture_cards(ui, &[t("Like Windows"), t("Dark"), t("Light")], &mut idx, paint_theme_picture) {
+            s.theme = idx as u8;
+            dirty = true;
+        }
+        ui.add_space(6.0);
+    }
+    group_heading(ui, t("When applying a look, keep each box's own:"));
+    dirty |= toggle_row(ui, Some('\u{E8D2}'), t("Title symbol"), None, &mut s.look_keep_title_icon);
+    dirty |= toggle_row(ui, Some('\u{E8AC}'), t("Title position and visibility"), None, &mut s.look_keep_title_pos);
     out.dirty |= dirty;
 }
 
-/// A small heading that splits a long settings page into groups.
-fn sub_heading(ui: &mut egui::Ui, text: &str) {
-    ui.add_space(12.0);
-    ui.label(egui::RichText::new(text).strong().size(14.0).color(crate::theme::strong()));
-}
-
-/// "Desktop": icons, hotkeys, fade, snapping, look and typing.
 /// A look's name as shown: the built-in ones translated, the person's own as typed.
 fn look_label(name: &str) -> String {
     match crate::model::BUILTIN_LOOK_NAMES.iter().find(|b| **b == name) {
@@ -637,36 +678,49 @@ fn look_label(name: &str) -> String {
     }
 }
 
+/// "Desktop": icons, hotkeys, fade, snapping, look and typing.
 fn settings_desktop(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &SettingsView, out: &mut SettingsOut) {
+    use ui_kit::*;
     let mut dirty = false;
     let mut icons_changed = false;
     let mut shortcut_ext_changed = false;
     let plain_boxes = &view.plain_boxes;
     let (has_auto, used_box) = (view.has_auto, view.used_box);
-    ui.add_space(6.0);
-    ui.heading(t("Desktop"));
+    let label = |text: &'static str| t(text).trim_end_matches(':');
     if !crate::store::is_packaged() {
-        dirty |= ui.checkbox(&mut s.desktop_menu, t("Add \"DesktopShepherd\" to the desktop's right-click menu (new box or widget where you click)")).changed();
+        dirty |= toggle_row(
+            ui,
+            Some('\u{E710}'),
+            t("Add \"DesktopShepherd\" to the desktop's right-click menu (new box or widget where you click)"),
+            Some(t("On Windows 11 it is under \"Show more options\". Or press Ctrl+Alt+B anywhere and drag a rectangle.")),
+            &mut s.desktop_menu,
+        );
     }
-    ui.label(egui::RichText::new(t("On Windows 11 it is under \"Show more options\". Or press Ctrl+Alt+B anywhere and drag a rectangle.")).color(crate::theme::faint()).size(12.0));
-    if ui.checkbox(&mut s.hide_desktop_icons, t("Hide Windows' own desktop icons (the boxes show them)")).changed() {
+    if toggle_row(ui, Some('\u{ED1A}'), t("Hide Windows' own desktop icons (the boxes show them)"), Some(t("They always come back when DesktopShepherd closes, even after a crash.")), &mut s.hide_desktop_icons) {
         dirty = true;
         icons_changed = true;
     }
-    ui.label(egui::RichText::new(t("They always come back when DesktopShepherd closes, even after a crash.")).color(crate::theme::faint()).size(12.0));
-    if ui.checkbox(&mut s.hide_shortcut_ext, t("Hide \".lnk\" on shortcuts, even when other file extensions show")).changed() {
+    if toggle_row(ui, Some('\u{E8A5}'), t("Hide \".lnk\" on shortcuts, even when other file extensions show"), Some(t("File extensions follow File Explorer (View > Show > File name extensions).")), &mut s.hide_shortcut_ext) {
         dirty = true;
         shortcut_ext_changed = true;
     }
-    ui.label(egui::RichText::new(t("File extensions follow File Explorer (View > Show > File name extensions).")).color(crate::theme::faint()).size(12.0));
-    if ui.checkbox(&mut s.icon_cache, t("Remember icon pictures between starts (they show at once after a restart)")).changed() {
+    if toggle_row(
+        ui,
+        Some('\u{E896}'),
+        t("Remember icon pictures between starts (they show at once after a restart)"),
+        Some(t("Pictures of about 1 MB are kept in the program's data folder; icons are still re-checked in the background.")),
+        &mut s.icon_cache,
+    ) {
         dirty = true;
         crate::icons::set_disk_cache(s.icon_cache);
     }
-    ui.label(egui::RichText::new(t("Pictures of about 1 MB are kept in the program's data folder; icons are still re-checked in the background.")).color(crate::theme::faint()).size(12.0));
     if s.hide_desktop_icons && !plain_boxes.is_empty() {
-        ui.horizontal_wrapped(|ui| {
-            ui.label(t("New desktop items go to"));
+        let hint = if has_auto {
+            t("Your auto-sort box collects every desktop item that is in no other box.")
+        } else {
+            t("Files that land on the desktop outside any box (downloads, new shortcuts) are put here, so none are hidden.")
+        };
+        row(ui, Some('\u{E838}'), t("New desktop items go to"), Some(hint), |ui| {
             let name_of = |id: Option<u64>| plain_boxes.iter().find(|(i, _)| Some(*i) == id).map(|(_, n)| n.clone()).unwrap_or_default();
             let current = if has_auto {
                 t("the auto-sort box").to_string()
@@ -684,53 +738,42 @@ fn settings_desktop(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &Se
                 });
             });
         });
-        ui.label(
-            egui::RichText::new(if has_auto {
-                t("Your auto-sort box collects every desktop item that is in no other box.")
-            } else {
-                t("Files that land on the desktop outside any box (downloads, new shortcuts) are put here, so none are hidden.")
-            })
-            .color(crate::theme::faint())
-            .size(12.0),
-        );
     }
-    sub_heading(ui, t("Behaviour"));
-    dirty |= ui.checkbox(&mut s.pause_fullscreen, t("Pause while a full-screen app or game is running (no redraws, shortcuts free for the game)")).changed();
-    dirty |= ui.checkbox(&mut s.expand_on_hover, t("Open rolled-up boxes while the mouse is over them")).changed();
-    ui.horizontal(|ui| {
-        dirty |= ui.checkbox(&mut s.fade_idle, t("Fade boxes while the mouse is away")).changed();
-        if s.fade_idle {
-            ui.label(t("to"));
-            dirty |= ui.add(egui::Slider::new(&mut s.fade_opacity, 5..=90).suffix(" %")).changed();
-            ui.label(t("after"));
+    group_heading(ui, t("Boxes"));
+    dirty |= toggle_row(ui, Some('\u{E769}'), t("Pause while a full-screen app or game is running (no redraws, shortcuts free for the game)"), None, &mut s.pause_fullscreen);
+    dirty |= toggle_row(ui, Some('\u{E70D}'), t("Open rolled-up boxes while the mouse is over them"), None, &mut s.expand_on_hover);
+    dirty |= toggle_row(ui, Some('\u{E706}'), t("Fade boxes while the mouse is away"), None, &mut s.fade_idle);
+    if s.fade_idle {
+        row(ui, None, t("Fade strength and delay"), None, |ui| {
             dirty |= ui.add(egui::DragValue::new(&mut s.fade_delay).range(1..=60).suffix(" s")).changed();
-        }
-    });
-    sub_heading(ui, t("Snapping"));
-    ui.horizontal(|ui| {
-        dirty |= ui.checkbox(&mut s.snap, t("Snap boxes to each other and to the screen edges")).changed();
-        ui.label(t("gap"));
-        dirty |= ui.add(egui::DragValue::new(&mut s.snap_gap).range(0.0..=40.0).speed(0.5).suffix(" pt")).changed();
-    });
-    ui.horizontal(|ui| {
-        dirty |= ui.checkbox(&mut s.snap_grid, t("Also snap to a grid")).changed();
-        ui.label(t("size"));
-        dirty |= ui.add(egui::DragValue::new(&mut s.grid_size).range(4.0..=200.0).speed(1.0).suffix(" pt")).changed();
-    });
-    ui.label(egui::RichText::new(t("Hold Alt while moving or resizing a box to place it freely.")).color(crate::theme::faint()).size(12.0));
-    sub_heading(ui, t("Appearance"));
-    dirty |= ui.checkbox(&mut s.follow_accent, t("Use Windows' accent colour for highlights")).changed();
-    dirty |= ui.checkbox(&mut s.auto_ink, t("Darker text on bright wallpapers")).changed();
-    ui.horizontal_wrapped(|ui| {
-        ui.label(t("Evening hours (for boxes that get darker):"));
-        ui.label(t("from"));
-        dirty |= clock_box(ui, &mut s.night_from);
-        ui.label(t("to"));
+            ui.label(t("after"));
+            dirty |= ui.add(egui::Slider::new(&mut s.fade_opacity, 5..=90).suffix(" %")).changed();
+            ui.label(t("to"));
+        });
+    }
+    dirty |= toggle_row(ui, Some('\u{E7C9}'), t("Snap boxes to each other and to the screen edges"), Some(t("Hold Alt while moving or resizing a box to place it freely.")), &mut s.snap);
+    if s.snap {
+        row(ui, None, t("gap"), None, |ui| {
+            dirty |= ui.add(egui::DragValue::new(&mut s.snap_gap).range(0.0..=40.0).speed(0.5).suffix(" pt")).changed();
+        });
+    }
+    dirty |= toggle_row(ui, Some('\u{E80A}'), t("Also snap to a grid"), None, &mut s.snap_grid);
+    if s.snap_grid {
+        row(ui, None, t("size"), None, |ui| {
+            dirty |= ui.add(egui::DragValue::new(&mut s.grid_size).range(4.0..=200.0).speed(1.0).suffix(" pt")).changed();
+        });
+    }
+    group_heading(ui, t("Colours"));
+    dirty |= toggle_row(ui, Some('\u{E790}'), t("Use Windows' accent colour for highlights"), None, &mut s.follow_accent);
+    dirty |= toggle_row(ui, Some('\u{E7A8}'), t("Darker text on bright wallpapers"), None, &mut s.auto_ink);
+    row(ui, Some('\u{E708}'), label("Evening hours (for boxes that get darker):"), None, |ui| {
         dirty |= clock_box(ui, &mut s.night_to);
+        ui.label(t("to"));
+        dirty |= clock_box(ui, &mut s.night_from);
+        ui.label(t("from"));
     });
     // A whole look for the evening hours, instead of only darkening the box.
-    ui.horizontal_wrapped(|ui| {
-        ui.label(t("Look in the evening:"));
+    row(ui, Some('\u{E708}'), label("Look in the evening:"), Some(t("Every box wears this look in the evening hours and gets its own back in the morning; changes made to a box's look in the evening are replaced then.")), |ui| {
         let shown = s.night_look.as_deref().map(look_label).unwrap_or_else(|| t("Only darker (per box)").to_string());
         egui::ComboBox::from_id_salt("night-look").selected_text(shown).width(190.0).show_ui(ui, |ui| {
             if ui.selectable_label(s.night_look.is_none(), t("Only darker (per box)")).clicked() && s.night_look.is_some() {
@@ -739,81 +782,40 @@ fn settings_desktop(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &Se
             }
             for name in &view.look_names {
                 let on = s.night_look.as_deref() == Some(name.as_str());
-                let label = look_label(name);
-                if ui.selectable_label(on, label).clicked() && !on {
+                if ui.selectable_label(on, look_label(name)).clicked() && !on {
                     s.night_look = Some(name.clone());
                     dirty = true;
                 }
             }
         });
     });
-    ui.label(egui::RichText::new(t("Every box wears this look in the evening hours and gets its own back in the morning; changes made to a box's look in the evening are replaced then.")).color(crate::theme::faint()).size(12.0));
-    ui.horizontal_wrapped(|ui| {
-        ui.label(t("Menus and settings:"));
-        for (i, label) in [t("Like Windows"), t("Dark"), t("Light")].into_iter().enumerate() {
-            if ui.selectable_label(s.theme as usize == i, label).clicked() && s.theme as usize != i {
-                s.theme = i as u8;
-                dirty = true;
-            }
-        }
-    });
-    sub_heading(ui, t("Search and shortcuts"));
-    dirty |= ui.checkbox(&mut s.search_apps, t("Quick search also finds programs (from the Start menu)")).changed();
-    dirty |= ui.checkbox(&mut s.search_settings, t("Quick search also finds Windows settings")).changed();
+    group_heading(ui, t("Search and shortcuts"));
+    dirty |= toggle_row(ui, Some('\u{E721}'), t("Quick search also finds programs (from the Start menu)"), None, &mut s.search_apps);
+    dirty |= toggle_row(ui, Some('\u{E713}'), t("Quick search also finds Windows settings"), None, &mut s.search_settings);
     #[cfg(windows)]
-    ui.horizontal_wrapped(|ui| {
-        ui.label(t("Quick search shortcut:"));
-        for (i, (label, _, _)) in crate::runloop::SEARCH_HOTKEYS.iter().enumerate() {
-            if ui.selectable_label(s.search_hotkey == i, t(label)).clicked() && s.search_hotkey != i {
-                s.search_hotkey = i;
-                dirty = true;
-            }
+    {
+        let names: Vec<&str> = crate::runloop::SEARCH_HOTKEYS.iter().map(|(l, _, _)| t(l)).collect();
+        let warn = t("That shortcut is already used by another program: pick another one.");
+        dirty |= choice_row(ui, Some('\u{E765}'), label("Quick search shortcut:"), None, &names, &mut s.search_hotkey);
+        if !view.hotkey_ok {
+            note(ui, warn, true);
         }
-    });
-    #[cfg(windows)]
-    if !view.hotkey_ok {
-        ui.label(egui::RichText::new(t("That shortcut is already used by another program: pick another one.")).color(crate::theme::warn()).size(12.0));
+        dirty |= choice_row(ui, Some('\u{E765}'), label("Hide / show all boxes:"), None, &names, &mut s.hide_hotkey);
+        if !view.hide_hotkey_ok {
+            note(ui, warn, true);
+        }
+        dirty |= choice_row(ui, Some('\u{E7B3}'), label("Quick reveal (boxes above the windows for a moment):"), None, &names, &mut s.reveal_hotkey);
+        if !view.reveal_hotkey_ok {
+            note(ui, warn, true);
+        }
+        let typing = [t("Does nothing"), t("Jumps to the icon that starts with it"), t("Starts a quick search")];
+        let mut at = (s.desktop_typing as usize).min(2);
+        if choice_row(ui, Some('\u{E765}'), label("Typing on the desktop:"), Some(t("Click an empty part of the desktop, then type: the same letter again goes to the next match, Enter opens it.")), &typing, &mut at) {
+            s.desktop_typing = at as u8;
+            dirty = true;
+        }
     }
-    #[cfg(windows)]
-    ui.horizontal_wrapped(|ui| {
-        ui.label(t("Hide / show all boxes:"));
-        for (i, (label, _, _)) in crate::runloop::SEARCH_HOTKEYS.iter().enumerate() {
-            if ui.selectable_label(s.hide_hotkey == i, t(label)).clicked() && s.hide_hotkey != i {
-                s.hide_hotkey = i;
-                dirty = true;
-            }
-        }
-    });
-    #[cfg(windows)]
-    if !view.hide_hotkey_ok {
-        ui.label(egui::RichText::new(t("That shortcut is already used by another program: pick another one.")).color(crate::theme::warn()).size(12.0));
-    }
-    #[cfg(windows)]
-    ui.horizontal_wrapped(|ui| {
-        ui.label(t("Quick reveal (boxes above the windows for a moment):"));
-        for (i, (label, _, _)) in crate::runloop::SEARCH_HOTKEYS.iter().enumerate() {
-            if ui.selectable_label(s.reveal_hotkey == i, t(label)).clicked() && s.reveal_hotkey != i {
-                s.reveal_hotkey = i;
-                dirty = true;
-            }
-        }
-    });
-    #[cfg(windows)]
-    if !view.reveal_hotkey_ok {
-        ui.label(egui::RichText::new(t("That shortcut is already used by another program: pick another one.")).color(crate::theme::warn()).size(12.0));
-    }
-    #[cfg(windows)]
-    ui.horizontal_wrapped(|ui| {
-        ui.label(t("Typing on the desktop:"));
-        for (i, label) in [t("Does nothing"), t("Jumps to the icon that starts with it"), t("Starts a quick search")].iter().enumerate() {
-            if ui.selectable_label(s.desktop_typing as usize == i, *label).clicked() && s.desktop_typing as usize != i {
-                s.desktop_typing = i as u8;
-                dirty = true;
-            }
-        }
-    });
-    ui.label(egui::RichText::new(t("Click an empty part of the desktop, then type: the same letter again goes to the next match, Enter opens it.")).color(crate::theme::faint()).size(12.0));
-    ui.label(egui::RichText::new(t("Frosted glass: set each box's blur in its menu (Personalize > Blur).")).color(crate::theme::faint()).size(12.0));
+    note(ui, t("Frosted glass: set each box's blur in its menu (Personalize > Blur)."), false);
     out.dirty |= dirty;
     out.icons_changed |= icons_changed;
     out.shortcut_ext_changed |= shortcut_ext_changed;

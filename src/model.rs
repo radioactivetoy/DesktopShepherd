@@ -160,6 +160,10 @@ pub struct Fence {
     pub show_count: bool,
     /// The title only shows while the mouse is over the box.
     pub title_on_hover: bool,
+    /// While the mouse is over the title: a rounded pill with a thin outline behind it, and a small
+    /// arrow at the right that shows the box rolls up (like PecoFence).
+    #[serde(default)]
+    pub title_hover_pill: bool,
     /// UPPERCASE title with a little letter spacing.
     pub title_caps: bool,
     /// A colour fade over the box (None = off).
@@ -455,6 +459,7 @@ impl Default for Fence {
             title_weight: 0,
             show_count: false,
             title_on_hover: false,
+            title_hover_pill: false,
             title_caps: false,
             gradient: None,
             texture: false,
@@ -549,6 +554,7 @@ impl Fence {
         self.title_weight = o.title_weight;
         self.show_count = o.show_count;
         self.title_on_hover = o.title_on_hover;
+        self.title_hover_pill = o.title_hover_pill;
         self.title_caps = o.title_caps;
         self.gradient = o.gradient.clone();
         self.texture = o.texture;
@@ -825,7 +831,7 @@ impl LookPreset {
 }
 
 /// The looks that come with the program (not saved in the layout, can't be deleted).
-pub const BUILTIN_LOOK_NAMES: [&str; 13] = [
+pub const BUILTIN_LOOK_NAMES: [&str; 14] = [
     "Glass",
     "Solid dark",
     "Minimal",
@@ -839,6 +845,7 @@ pub const BUILTIN_LOOK_NAMES: [&str; 13] = [
     "Glow edge",
     "Dark card",
     "Acrylic",
+    "Bright edge",
 ];
 
 pub fn builtin_look_presets() -> Vec<LookPreset> {
@@ -945,9 +952,22 @@ pub fn builtin_look_presets() -> Vec<LookPreset> {
         border_color: [255, 255, 255, 40],
         border_width: 1.0,
         texture: false,
+        ..base.clone()
+    };
+    // Frosted pale glass with a lit, translucent rim (brightest at the top left) and dark text.
+    let bright_edge = Fence {
+        color: [226, 244, 250],
+        alpha: 85,
+        blur: 30,
+        corner: 16.0,
+        border_color: [255, 255, 255, 255],
+        border_width: 1.5,
+        border_style: 4,
+        text_color: [18, 40, 48],
+        text_shadow: false,
         ..base
     };
-    [glass, solid_dark, minimal, light_frost, accent, paper, neon, soft_shadow, wallpaper, blueprint, glow_edge, dark_card, acrylic]
+    [glass, solid_dark, minimal, light_frost, accent, paper, neon, soft_shadow, wallpaper, blueprint, glow_edge, dark_card, acrylic, bright_edge]
         .into_iter()
         .zip(BUILTIN_LOOK_NAMES)
         .map(|(f, n)| LookPreset::from_fence(n, &f))
@@ -1795,6 +1815,7 @@ mod move_tests {
         src.title_weight = 1;
         src.show_count = !src.show_count;
         src.title_on_hover = !src.title_on_hover;
+        src.title_hover_pill = !src.title_hover_pill;
         src.title_caps = !src.title_caps;
         src.gradient = Some(Gradient { color2: [9, 9, 9], alpha2: 99, angle: 2, wallpaper: true });
         src.texture = !src.texture;

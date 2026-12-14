@@ -515,7 +515,7 @@ pub(super) fn sanitize(layout: &mut Layout) {
         }
         f.icon_size = f.icon_size.clamp(16, 256);
         f.corner = f.corner.clamp(0.0, 40.0);
-        f.border_style = f.border_style.min(3);
+        f.border_style = f.border_style.min(4);
         f.square_corners &= 0x0F;
         f.night_dim = f.night_dim.min(100);
         let fix = |v: f32, lo: f32, hi: f32, def: f32| if v.is_finite() { v.clamp(lo, hi) } else { def };
@@ -582,7 +582,7 @@ mod sanitize_tests {
         assert_eq!(f.shadow_strength, 25);
         assert_eq!(f.icon_size, 16);
         assert_eq!(f.corner, 40.0);
-        assert_eq!(f.border_style, 3);
+        assert_eq!(f.border_style, 4);
         assert_eq!(f.bg_dim, 100);
         assert_eq!(f.rect[2], 120.0);
         assert_eq!(f.rect[3], 3000.0);

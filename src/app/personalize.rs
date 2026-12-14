@@ -605,7 +605,7 @@ fn tab_shape(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
     heading(ui, t("Border"));
     let bw = format!("{}", fence.border_width);
     dirty |= slider_row(ui, t("Thickness"), bw, &mut |ui| ui.add(egui::Slider::new(&mut fence.border_width, 0.0..=6.0).step_by(0.5).show_value(false)).changed());
-    if let Some(i) = pick_row(ui, t("Style"), &[t("Solid"), t("Dashed"), t("Dotted"), t("Double")], fence.border_style as usize, 58.0) {
+    if let Some(i) = pick_row(ui, t("Style"), &[t("Solid"), t("Dashed"), t("Dotted"), t("Double"), t("Glass")], fence.border_style as usize, 58.0) {
         fence.border_style = i as u8;
         dirty = true;
     }
