@@ -31,10 +31,58 @@ static WANT_BLUR: AtomicBool = AtomicBool::new(false);
 static FORCE: AtomicBool = AtomicBool::new(false);
 /// The blurred wallpaper of each monitor, made by the helper thread while `WANT_BLUR` is on.
 static BLUR: Mutex<Vec<BlurImg>> = Mutex::new(Vec::new());
+/// A settings window shows look cards on the wallpaper: the helper also makes one small sharp and
+/// one blurred picture of the first monitor's wallpaper, only while such a window is open.
+static WANT_PREVIEW: AtomicBool = AtomicBool::new(false);
+/// When a look card last asked for the pictures (milliseconds since the program started).
+static PREVIEW_USED: AtomicU64 = AtomicU64::new(0);
+static PREVIEW: Mutex<Option<WallPreview>> = Mutex::new(None);
+
+/// The wallpaper for the look cards: the same crop sharp and blurred (RGBA).
+#[derive(Clone)]
+pub struct WallPreview {
+    pub w: usize,
+    pub h: usize,
+    pub sharp: Vec<u8>,
+    pub blurred: Vec<u8>,
+}
+
+fn now_ms() -> u64 {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
+}
+
+/// A look card is being drawn: make sure the helper prepares the wallpaper pictures.
+pub fn preview_touch() {
+    PREVIEW_USED.store(now_ms(), Ordering::Relaxed);
+    if !WANT_PREVIEW.swap(true, Ordering::Relaxed) {
+        ensure_started();
+        FORCE.store(true, Ordering::Relaxed);
+        poke();
+    }
+}
+
+/// The pictures for the look cards (None until the helper has made them).
+pub fn preview_images() -> Option<WallPreview> {
+    PREVIEW.lock().ok().and_then(|p| p.clone())
+}
+
+/// Called now and then by the app: when no look card has been drawn for a few seconds the helper
+/// stops making the pictures and they are freed. True when something was freed.
+pub fn preview_expire() -> bool {
+    if WANT_PREVIEW.load(Ordering::Relaxed) && now_ms().saturating_sub(PREVIEW_USED.load(Ordering::Relaxed)) > 4000 {
+        WANT_PREVIEW.store(false, Ordering::Relaxed);
+        if let Ok(mut p) = PREVIEW.lock() {
+            *p = None;
+        }
+        return true;
+    }
+    false
+}
 
 /// The helper works when brightness is wanted (adaptive text, tints) or a blurred wallpaper is.
 fn active() -> bool {
-    ENABLED.load(Ordering::Relaxed) || WANT_BLUR.load(Ordering::Relaxed)
+    ENABLED.load(Ordering::Relaxed) || WANT_BLUR.load(Ordering::Relaxed) || WANT_PREVIEW.load(Ordering::Relaxed)
 }
 
 /// Changes whenever the brightness grids were recomputed.
@@ -491,6 +539,8 @@ fn check(last_sig: &mut String, cache: &mut ThumbCache) {
     let mut out = Vec::new();
     let mut blurs = Vec::new();
     let want_blur = WANT_BLUR.load(Ordering::Relaxed);
+    let want_prev = WANT_PREVIEW.load(Ordering::Relaxed);
+    let mut prev: Option<WallPreview> = None;
     for m in &sc.mons {
         let own = if m.path.is_empty() { None } else { cache.get(std::path::Path::new(&m.path)) };
         // No picture path, or a format we cannot read: the transcoded wallpaper / cached file.
@@ -521,7 +571,19 @@ fn check(last_sig: &mut String, cache: &mut ThumbCache) {
             let target = if sc.pos == 5 { vs } else { m.rect };
             blurs.push(make_blur(thumb, m.rect, target, sc.pos, sc.bg.unwrap_or(0.0)));
         }
+        if want_prev && prev.is_none() {
+            let target = if sc.pos == 5 { vs } else { m.rect };
+            let (w, h, sharp) = make_sharp(thumb, m.rect, target, sc.pos, sc.bg.unwrap_or(0.0));
+            let mut blurred = sharp.clone();
+            crate::boxpic::blur_rgba(&mut blurred, w, h, 6);
+            prev = Some(WallPreview { w, h, sharp, blurred });
+        }
         out.push(Mon { rect: m.rect, grid, main: thumb.map(|t| t.main) });
+    }
+    if want_prev {
+        if let Ok(mut p) = PREVIEW.lock() {
+            *p = prev;
+        }
     }
     if let Ok(mut st) = STATE.lock() {
         *st = out;
@@ -592,7 +654,7 @@ fn image_at(th: &Thumb, pos: i32, tw: f32, tph: f32, x: f32, y: f32) -> Option<(
 
 /// The wallpaper (`thumb`, laid over `target` as `pos` says) seen through monitor `mon`, shrunk to
 /// about 256 px wide and blurred. A missing picture gives the plain background grey.
-fn make_blur(thumb: Option<&Thumb>, mon: [i32; 4], target: [i32; 4], pos: i32, bg: f32) -> BlurImg {
+fn make_sharp(thumb: Option<&Thumb>, mon: [i32; 4], target: [i32; 4], pos: i32, bg: f32) -> (usize, usize, Vec<u8>) {
     let (mw, mh) = ((mon[2] - mon[0]).max(1) as f32, (mon[3] - mon[1]).max(1) as f32);
     let (tw, tph) = ((target[2] - target[0]).max(1) as f32, (target[3] - target[1]).max(1) as f32);
     let w = BLUR_W;
@@ -616,6 +678,11 @@ fn make_blur(thumb: Option<&Thumb>, mon: [i32; 4], target: [i32; 4], pos: i32, b
             rgba[o..o + 3].copy_from_slice(&c);
         }
     }
+    (w, h, rgba)
+}
+
+fn make_blur(thumb: Option<&Thumb>, mon: [i32; 4], target: [i32; 4], pos: i32, bg: f32) -> BlurImg {
+    let (w, h, mut rgba) = make_sharp(thumb, mon, target, pos, bg);
     // Radius 6 at this size, three passes: about 100 screen pixels of softness on a 2560 px monitor.
     crate::boxpic::blur_rgba(&mut rgba, w, h, 6);
     BlurImg { rect: mon, w, h, rgba }

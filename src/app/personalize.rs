@@ -94,110 +94,6 @@ fn make_text_readable(f: &mut Fence) {
     }
 }
 
-/// A small picture of a box with this look (colour, border, title line, icons, shadow) and its
-/// name under it; click to use it. Painted with the look's own colours on a neutral backdrop.
-pub(super) fn look_swatch(ui: &mut egui::Ui, look: &Fence, name: &str, selected: bool, is_default: bool) -> egui::Response {
-    let (r, resp) = ui.allocate_exact_size(Vec2::new(82.0, 86.0), Sense::click());  // room for a two-line name
-    let p = ui.painter_at(r);
-    // A neutral "wallpaper" under the box, so glass and transparency read.
-    let pic = Rect::from_min_size(r.min, Vec2::new(r.width(), 50.0));
-    p.rect_filled(pic, egui::CornerRadius::same(5), Color32::from_rgb(72, 86, 112));
-    p.rect_filled(Rect::from_min_max(Pos2::new(pic.min.x, pic.center().y), pic.max), egui::CornerRadius { sw: 5, se: 5, nw: 0, ne: 0 }, Color32::from_rgb(52, 60, 80));
-    let bx = pic.shrink2(Vec2::new(9.0, 7.0));
-    let [nw, ne, se, sw] = look.corner_radii().map(|r| (r * 0.45).round().clamp(0.0, 8.0) as u8);
-    let corner = egui::CornerRadius { nw, ne, se, sw };
-    // The wallpaper-coloured looks show a sample colour.
-    let rgb = if look.wallpaper_tint { [84, 150, 190] } else { look.color };
-    if look.shadow {
-        let k = (look.shadow_strength as f32 / 100.0).clamp(0.3, 2.0);
-        let grow = (look.shadow_size as f32 / 100.0).clamp(0.5, 2.0) * 2.5;
-        p.rect_filled(bx.translate(Vec2::new(0.0, 2.5)).expand(grow), corner, Color32::from_black_alpha((60.0 * k).min(160.0) as u8));
-    }
-    // Frosted glass reads as a pale veil; solid colours as they are. The acrylic look (steady blurred
-    // wallpaper) shows a few soft light patches under the veil, like a blurred picture.
-    if look.blur > 0 {
-        p.rect_filled(bx, corner, Color32::from_white_alpha(28));
-    }
-    if look.uses_wall_blur() {
-        p.rect_filled(bx, corner, Color32::from_white_alpha(22));
-        let h = bx.height();
-        for (fx, fy, fr, a) in [(0.28, 0.62, 0.33, 40u8), (0.7, 0.4, 0.26, 28), (0.5, 0.8, 0.2, 22)] {
-            p.circle_filled(Pos2::new(bx.min.x + bx.width() * fx, bx.min.y + h * fy), h * fr, Color32::from_white_alpha(a));
-        }
-    }
-    p.rect_filled(bx, corner, Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], look.alpha.max(30)));
-    // The colour fade (to the bottom, or to the right) and the grain.
-    if let Some(g) = &look.gradient {
-        let k = look.alpha.max(30) as f32 / 255.0;
-        let c0 = Color32::TRANSPARENT;
-        let c1 = Color32::from_rgba_unmultiplied(g.color2[0], g.color2[1], g.color2[2], (g.alpha2 as f32 * k).round() as u8);
-        let inner = bx.shrink(1.0);
-        let (tl, tr, bl, br) = if g.angle == 0 { (c0, c0, c1, c1) } else { (c0, c1, c0, c1) };
-        let mut mesh = egui::Mesh::default();
-        mesh.colored_vertex(inner.left_top(), tl);
-        mesh.colored_vertex(inner.right_top(), tr);
-        mesh.colored_vertex(inner.right_bottom(), br);
-        mesh.colored_vertex(inner.left_bottom(), bl);
-        mesh.add_triangle(0, 1, 2);
-        mesh.add_triangle(0, 2, 3);
-        p.add(egui::Shape::mesh(mesh));
-    }
-    if look.texture {
-        let mut seed = 12345u32;
-        for _ in 0..26 {
-            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-            let (fx, fy) = ((seed >> 8 & 0xFF) as f32 / 255.0, (seed >> 16 & 0xFF) as f32 / 255.0);
-            let v = if seed & 1 == 0 { 255 } else { 0 };
-            p.circle_filled(Pos2::new(bx.min.x + 3.0 + (bx.width() - 6.0) * fx, bx.min.y + 3.0 + (bx.height() - 6.0) * fy), 0.6, Color32::from_rgba_unmultiplied(v, v, v, 40 + look.texture_strength.min(100)));
-        }
-    }
-    if look.hover_glow {
-        p.rect_stroke(bx.shrink(2.0), corner, egui::Stroke::new(1.0_f32, Color32::from_white_alpha(45)), egui::StrokeKind::Inside);
-    }
-    let text = Color32::from_rgb(look.text_color[0], look.text_color[1], look.text_color[2]);
-    if look.raised {
-        p.line_segment([bx.left_top() + Vec2::new(3.0, 1.5), bx.right_top() + Vec2::new(-3.0, 1.5)], egui::Stroke::new(1.0_f32, Color32::from_white_alpha(150)));
-    }
-    // A thin accent edge (Windows' colour) when the look asks for it.
-    let border = if look.accent_border == 1 {
-        Some(accent())
-    } else if look.border_width > 0.0 {
-        let [br, bg, bb, ba] = look.border_color;
-        Some(Color32::from_rgba_unmultiplied(br, bg, bb, ba.max(60)))
-    } else {
-        None
-    };
-    if let Some(c) = border {
-        p.rect_stroke(bx, corner, egui::Stroke::new(look.border_width.clamp(0.8, 2.0), c), egui::StrokeKind::Inside);
-    }
-    // Title bar line and three icons.
-    let ty = bx.min.y + 7.0;
-    p.line_segment([Pos2::new(bx.min.x + 6.0, ty), Pos2::new(bx.min.x + 6.0 + bx.width() * 0.4, ty)], egui::Stroke::new(if look.title_weight == 1 { 2.5_f32 } else { 1.8_f32 }, text.gamma_multiply(0.9)));
-    if look.header_style == 2 {
-        p.line_segment([Pos2::new(bx.min.x + 4.0, ty + 4.0), Pos2::new(bx.max.x - 4.0, ty + 4.0)], egui::Stroke::new(0.8_f32, text.gamma_multiply(0.35)));
-    }
-    for k in 0..3 {
-        let c = Pos2::new(bx.min.x + 12.0 + k as f32 * 15.0, bx.max.y - 11.0);
-        p.rect_filled(Rect::from_center_size(c, Vec2::splat(8.0)), egui::CornerRadius::same(2), text.gamma_multiply(0.55));
-    }
-    if selected {
-        p.rect_stroke(pic, egui::CornerRadius::same(5), egui::Stroke::new(2.0_f32, accent()), egui::StrokeKind::Inside);
-    } else if resp.hovered() {
-        p.rect_stroke(pic, egui::CornerRadius::same(5), egui::Stroke::new(1.0_f32, crate::theme::text().linear_multiply(0.5)), egui::StrokeKind::Inside);
-    }
-    if is_default {
-        // A small accent pill in the corner marks the look new boxes start with.
-        let g = p.layout_no_wrap(t("Default").to_string(), FontId::proportional(9.0), Color32::WHITE);
-        let w = g.size().x + 10.0;
-        let pill = Rect::from_min_size(Pos2::new(pic.max.x - w - 2.0, pic.min.y + 2.0), Vec2::new(w, 13.0));
-        p.rect_filled(pill, egui::CornerRadius::same(6), accent());
-        p.galley(Pos2::new(pill.center().x - g.size().x / 2.0, pill.center().y - g.size().y / 2.0), g, Color32::WHITE);
-    }
-    let g = ui.painter().layout(name.to_string(), FontId::proportional(11.5), if selected { crate::theme::strong() } else { crate::theme::soft() }, r.width());
-    ui.painter().galley(Pos2::new(r.center().x - g.size().x / 2.0, pic.max.y + 3.0), g, crate::theme::soft());
-    resp.on_hover_text(name)
-}
-
 /// How long (seconds) the first Esc, after changes, waits for a second one.
 const ESC_ASK_SECS: f64 = 6.0;
 
@@ -296,13 +192,13 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
         let is_def = |n: &str| default_name.as_deref() == Some(n);
         let mut rename_own: Option<(usize, String)> = None;
         egui::popup_below_widget(ui, pop_id, &btn, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
-            ui.set_width(5.0 * 86.0);
+            ui.set_width(3.0 * 206.0);
             ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
             ui.label(egui::RichText::new(t("Built-in looks")).size(12.0).color(crate::theme::soft()));
             ui.horizontal_wrapped(|ui| {
                 for (i, preset) in builtin.iter().enumerate() {
                     let label = t(crate::model::BUILTIN_LOOK_NAMES.get(i).copied().unwrap_or(""));
-                    if look_swatch(ui, &preset.look, label, sel == Some(i), is_def(crate::model::BUILTIN_LOOK_NAMES.get(i).copied().unwrap_or(""))).clicked() {
+                    if ui_kit::look_card(ui, &preset.look, label, sel == Some(i), is_def(crate::model::BUILTIN_LOOK_NAMES.get(i).copied().unwrap_or("")), 200.0).clicked() {
                         picked = Some(i);
                     }
                 }
@@ -327,7 +223,7 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
                 ui.horizontal_wrapped(|ui| {
                     for (k, preset) in presets.iter().enumerate() {
                         let i = builtin.len() + k;
-                        if look_swatch(ui, &preset.look, &preset.name, sel == Some(i), is_def(&preset.name)).clicked() {
+                        if ui_kit::look_card(ui, &preset.look, &preset.name, sel == Some(i), is_def(&preset.name), 200.0).clicked() {
                             picked = Some(i);
                             renaming = false;
                             confirm_del = false;

@@ -799,4 +799,8 @@ pub(super) static PT: &[(&str, &str)] = &[
     ("Give to every box", "Dar a todas as caixas"),
     ("Really give it to every box?", "Dar mesmo a todas as caixas?"),
     ("Every box gets this look (each keeps its own picture, and title symbol and place as chosen under General)", "Todas as caixas recebem esta aparência (cada uma mantém a sua imagem, e o símbolo e a posição do título conforme escolhido em Geral)"),
+    ("Documents", "Documentos"),
+    ("Photos", "Fotos"),
+    ("Report", "Relatório"),
+    ("Music", "Música"),
 ];

@@ -726,14 +726,14 @@ fn settings_appearance(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: 
             ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
             for (i, p) in builtin.iter().enumerate() {
                 let name = crate::model::BUILTIN_LOOK_NAMES.get(i).copied().unwrap_or("");
-                if personalize::look_swatch(ui, &p.look, t(name), sel == Some(i), is_def(name)).clicked() {
+                if ui_kit::look_card(ui, &p.look, t(name), sel == Some(i), is_def(name), 232.0).clicked() {
                     sel = Some(i);
                     confirm = None;
                 }
             }
             for (k, p) in view.own_looks.iter().enumerate() {
                 let i = builtin.len() + k;
-                if personalize::look_swatch(ui, &p.look, &p.name, sel == Some(i), is_def(&p.name)).clicked() {
+                if ui_kit::look_card(ui, &p.look, &p.name, sel == Some(i), is_def(&p.name), 232.0).clicked() {
                     sel = Some(i);
                     confirm = None;
                 }

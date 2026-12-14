@@ -799,4 +799,8 @@ pub(super) static CA: &[(&str, &str)] = &[
     ("Give to every box", "Dóna a totes les caixes"),
     ("Really give it to every box?", "Segur que el vols donar a totes les caixes?"),
     ("Every box gets this look (each keeps its own picture, and title symbol and place as chosen under General)", "Totes les caixes reben aquest aspecte (cadascuna conserva la seva imatge, i el símbol i lloc del títol segons el que s'ha triat a General)"),
+    ("Documents", "Documents"),
+    ("Photos", "Fotos"),
+    ("Report", "Informe"),
+    ("Music", "Música"),
 ];

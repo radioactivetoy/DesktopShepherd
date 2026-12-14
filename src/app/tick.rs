@@ -547,6 +547,8 @@ impl DeskApp {
 
     /// Adaptive text: the wallpaper reader runs only while the setting is on.
     pub(super) fn sync_adaptive_text(&mut self, colour_changed: bool) {
+        // The wallpaper pictures of the look cards are freed once no card is on screen.
+        super::ui_kit::look_cards_idle();
         // Adaptive text: the wallpaper reader runs only while the setting is on.
         #[cfg(windows)]
         {

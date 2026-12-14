@@ -218,3 +218,193 @@ pub(super) fn paint_theme_picture(p: &egui::Painter, r: Rect, style: usize) {
         }
     }
 }
+
+// ---- Look cards: a box drawn with its real settings on the person's own wallpaper -------------------
+
+/// The wallpaper pictures of the look cards as textures (one sharp, one blurred, ~150 KB each), made
+/// from the helper's pictures only while a card is on screen and freed soon after.
+struct WallTex {
+    gen: u64,
+    sharp: egui::TextureHandle,
+    blurred: egui::TextureHandle,
+    avg: [u8; 3],
+}
+
+static WALL_TEX: std::sync::Mutex<Option<WallTex>> = std::sync::Mutex::new(None);
+
+/// Frees the card textures when no card was drawn for a few seconds (called from the app's tick).
+pub(super) fn look_cards_idle() {
+    if crate::backdrop::preview_expire() {
+        if let Ok(mut w) = WALL_TEX.lock() {
+            *w = None;
+        }
+    }
+}
+
+/// The wallpaper textures (sharp id, blurred id, average colour of the crop), or None while the
+/// helper has not made them yet (a repaint is asked for then).
+fn look_wall(ctx: &egui::Context) -> Option<(egui::TextureId, egui::TextureId, [u8; 3])> {
+    crate::backdrop::preview_touch();
+    let mut slot = WALL_TEX.lock().ok()?;
+    let g = crate::backdrop::generation();
+    if slot.as_ref().map(|w| w.gen) != Some(g) {
+        match crate::backdrop::preview_images() {
+            Some(p) => {
+                // Average colour of the part the cards show.
+                let (x0, x1) = ((p.w as f32 * CROP.0) as usize, (p.w as f32 * CROP.2) as usize);
+                let (y0, y1) = ((p.h as f32 * CROP.1) as usize, (p.h as f32 * CROP.3) as usize);
+                let (mut s, mut n) = ([0u64; 3], 0u64);
+                for y in y0..y1.min(p.h) {
+                    for x in x0..x1.min(p.w) {
+                        let o = (y * p.w + x) * 4;
+                        for c in 0..3 {
+                            s[c] += p.sharp[o + c] as u64;
+                        }
+                        n += 1;
+                    }
+                }
+                let n = n.max(1);
+                let avg = [(s[0] / n) as u8, (s[1] / n) as u8, (s[2] / n) as u8];
+                let mk = |name: &str, px: &[u8]| ctx.load_texture(name, egui::ColorImage::from_rgba_unmultiplied([p.w, p.h], px), egui::TextureOptions::LINEAR);
+                *slot = Some(WallTex { gen: g, sharp: mk("lookwall:sharp", &p.sharp), blurred: mk("lookwall:blur", &p.blurred), avg });
+            }
+            None => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(250));
+                return None;
+            }
+        }
+    }
+    slot.as_ref().map(|w| (w.sharp.id(), w.blurred.id(), w.avg))
+}
+
+/// The part of the wallpaper a card shows: left, top, right, bottom as fractions.
+const CROP: (f32, f32, f32, f32) = (0.30, 0.34, 0.66, 0.70);
+
+/// The whole card is `w` wide. Picture area 0.5 of that in height.
+fn card_height(w: f32) -> f32 {
+    w * 0.52 + 36.0
+}
+
+/// A big card that shows a box look as it really draws: the person's wallpaper (blurred as much as the
+/// look blurs), the tint, fade, grain, border style, raised edge, shadow, title and a few icons with
+/// names. Radio button and name below, like the theme cards. Drawing only; the pictures are made
+/// once and shared by all cards.
+pub(super) fn look_card(ui: &mut egui::Ui, look: &Fence, name: &str, selected: bool, is_default: bool, w: f32) -> egui::Response {
+    use crate::fence_view as fv;
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, card_height(w)), Sense::click());
+    let p = ui.painter_at(r);
+    p.rect_filled(r, egui::CornerRadius::same(7), if resp.hovered() { crate::theme::hover() } else { crate::theme::line().linear_multiply(0.4) });
+    let pic = Rect::from_min_max(r.min + Vec2::splat(6.0), Pos2::new(r.max.x - 6.0, r.max.y - 30.0));
+    let wall = look_wall(ui.ctx());
+    let crop = Rect::from_min_max(Pos2::new(CROP.0, CROP.1), Pos2::new(CROP.2, CROP.3));
+    let round = egui::CornerRadius::same(5);
+    match wall {
+        Some((sharp, _, _)) => {
+            p.add(egui::epaint::RectShape::filled(pic, round, Color32::WHITE).with_texture(sharp, crop));
+        }
+        None => {
+            p.rect_filled(pic, round, Color32::from_rgb(72, 86, 112));
+            p.rect_filled(Rect::from_min_max(Pos2::new(pic.min.x, pic.center().y), pic.max), egui::CornerRadius { sw: 5, se: 5, nw: 0, ne: 0 }, Color32::from_rgb(52, 60, 80));
+        }
+    }
+    // The real drawing code of the box, at a smaller size, with the box's own settings.
+    let scale = w / 232.0 * 0.72;
+    let bx = pic.shrink2(Vec2::new(12.0 * w / 232.0, 10.0 * w / 232.0));
+    let mut f = look.clone();
+    f.name = t("Documents").to_string();
+    f.expanded = true;
+    f.widget = None;
+    f.title_pos = crate::model::TitlePos::Top;
+    let avg = wall.map(|x| x.2).unwrap_or([84, 120, 160]);
+    f.wall_rgb = Some(avg);
+    crate::ink::set_night(0);
+    crate::ink::set_accent(None);
+    let cr = fv::corner_cr(&f, scale, 0.0);
+    let uv_of = |q: Pos2| Pos2::new(crop.min.x + (q.x - pic.min.x) / pic.width() * crop.width(), crop.min.y + (q.y - pic.min.y) / pic.height() * crop.height());
+    let uv = Rect::from_min_max(uv_of(bx.min), uv_of(bx.max));
+    if f.shadow {
+        let k = (f.shadow_strength as f32 / 100.0).clamp(0.3, 2.0);
+        let size = (f.shadow_size as f32 / 100.0).clamp(0.5, 3.0) * 7.0 * scale;
+        for i in 0..6 {
+            let t = i as f32 / 6.0;
+            p.rect_filled(bx.translate(Vec2::new(0.0, size * 0.35)).expand(size * (1.0 - t)), egui::CornerRadius::same(((size * (1.0 - t)) + 6.0) as u8), Color32::from_black_alpha(((14.0 * k) as u8).max(3)));
+        }
+    }
+    // The wallpaper behind the box: sharp, softened as much as the look's Blur says (acrylic = fully).
+    if let Some((_, blurred, _)) = wall {
+        let frac = if f.uses_wall_blur() { 1.0 } else { f.blur as f32 / crate::model::MAX_BLUR as f32 };
+        if frac > 0.0 {
+            p.add(egui::epaint::RectShape::filled(bx, cr, Color32::WHITE.gamma_multiply(frac.min(1.0))).with_texture(blurred, uv));
+        }
+    }
+    let k = f.blur_bright.clamp(-100, 100) as i32;
+    if k != 0 {
+        p.rect_filled(bx, cr, if k < 0 { Color32::from_black_alpha((-k * 2) as u8) } else { Color32::from_white_alpha((k * 2 * 3 / 4) as u8) });
+    }
+    let tint = if f.wallpaper_tint { [avg[0] / 2, avg[1] / 2, avg[2] / 2] } else { f.color };
+    p.rect_filled(bx, cr, Color32::from_rgba_unmultiplied(tint[0], tint[1], tint[2], f.alpha));
+    fv::paint_body_overlays(&p, &f, bx, scale);
+    fv::paint_border(&p, &f, bx, scale, false);
+    if f.raised {
+        fv::paint_raised(&p, bx.shrink(0.5 * scale), fv::scaled_radii(&f, scale), scale);
+    }
+    // Title and three icons with names.
+    let a = fv::areas(&f, bx, 1, scale);
+    fv::paint_title_x(&p, &f, true, a.title, scale, false, false, None, false);
+    let style = fv::text_style(&f);
+    let cell_w = (a.content.width() / 3.0).max(1.0);
+    let icon = (f.icon_size as f32 * scale).min(cell_w * 0.62).min(a.content.height() * 0.5).max(10.0);
+    let clip = p.with_clip_rect(a.content);
+    for (n, label) in [t("Photos"), t("Report"), t("Music")].into_iter().enumerate() {
+        let cx = a.content.min.x + cell_w * (n as f32 + 0.5);
+        let ic = Rect::from_center_size(Pos2::new(cx, a.content.min.y + 3.0 * scale + icon / 2.0), Vec2::splat(icon));
+        match n {
+            0 => {
+                clip.rect_filled(ic.shrink(icon * 0.06), egui::CornerRadius::same(3), Color32::from_rgb(86, 160, 214));
+                clip.rect_filled(Rect::from_min_max(Pos2::new(ic.min.x + icon * 0.06, ic.center().y + icon * 0.12), ic.max - Vec2::splat(icon * 0.06)), egui::CornerRadius { sw: 3, se: 3, nw: 0, ne: 0 }, Color32::from_rgb(70, 150, 96));
+                clip.circle_filled(Pos2::new(ic.min.x + icon * 0.68, ic.min.y + icon * 0.3), icon * 0.1, Color32::from_rgb(250, 224, 120));
+            }
+            1 => {
+                let pg = Rect::from_center_size(ic.center(), Vec2::new(icon * 0.7, icon * 0.92));
+                clip.rect_filled(pg, egui::CornerRadius::same(2), Color32::from_gray(238));
+                for l in 0..3 {
+                    let y = pg.min.y + pg.height() * (0.3 + l as f32 * 0.2);
+                    clip.line_segment([Pos2::new(pg.min.x + pg.width() * 0.18, y), Pos2::new(pg.max.x - pg.width() * 0.18, y)], egui::Stroke::new(1.2_f32, Color32::from_rgb(120, 140, 190)));
+                }
+            }
+            _ => {
+                clip.rect_filled(Rect::from_min_max(Pos2::new(ic.min.x, ic.min.y + icon * 0.18), ic.max - Vec2::new(0.0, icon * 0.06)), egui::CornerRadius::same(3), Color32::from_rgb(232, 190, 80));
+                clip.rect_filled(Rect::from_min_size(Pos2::new(ic.min.x, ic.min.y + icon * 0.06), Vec2::new(icon * 0.42, icon * 0.2)), egui::CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, Color32::from_rgb(214, 166, 60));
+            }
+        }
+        if style.captions {
+            let font = egui::FontId::new((style.size * scale).max(7.0), style.family.clone());
+            let g = fv::caption_galley(&clip, label, cell_w - 2.0, font, 1, true);
+            let pos = Pos2::new(cx, ic.max.y + 2.0 * scale);
+            if style.shadow {
+                clip.galley_with_override_text_color(pos + Vec2::splat(0.8), g.clone(), Color32::from_black_alpha(150));
+            }
+            clip.galley_with_override_text_color(pos, g, style.color.gamma_multiply(style.name_alpha));
+        }
+    }
+    // Radio and name, like the theme cards; "Default" pill on the right.
+    let radio = Pos2::new(r.min.x + 16.0, r.max.y - 15.0);
+    p.circle_stroke(radio, 7.0, egui::Stroke::new(1.5_f32, if selected { accent() } else { crate::theme::soft() }));
+    if selected {
+        p.circle_filled(radio, 4.0, accent());
+    }
+    let name_w = r.width() - 44.0 - if is_default { 52.0 } else { 0.0 };
+    let g = p.layout(name.to_string(), FontId::proportional(13.0), crate::theme::text(), name_w.max(40.0));
+    p.galley(Pos2::new(r.min.x + 30.0, radio.y - g.size().y.min(16.0) / 2.0 - 1.0), g, crate::theme::text());
+    if is_default {
+        let g = p.layout_no_wrap(t("Default").to_string(), FontId::proportional(10.0), Color32::WHITE);
+        let pw = g.size().x + 12.0;
+        let pill = Rect::from_min_size(Pos2::new(r.max.x - pw - 8.0, radio.y - 8.0), Vec2::new(pw, 16.0));
+        p.rect_filled(pill, egui::CornerRadius::same(8), accent());
+        p.galley(Pos2::new(pill.center().x - g.size().x / 2.0, pill.center().y - g.size().y / 2.0), g, Color32::WHITE);
+    }
+    if selected {
+        p.rect_stroke(r, egui::CornerRadius::same(7), egui::Stroke::new(2.0_f32, accent()), egui::StrokeKind::Inside);
+    }
+    resp.on_hover_text(name)
+}
