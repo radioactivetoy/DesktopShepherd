@@ -14,7 +14,7 @@ const COLORS: &[(&str, [u8; 3], u8)] = &[
 /// Gives `fence` the look of entry `i` (the built-in looks first, then the person's saved ones).
 /// A built-in look has no picture of its own, so the box keeps the picture it has. `keep_icon` /
 /// `keep_pos`: the box keeps its own title symbol / title placement (the "keep" options).
-fn apply_look_entry(fence: &mut Fence, builtin: &[crate::model::LookPreset], saved: &[crate::model::LookPreset], i: usize, keep_icon: bool, keep_pos: bool) {
+pub(super) fn apply_look_entry(fence: &mut Fence, builtin: &[crate::model::LookPreset], saved: &[crate::model::LookPreset], i: usize, keep_icon: bool, keep_pos: bool) {
     if i < builtin.len() {
         let keep = (fence.bg_image.clone(), fence.bg_dim, fence.bg_blur);
         fence.copy_look_keeping(&builtin[i].look, keep_icon, keep_pos);
@@ -96,7 +96,7 @@ fn make_text_readable(f: &mut Fence) {
 
 /// A small picture of a box with this look (colour, border, title line, icons, shadow) and its
 /// name under it; click to use it. Painted with the look's own colours on a neutral backdrop.
-fn look_swatch(ui: &mut egui::Ui, look: &Fence, name: &str, selected: bool, is_default: bool) -> egui::Response {
+pub(super) fn look_swatch(ui: &mut egui::Ui, look: &Fence, name: &str, selected: bool, is_default: bool) -> egui::Response {
     let (r, resp) = ui.allocate_exact_size(Vec2::new(82.0, 86.0), Sense::click());  // room for a two-line name
     let p = ui.painter_at(r);
     // A neutral "wallpaper" under the box, so glass and transparency read.

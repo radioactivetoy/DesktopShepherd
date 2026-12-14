@@ -96,6 +96,7 @@ pub enum Page {
     Boxes,
     Layout,
     General,
+    Appearance,
     Desktop,
     Monitors,
     AutoTabs,

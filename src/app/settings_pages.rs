@@ -69,10 +69,11 @@ impl DeskApp {
                 ui.add_space(10.0);
                 ui_kit::search_box(ui);
                 ui.add_space(8.0);
-                let items: [Option<(Page, &str)>; 7] = [
+                let items: [Option<(Page, &str)>; 8] = [
                     Some((Page::Boxes, t("Boxes"))),
                     Some((Page::Layout, t("Layout"))),
                     Some((Page::General, t("General"))),
+                    Some((Page::Appearance, t("Appearance"))),
                     Some((Page::Monitors, t("Monitors"))),
                     Some((Page::AutoTabs, t("Sorting rules"))),
                     Some((Page::Computer, t("Computer and sync"))),
@@ -94,8 +95,9 @@ impl DeskApp {
                         ui_kit::page_title(ui, t("Search results"));
                         self.page_settings(ui, Page::General);
                         self.page_settings(ui, Page::Desktop);
+                        self.page_settings(ui, Page::Appearance);
                         ui.add_space(10.0);
-                        ui.label(egui::RichText::new(t("The search looks through the General page for now.")).size(12.0).color(crate::theme::faint()));
+                        ui.label(egui::RichText::new(t("The search looks through the General and Appearance pages for now.")).size(12.0).color(crate::theme::faint()));
                     });
                     return;
                 }
@@ -111,6 +113,10 @@ impl DeskApp {
                                     self.page_settings(ui, Page::General);
                                     ui_kit::group_heading(ui, t("Desktop"));
                                     self.page_settings(ui, Page::Desktop);
+                                }
+                                Page::Appearance => {
+                                    ui_kit::page_title(ui, t("Appearance"));
+                                    self.page_settings(ui, Page::Appearance);
                                 }
                                 Page::Computer => {
                                     ui_kit::page_title(ui, t("Computer and sync"));
@@ -535,11 +541,13 @@ impl DeskApp {
                 look_names: crate::model::BUILTIN_LOOK_NAMES.iter().map(|n| n.to_string()).chain(self.layout.look_presets.iter().map(|p| p.name.clone())).collect(),
                 items_len: self.items.len(),
                 rule_items,
+                own_looks: if section == Page::Appearance { self.layout.look_presets.clone() } else { Vec::new() },
             };
             let s = &mut self.layout.settings;
             match section {
                 Page::General => settings_general(ui, s, &view, &mut out),
                 Page::Desktop => settings_desktop(ui, s, &view, &mut out),
+                Page::Appearance => settings_appearance(ui, s, &view, &mut out),
                 Page::Monitors => settings_monitors(ui, s, &view, &mut out),
                 Page::AutoTabs => settings_auto_tabs(ui, s, &view, &mut out),
                 Page::Computer => settings_computer(ui, s, &view, &mut out),
@@ -572,6 +580,26 @@ impl DeskApp {
         if let Some(p) = out.delete_snapshot {
             storage::delete_snapshot(&p);
             self.backups = storage::list_backups();
+        }
+        if let Some(i) = out.apply_look_all {
+            let builtin = crate::model::builtin_look_presets();
+            let (icon, pos) = (self.layout.settings.look_keep_title_icon, self.layout.settings.look_keep_title_pos);
+            let saved = self.layout.look_presets.clone();
+            for f in self.layout.fences.iter_mut() {
+                personalize::apply_look_entry(f, &builtin, &saved, i, icon, pos);
+            }
+            self.redraw_all = true;
+            self.mark_dirty();
+        }
+        if let Some(k) = out.delete_look {
+            if k < self.layout.look_presets.len() {
+                let gone = self.layout.look_presets.remove(k);
+                if self.layout.settings.default_look_name.as_deref() == Some(gone.name.as_str()) {
+                    self.layout.settings.default_look_name = None;
+                    self.layout.settings.default_look = None;
+                }
+                self.mark_dirty();
+            }
         }
         if out.dirty {
             self.mark_dirty();
@@ -615,6 +643,8 @@ struct SettingsView<'a> {
     items_len: usize,
     /// The desktop items an auto-sort box would sort now (on the desktop, in no other box).
     rule_items: Vec<&'a DeskItem>,
+    /// The person's own saved looks (for the Appearance page).
+    own_looks: Vec<crate::model::LookPreset>,
 }
 
 /// What the settings sections ask the app to do afterwards (see `apply_settings_outcome`).
@@ -631,6 +661,9 @@ struct SettingsOut {
     /// Save the layout now under this name / delete this named snapshot.
     save_snapshot: Option<String>,
     delete_snapshot: Option<PathBuf>,
+    /// Give every box this look (index into the built-in looks, then the person's own) / delete one of the person's own looks.
+    apply_look_all: Option<usize>,
+    delete_look: Option<usize>,
 }
 
 /// Language, the look of menus and settings, and what applying a look keeps.
@@ -653,10 +686,19 @@ fn settings_general(ui: &mut egui::Ui, s: &mut crate::model::Settings, _view: &S
             dirty = true;
         }
     });
-    group_heading(ui, t("Appearance"));
+    group_heading(ui, t("When applying a look, keep each box's own:"));
+    dirty |= toggle_row(ui, Some('\u{E8D2}'), t("Title symbol"), None, &mut s.look_keep_title_icon);
+    dirty |= toggle_row(ui, Some('\u{E8AC}'), t("Title position and visibility"), None, &mut s.look_keep_title_pos);
+    out.dirty |= dirty;
+}
+
+/// "Appearance": the style of menus and settings, ready-made looks for boxes, text colours and the evening look.
+fn settings_appearance(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &SettingsView, out: &mut SettingsOut) {
+    use ui_kit::*;
+    let mut dirty = false;
+    let label = |text: &'static str| t(text).trim_end_matches(':');
     if shown(ui.ctx(), &[t("Menus and settings"), t("Like Windows"), t("Dark"), t("Light")]) {
-        ui.label(egui::RichText::new(t("Menus and settings")).size(14.5).color(crate::theme::text()));
-        ui.add_space(4.0);
+        group_heading(ui, t("Menus and settings"));
         let mut idx = (s.theme as usize).min(2);
         if picture_cards(ui, &[t("Like Windows"), t("Dark"), t("Light")], &mut idx, paint_theme_picture) {
             s.theme = idx as u8;
@@ -664,9 +706,123 @@ fn settings_general(ui: &mut egui::Ui, s: &mut crate::model::Settings, _view: &S
         }
         ui.add_space(6.0);
     }
-    group_heading(ui, t("When applying a look, keep each box's own:"));
-    dirty |= toggle_row(ui, Some('\u{E8D2}'), t("Title symbol"), None, &mut s.look_keep_title_icon);
-    dirty |= toggle_row(ui, Some('\u{E8AC}'), t("Title position and visibility"), None, &mut s.look_keep_title_pos);
+    // Ready-made looks for boxes: pick one, make it the look new boxes start with, or give it to every box.
+    if query(ui.ctx()).is_empty() {
+        group_heading(ui, t("Looks for boxes"));
+        note(ui, t("Pick a look to make it the default for new boxes, or give it to every box. A single box is changed in its own Personalize window."), false);
+        ui.add_space(4.0);
+        let builtin = crate::model::builtin_look_presets();
+        let sel_id = egui::Id::new("appearance-look");
+        let confirm_id = egui::Id::new("appearance-look-confirm");
+        let mut sel: Option<usize> = ui.data(|d| d.get_temp(sel_id));
+        let mut confirm: Option<(usize, bool)> = ui.data(|d| d.get_temp(confirm_id));
+        let total = builtin.len() + view.own_looks.len();
+        if sel.is_some_and(|i| i >= total) {
+            sel = None;
+        }
+        let default_name = s.default_look_name.clone();
+        let is_def = |n: &str| default_name.as_deref() == Some(n);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+            for (i, p) in builtin.iter().enumerate() {
+                let name = crate::model::BUILTIN_LOOK_NAMES.get(i).copied().unwrap_or("");
+                if personalize::look_swatch(ui, &p.look, t(name), sel == Some(i), is_def(name)).clicked() {
+                    sel = Some(i);
+                    confirm = None;
+                }
+            }
+            for (k, p) in view.own_looks.iter().enumerate() {
+                let i = builtin.len() + k;
+                if personalize::look_swatch(ui, &p.look, &p.name, sel == Some(i), is_def(&p.name)).clicked() {
+                    sel = Some(i);
+                    confirm = None;
+                }
+            }
+        });
+        if let Some(i) = sel {
+            let (name, look, own) = if i < builtin.len() {
+                (crate::model::BUILTIN_LOOK_NAMES.get(i).copied().unwrap_or("").to_string(), builtin[i].look.clone(), None)
+            } else {
+                let k = i - builtin.len();
+                (view.own_looks[k].name.clone(), view.own_looks[k].look.clone(), Some(k))
+            };
+            let shown_name = match crate::model::BUILTIN_LOOK_NAMES.get(i).copied() {
+                Some(n) => t(n).to_string(),
+                None => name.clone(),
+            };
+            ui.add_space(6.0);
+            row(ui, Some('\u{E790}'), &shown_name, None, |ui| {
+                if let Some(k) = own {
+                    let sure = confirm == Some((i, true));
+                    if ui.button(if sure { t("Really delete?") } else { t("Delete") }).clicked() {
+                        if sure {
+                            out.delete_look = Some(k);
+                            sel = None;
+                            confirm = None;
+                        } else {
+                            confirm = Some((i, true));
+                        }
+                    }
+                }
+                let sure = confirm == Some((i, false));
+                if ui.button(if sure { t("Really give it to every box?") } else { t("Give to every box") }).on_hover_text(t("Every box gets this look (each keeps its own picture, and title symbol and place as chosen under General)")).clicked() {
+                    if sure {
+                        out.apply_look_all = Some(i);
+                        confirm = None;
+                    } else {
+                        confirm = Some((i, false));
+                    }
+                }
+                if is_def(&name) {
+                    if ui.button(t("Not the default")).on_hover_text(t("New boxes start with the program's own look again")).clicked() {
+                        s.default_look = None;
+                        s.default_look_name = None;
+                        dirty = true;
+                    }
+                } else if ui.button(t("Set as default")).on_hover_text(t("Every box you make from now on starts with this look")).clicked() {
+                    s.default_look = Some(Box::new(look.clone()));
+                    s.default_look_name = Some(name.clone());
+                    dirty = true;
+                }
+            });
+        }
+        ui.data_mut(|d| {
+            match sel {
+                Some(v) => d.insert_temp(sel_id, v),
+                None => d.remove::<usize>(sel_id),
+            }
+            match confirm {
+                Some(v) => d.insert_temp(confirm_id, v),
+                None => d.remove::<(usize, bool)>(confirm_id),
+            }
+        });
+    }
+    group_heading(ui, t("Colours"));
+    dirty |= toggle_row(ui, Some('\u{E790}'), t("Use Windows' accent colour for highlights"), None, &mut s.follow_accent);
+    dirty |= toggle_row(ui, Some('\u{E7A8}'), t("Darker text on bright wallpapers"), None, &mut s.auto_ink);
+    row(ui, Some('\u{E708}'), label("Evening hours (for boxes that get darker):"), None, |ui| {
+        dirty |= clock_box(ui, &mut s.night_to);
+        ui.label(t("to"));
+        dirty |= clock_box(ui, &mut s.night_from);
+        ui.label(t("from"));
+    });
+    // A whole look for the evening hours, instead of only darkening the box.
+    row(ui, Some('\u{E708}'), label("Look in the evening:"), Some(t("Every box wears this look in the evening hours and gets its own back in the morning; changes made to a box's look in the evening are replaced then.")), |ui| {
+        let shown = s.night_look.as_deref().map(look_label).unwrap_or_else(|| t("Only darker (per box)").to_string());
+        egui::ComboBox::from_id_salt("night-look").selected_text(shown).width(190.0).show_ui(ui, |ui| {
+            if ui.selectable_label(s.night_look.is_none(), t("Only darker (per box)")).clicked() && s.night_look.is_some() {
+                s.night_look = None;
+                dirty = true;
+            }
+            for name in &view.look_names {
+                let on = s.night_look.as_deref() == Some(name.as_str());
+                if ui.selectable_label(on, look_label(name)).clicked() && !on {
+                    s.night_look = Some(name.clone());
+                    dirty = true;
+                }
+            }
+        });
+    });
     out.dirty |= dirty;
 }
 
@@ -763,32 +919,6 @@ fn settings_desktop(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &Se
             dirty |= ui.add(egui::DragValue::new(&mut s.grid_size).range(4.0..=200.0).speed(1.0).suffix(" pt")).changed();
         });
     }
-    group_heading(ui, t("Colours"));
-    dirty |= toggle_row(ui, Some('\u{E790}'), t("Use Windows' accent colour for highlights"), None, &mut s.follow_accent);
-    dirty |= toggle_row(ui, Some('\u{E7A8}'), t("Darker text on bright wallpapers"), None, &mut s.auto_ink);
-    row(ui, Some('\u{E708}'), label("Evening hours (for boxes that get darker):"), None, |ui| {
-        dirty |= clock_box(ui, &mut s.night_to);
-        ui.label(t("to"));
-        dirty |= clock_box(ui, &mut s.night_from);
-        ui.label(t("from"));
-    });
-    // A whole look for the evening hours, instead of only darkening the box.
-    row(ui, Some('\u{E708}'), label("Look in the evening:"), Some(t("Every box wears this look in the evening hours and gets its own back in the morning; changes made to a box's look in the evening are replaced then.")), |ui| {
-        let shown = s.night_look.as_deref().map(look_label).unwrap_or_else(|| t("Only darker (per box)").to_string());
-        egui::ComboBox::from_id_salt("night-look").selected_text(shown).width(190.0).show_ui(ui, |ui| {
-            if ui.selectable_label(s.night_look.is_none(), t("Only darker (per box)")).clicked() && s.night_look.is_some() {
-                s.night_look = None;
-                dirty = true;
-            }
-            for name in &view.look_names {
-                let on = s.night_look.as_deref() == Some(name.as_str());
-                if ui.selectable_label(on, look_label(name)).clicked() && !on {
-                    s.night_look = Some(name.clone());
-                    dirty = true;
-                }
-            }
-        });
-    });
     group_heading(ui, t("Search and shortcuts"));
     dirty |= toggle_row(ui, Some('\u{E721}'), t("Quick search also finds programs (from the Start menu)"), None, &mut s.search_apps);
     dirty |= toggle_row(ui, Some('\u{E713}'), t("Quick search also finds Windows settings"), None, &mut s.search_settings);
