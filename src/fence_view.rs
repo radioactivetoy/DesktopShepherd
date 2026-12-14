@@ -454,16 +454,22 @@ pub fn paint_body_overlays(painter: &egui::Painter, fence: &Fence, rect: Rect, s
         painter.add(egui::Shape::mesh(mesh));
     }
     if fence.texture {
-        paint_noise(painter, rect.shrink(1.0 * scale));
+        // Fainter on a see-through box (the backdrop's own texture shows there), full on a solid one.
+        let k = 0.5 + 0.5 * (fence.alpha as f32 / 255.0);
+        paint_noise(painter, rect.shrink(1.0 * scale), (fence.texture_strength.min(100) as f32 * k).round() as u8, crate::ink::night_rgb(fence.color));
     }
 }
 
 /// Side of the noise tile in pixels.
 const NOISE: usize = 128;
 
-/// The noise picture: white and black specks at about 1-2 % opacity, made once per drawing context.
+/// The noise picture: fine monochrome grain like Windows' acrylic. Each texel is a soft (bell-shaped)
+/// amount of white or black, so most texels are nearly invisible and a few stand out a little: this
+/// reads as fine film grain, where one fixed strength for every texel read as coarse salt and pepper.
+/// White and black are equally likely, so the box's overall colour does not change. This is the
+/// strongest version (about 1-2 % on average, never more than 4 %); `paint_noise` scales it down.
 fn noise_texture(ctx: &egui::Context) -> egui::TextureHandle {
-    let id = egui::Id::new("acrylic-noise");
+    let id = egui::Id::new("acrylic-noise-v3");
     if let Some(h) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
         return h;
     }
@@ -476,12 +482,14 @@ fn noise_texture(ctx: &egui::Context) -> egui::TextureHandle {
     };
     let mut px = Vec::with_capacity(NOISE * NOISE);
     for _ in 0..NOISE * NOISE {
-        let r = next();
-        // Specks that average out: half white, half black, same strength. A grey speck lightens a
-        // dark backdrop and darkens a bright one, so the same grain looked dirty on one monitor and
-        // fine on another; balanced specks leave the box's colour alone and only add texture.
-        let v = if r & 1 == 0 { 255 } else { 0 };
-        let a = 2 + ((r >> 8) & 0x3) as u8; // 2..5 of 255 (1-2 %, like Windows acrylic)
+        // Sum of four uniform numbers = a bell curve around 0, scaled to about -1..1.
+        let mut n = 0.0f32;
+        for _ in 0..4 {
+            n += (next() >> 8) as f32 / 16_777_216.0 - 0.5;
+        }
+        let n = (n / 2.0).clamp(-0.8, 0.8); // no bright outliers
+        let a = (n.abs().powf(1.5) * 18.0 + 0.5) as u8; // 0..10 of 255
+        let v = if n >= 0.0 { 255 } else { 0 };
         px.push(Color32::from_rgba_unmultiplied(v, v, v, a));
     }
     let img = egui::ColorImage { size: [NOISE, NOISE], pixels: px };
@@ -495,13 +503,22 @@ fn noise_texture(ctx: &egui::Context) -> egui::TextureHandle {
 /// every monitor (a tile edge between two pixels, or smoothing, turned it into soft blotches on one
 /// scale). The renderer clamps texture coordinates, so each tile is its own quad; all tiles go
 /// into one mesh.
-fn paint_noise(painter: &egui::Painter, rect: Rect) {
+fn paint_noise(painter: &egui::Painter, rect: Rect, strength: u8, rgb: [u8; 3]) {
+    if strength == 0 {
+        return;
+    }
     let tex = noise_texture(painter.ctx());
     let ppp = painter.ctx().pixels_per_point().max(0.5);
     let to_px = |v: f32| (v * ppp).round();
     let (x0, y0) = (to_px(rect.min.x), to_px(rect.min.y));
     let (x1, y1) = (to_px(rect.max.x), to_px(rect.max.y));
     let tile = NOISE as f32;
+    // The light specks are the box's own colour, lightened, so they lift the surface instead of adding
+    // white dots; the dark specks stay black. Premultiplied, so this also scales colour and opacity by
+    // strength / 100.
+    let k = strength.min(100) as f32 / 100.0;
+    let light = |c: u8| ((c as f32 + (255.0 - c as f32) * 0.5) * k).round() as u8;
+    let tint = Color32::from_rgba_premultiplied(light(rgb[0]), light(rgb[1]), light(rgb[2]), (255.0 * k).round() as u8);
     let mut mesh = egui::Mesh::with_texture(tex.id());
     let mut y = y0;
     while y < y1 {
@@ -511,7 +528,7 @@ fn paint_noise(painter: &egui::Painter, rect: Rect) {
             let w = tile.min(x1 - x);
             let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(w / tile, h / tile));
             let r = Rect::from_min_size(Pos2::new(x / ppp, y / ppp), Vec2::new(w / ppp, h / ppp));
-            mesh.add_rect_with_uv(r, uv, Color32::WHITE);
+            mesh.add_rect_with_uv(r, uv, tint);
             x += tile;
         }
         y += tile;

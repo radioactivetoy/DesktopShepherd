@@ -265,6 +265,10 @@ pub(super) fn effect_options(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
         }
     }
     dirty |= check_row(ui, &mut fence.texture, t("Grain texture"));
+    if fence.texture {
+        let pct = format!("{}%", fence.texture_strength);
+        dirty |= slider_row(ui, t("Strength"), pct, &mut |ui| ui.add(egui::Slider::new(&mut fence.texture_strength, 0..=100).show_value(false)).changed());
+    }
     if let Some(i) = pick_row(ui, t("Accent border"), &[t("Off"), t("Always"), t("On hover")], fence.accent_border as usize, 60.0) {
         fence.accent_border = i as u8;
         dirty = true;
