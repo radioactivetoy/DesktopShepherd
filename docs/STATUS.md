@@ -21,6 +21,18 @@ Stocks & currency (`quotes.rs`): Yahoo chart address (v8, no account) through `n
 the live answer format was checked by hand (200, no special User-Agent needed) but the widget face has
 not been seen on screen.
 
+Unreleased, ideas from PecoFence (built and compiled, never run on a live desktop yet): (1) sorting rules also match where a
+shortcut points (`CategoryRule.target`, read by the shortcut reader through `fileops::link_target`; `fileops::links_rev` makes the
+boxes look again when it learned more, only while such a rule exists), a size range (`min_mb` / `max_mb`) and files / folders only
+(`kind`); (2) dropping a box's title on another box's title groups them (`fence_window::box_under_cursor`,
+`fence_logic::title_drop_target`), dragging a name off the group strip ungroups (`dragged_out_of_strip`); (3) Ctrl+Tab /
+Ctrl+Shift+Tab (desktop typing keys, `TypedCmd::CycleTab`, `DeskApp::cycle_tab`) switch tab or group member of the box under the
+mouse; (4) named snapshots (`storage::save_snapshot`, `snapshot-<name>.json` in `backups\`, Settings > Backups); (5) `Fence.hide_when_empty`
+(box menu; `DeskApp.empty_hidden`, merged into `away` by `update_away`, checked only when `desk_rev` changes); (6) `Fence.previews`
+(Personalize > Icons and layout): `IconCache::get_preview` asks the icon loader for Windows' thumbnail (`SIIGBF_THUMBNAILONLY`, key
+prefixed with `\u{1}`, at most 160 px, square canvas, never written to the disk cache; a preview is not refreshed when the file changes).
+Quick Reveal (Peek) already existed: Settings > Desktop, off by default.
+
 Release process in short: the workflow (`.github/workflows/release.yml`: read-only build job +
 separate publish job, actions pinned to SHAs, Rust 1.100.0) stops if the tag does not equal the
 version in Cargo.toml. It publishes the Setup exe, the Portable zip, `SHA256SUMS.txt` and
