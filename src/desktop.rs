@@ -1354,8 +1354,10 @@ pub fn request_fullscreen_check() {
     crate::runloop::wake_after(std::time::Duration::ZERO);
 }
 
-/// Looks at the state when a look is due (otherwise does nothing). Returns true when the
-/// full-screen flag or the covered monitor changed. Call from the app's pass.
+/// Asks for a look at the state when one is due (otherwise does nothing). The look itself runs on a
+/// helper thread (`look_worker`) that wakes the app when something changed; only when that thread
+/// can't be started does it run here and return true if the flag, the covered monitor or the
+/// windows changed. Call from the app's pass.
 pub fn poll_fullscreen() -> bool {
     let now = std::time::Instant::now();
     let (due, next) = match FS_DUE.lock() {
@@ -1372,6 +1374,55 @@ pub fn poll_fullscreen() -> bool {
     if !due {
         return false;
     }
+    // The look asks Windows about other programs' windows (the desktop window manager, the shell). If
+    // the system stalls (a graphics or window-manager hang that freezes other programs too), that
+    // must not freeze our message loop: it runs on its own long-lived helper thread, and the app
+    // reads the result on its next pass (the helper wakes it when something changed).
+    if look_helper() {
+        let (m, c) = &LOOK;
+        if let Ok(mut g) = m.lock() {
+            *g = true;
+        }
+        c.notify_one();
+        return false;
+    }
+    // No helper thread could be started: look right here, as before.
+    do_look()
+}
+
+/// A look is wanted (set by `poll_fullscreen`, taken by the helper thread).
+static LOOK: (std::sync::Mutex<bool>, std::sync::Condvar) = (std::sync::Mutex::new(false), std::sync::Condvar::new());
+
+/// Starts the helper thread once; false when it could not be started.
+fn look_helper() -> bool {
+    static OK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OK.get_or_init(|| std::thread::Builder::new().name("window-look".into()).spawn(look_worker).is_ok())
+}
+
+fn look_worker() {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+    let (m, c) = &LOOK;
+    loop {
+        {
+            let mut g = m.lock().unwrap_or_else(|e| e.into_inner());
+            while !*g {
+                g = c.wait(g).unwrap_or_else(|e| e.into_inner());
+            }
+            *g = false;
+        }
+        if do_look() {
+            crate::runloop::wake_after(std::time::Duration::ZERO);
+        }
+    }
+}
+
+/// One look at the foreground window and the other programs' windows; stores the answers. True when
+/// the full-screen flag, the covered monitor or the windows changed.
+fn do_look() -> bool {
     let (fs, mon) = detect_fullscreen();
     let old_fs = FULLSCREEN.swap(fs, std::sync::atomic::Ordering::Relaxed);
     let mut changed = old_fs != fs;
