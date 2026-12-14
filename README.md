@@ -7,7 +7,7 @@
 [Download the latest release](https://github.com/radioactivetoy/DesktopShepherd/releases/latest)
 (Setup or Portable) - current version: 1.0.22
 
-<img src="docs/screenshots/overview.png" alt="DesktopShepherd boxes on a Windows 11 desktop: apps with This PC and the Recycle Bin, documents in tabs by kind, a Downloads folder box, and widgets" width="100%">
+<img src="docs/screenshots/overview.png" alt="DesktopShepherd boxes on a Windows 11 desktop: apps, documents in tabs by kind, a project box with tabs, and clock, calendar, weather, stocks, to-do and note widgets" width="100%">
 
 *Translucent boxes hold your icons and widgets, and sit right on the desktop.*
 
@@ -208,6 +208,18 @@ menu under **"Widget settings..."**.
   wallpaper. It also works with wallpaper slideshows.
 
 <p>
+<img src="docs/screenshots/looks.png" alt="The Looks page of Personalize: every look drawn as a real box on the wallpaper" width="700">
+</p>
+<p>
+<img src="docs/screenshots/look-cards.gif" alt="Clicking through looks changes the box at once" width="700">
+</p>
+<p>
+<img src="docs/screenshots/tab-merge-drag.gif" alt="Dragging a box onto another box's title makes it a tab; pulling the name off the strip takes it out again" width="700">
+</p>
+<p>
+<img src="docs/screenshots/smart-box.png" alt="A smart box searching a folder and its subfolders, with its editor" width="700">
+</p>
+<p>
 <img src="docs/screenshots/personalize.png" alt="Personalize window" width="700">
 </p>
 <p>
@@ -237,6 +249,9 @@ menu under **"Widget settings..."**.
 
 <p>
 <img src="docs/screenshots/settings.png" alt="Settings window" width="700">
+</p>
+<p>
+<img src="docs/screenshots/settings-appearance.png" alt="The Appearance page of Settings with theme cards and look cards" width="700">
 </p>
 <p>
 <img src="docs/screenshots/layout.png" alt="Layout page" width="700">
