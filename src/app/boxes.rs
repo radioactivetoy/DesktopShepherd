@@ -75,22 +75,39 @@ impl DeskApp {
             self.ui.movable = movable;
             // A box just pulled out of a group follows the mouse as soon as its window is there.
             if let Some((id, grab, since, moving)) = self.tear {
-                if !crate::ghost::primary_button_down() || since.elapsed() > Duration::from_secs(3) {
+                let down = crate::ghost::primary_button_down();
+                // Over another box's title: it lights up, and letting go there puts the box in its group.
+                let over = super::fence_window::box_under_cursor(&self.ui, id);
+                if !down || (!moving && since.elapsed() > Duration::from_secs(3)) {
                     self.tear = None;
                     self.ui.moved_by_person.insert(id);
                     self.ui.rebind.insert(id);
                     self.redraw_all = true;
-                } else if !moving {
-                    match self.ui.hwnds.get(&id) {
-                        Some(&h) if desktop::window_visible(h) => {
+                    self.ui.drop_hint = None;
+                    if let (false, Some(keep)) = (down, over) {
+                        self.actions.push(Act::GroupWith { keep, join: id });
+                    }
+                    crate::runloop::wake_after(Duration::ZERO);
+                } else {
+                    if over != self.ui.drop_hint {
+                        self.ui.drop_hint = over;
+                        self.ui.hint_redraw = true;
+                    }
+                    if !moving {
+                        if let Some(&h) = self.ui.hwnds.get(&id).filter(|h| desktop::window_visible(**h)) {
                             let snap = snap_targets(&self.ui, id, 1.0);
                             crate::host::move_with_mouse(h, grab, snap, Vec::new());
                             desktop::raise_above_boxes(h);
                             self.tear = Some((id, grab, since, true));
                         }
-                        _ => crate::runloop::wake_after(Duration::from_millis(30)),
                     }
+                    // Only while the button is held.
+                    crate::runloop::wake_after(Duration::from_millis(30));
                 }
+            } else if self.ui.tear_sent.is_some() && !crate::ghost::primary_button_down() {
+                // The strip the name came from can be gone (a group of two ends), so its drag never
+                // reports the release: forget it here, or the next pull of that name does nothing.
+                self.ui.tear_sent = None;
             }
             // For the "Group with..." list and the strip of names on grouped boxes.
             let name_of = |f: &Fence| if f.name.trim().is_empty() { t("(no name)").to_string() } else { f.name.clone() };

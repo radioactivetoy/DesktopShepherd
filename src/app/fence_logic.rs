@@ -261,9 +261,10 @@ pub(super) fn title_drop_target(cursor: (i32, i32), boxes: &[(u64, [i32; 4])], o
 }
 
 /// A name of a group's strip was dragged and let go at `pos` (points, in the box's window of
-/// `size`, the strip's row at `row_y`): far enough off the strip to mean "take it out of the group".
+/// `size`, the strip's row at `row_y`, 24 high): a few points off the row is enough to mean "take it out of
+/// the group".
 pub(super) fn dragged_out_of_strip(pos: (f32, f32), size: (f32, f32), row_y: f32) -> bool {
-    pos.0 < -8.0 || pos.0 > size.0 + 8.0 || pos.1 < row_y - 36.0 || pos.1 > row_y + 60.0
+    pos.0 < -8.0 || pos.0 > size.0 + 8.0 || pos.1 < row_y - 10.0 || pos.1 > row_y + 34.0
 }
 
 pub(super) fn tab_drop_target(names: &[String], rule_names: &[&str], rule_tabs: bool, hit: Option<usize>, from: usize) -> Option<usize> {
@@ -294,6 +295,10 @@ mod tests {
         assert!(dragged_out_of_strip((100.0, 200.0), (300.0, 200.0), 20.0));
         assert!(dragged_out_of_strip((-30.0, 20.0), (300.0, 200.0), 20.0));
         assert!(!dragged_out_of_strip((120.0, 30.0), (300.0, 200.0), 20.0));
+        // A small pull up or down is enough (the row runs from 20 to 44).
+        assert!(dragged_out_of_strip((120.0, 9.0), (300.0, 200.0), 20.0));
+        assert!(dragged_out_of_strip((120.0, 55.0), (300.0, 200.0), 20.0));
+        assert!(!dragged_out_of_strip((120.0, 50.0), (300.0, 200.0), 20.0));
     }
 
     #[test]

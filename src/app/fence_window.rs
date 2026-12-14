@@ -813,13 +813,17 @@ fn title_bar(
 }
 
 /// The other shown box whose title strip the mouse is on (a box was just dropped there).
-fn box_under_cursor(st: &UiState, own: u64) -> Option<u64> {
+pub(super) fn box_under_cursor(st: &UiState, own: u64) -> Option<u64> {
     #[cfg(windows)]
     {
         let c = desktop::cursor_points(1.0)?;
         let boxes: Vec<(u64, [i32; 4])> = st.hwnds.iter().filter(|(id, h)| **id != own && desktop::window_visible(**h)).filter_map(|(id, h)| desktop::window_rect_px(*h).map(|r| (*id, r))).collect();
-        let strip = (40.0 * desktop::system_scale()).round() as i32;
-        crate::app::fence_logic::title_drop_target((c.x as i32, c.y as i32), &boxes, own, strip)
+        let k = desktop::system_scale();
+        let at = (c.x as i32, c.y as i32);
+        // A grouped box also takes the drop on its strip of names, under the title.
+        let grouped: Vec<(u64, [i32; 4])> = boxes.iter().filter(|(id, _)| st.groups.iter().any(|(m, _)| m.iter().any(|(mid, _)| mid == id))).copied().collect();
+        crate::app::fence_logic::title_drop_target(at, &grouped, own, (68.0 * k).round() as i32)
+            .or_else(|| crate::app::fence_logic::title_drop_target(at, &boxes, own, (40.0 * k).round() as i32))
     }
     #[cfg(not(windows))]
     {
