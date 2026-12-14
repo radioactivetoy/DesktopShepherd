@@ -790,10 +790,8 @@ pub(super) static DE: &[(&str, &str)] = &[
     ("Updates and backups", "Updates und Sicherungen"),
     ("Boxes: {} · Items: {}", "Boxen: {} · Elemente: {}"),
     ("The search looks through the General page for now.", "Die Suche durchsucht vorerst die Seite Allgemein."),
-    ("Appearance", "Darstellung"),
     ("Menus and settings", "Menüs und Einstellungen"),
     ("Colours", "Farben"),
-    ("Search and shortcuts", "Suche und Tastenkürzel"),
     ("Fade strength and delay", "Stärke und Verzögerung des Ausblendens"),
     ("Bright edge", "Heller Rand"),
 ];

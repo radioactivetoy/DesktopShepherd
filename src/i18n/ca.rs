@@ -790,10 +790,8 @@ pub(super) static CA: &[(&str, &str)] = &[
     ("Updates and backups", "Actualitzacions i còpies"),
     ("Boxes: {} · Items: {}", "Caixes: {} · Elements: {}"),
     ("The search looks through the General page for now.", "Per ara la cerca mira a la pàgina General."),
-    ("Appearance", "Aparença"),
     ("Menus and settings", "Menús i ajustos"),
     ("Colours", "Colors"),
-    ("Search and shortcuts", "Cerca i dreceres"),
     ("Fade strength and delay", "Intensitat i retard de l'esvaïment"),
     ("Bright edge", "Vora brillant"),
 ];

@@ -85,7 +85,7 @@ fn card_frame() -> egui::Frame {
 }
 
 fn glyph_box(ui: &mut egui::Ui, glyph: Option<char>) {
-    let (r, _) = ui.allocate_exact_size(Vec2::new(30.0, 28.0), Sense::hover());
+    let (r, _) = ui.allocate_exact_size(Vec2::new(30.0, 21.0), Sense::hover());
     if let Some(g) = glyph {
         ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, g, FontId::proportional(19.0), crate::theme::text());
     }
