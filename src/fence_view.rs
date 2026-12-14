@@ -480,9 +480,9 @@ fn paint_gradient_border(painter: &egui::Painter, fence: &Fence, rect: Rect, sca
 /// faces there (so corners catch the light as a curve, not as a straight gradient), and a faint
 /// minimum keeps the whole outline visible. One static mesh, no animation: nothing repaints for it.
 fn paint_glass_edge(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f32, width: f32, base: Color32) {
-    const N: usize = 10;
+    const N: usize = 20;
     let radii = scaled_radii(fence, scale);
-    let hair = 0.9 * scale;
+    let hair = 1.3 * scale;
     let rim = width.clamp(1.2 * scale, 1.8 * scale);
     let band = 4.0 * scale;
     let limit = rect.width().min(rect.height()) / 2.0;
@@ -497,9 +497,9 @@ fn paint_glass_edge(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f
     let light = |outer: Pos2, inner: Pos2| {
         let n = (outer - inner).normalized();
         let n = if n.x.is_finite() && n.y.is_finite() { n } else { egui::vec2(0.0, -1.0) };
-        let key = (n.dot(egui::vec2(-0.6, -0.8))).max(0.0).powf(1.6);
-        let back = (n.dot(egui::vec2(0.6, 0.8))).max(0.0).powf(2.0) * 0.5;
-        (0.22 + key + back).min(1.0)
+        let key = (n.dot(egui::vec2(-0.6, -0.8))).max(0.0).powf(2.4);
+        let back = (n.dot(egui::vec2(0.6, 0.8))).max(0.0).powf(3.0) * 0.18;
+        (0.10 + key + back).min(1.0)
     };
     let n = r0.len() as u32;
     let mut mesh = egui::Mesh::default();
@@ -510,12 +510,12 @@ fn paint_glass_edge(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f
         }
         first
     };
-    let shadow = Color32::from_black_alpha((90.0 * strength) as u8);
+    let shadow = Color32::from_black_alpha((150.0 * strength) as u8);
     let spec = |i: usize, k: f32| {
         let l = light(r1[i], r2[i]);
         Color32::from_rgba_unmultiplied(lr, lg, lb, (255.0 * strength * l * k).round().clamp(0.0, 255.0) as u8)
     };
-    let a0 = add_ring(&r0, &|_| shadow);
+    let a0 = add_ring(&r0, &|_| Color32::TRANSPARENT);
     let a1 = add_ring(&r1, &|_| shadow);
     let b1 = add_ring(&r1, &|i| spec(i, 1.0));
     let b2 = add_ring(&r2, &|i| spec(i, 0.9));
