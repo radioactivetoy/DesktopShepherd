@@ -349,6 +349,10 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
 fn tab_colour(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
     let mut dirty = false;
     heading(ui, t("Colour"));
+    // The wallpaper switch comes first: while it is on the colours below are not used (the box takes
+    // the wallpaper's colour), so they are shown dimmed and a swatch click turns the switch off.
+    dirty |= check_row(ui, &mut fence.wallpaper_tint, t("Colour from the wallpaper"));
+    let from_wallpaper = fence.wallpaper_tint;
     // One row of swatches; the clear-glass one is drawn as see-through (a checkerboard).
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
@@ -357,17 +361,18 @@ fn tab_colour(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
             let (r, resp) = ui.allocate_exact_size(Vec2::new(28.0, 30.0), Sense::click());
             let p = ui.painter();
             let c = r.center();
-            let selected = fence.color == *rgb && fence.alpha == *alpha;
+            let selected = !from_wallpaper && fence.color == *rgb && fence.alpha == *alpha;
+            let fade = if from_wallpaper { 0.35 } else { 1.0 };
             if *alpha < 60 {
                 // Clear glass: checkerboard inside the circle.
-                p.circle_filled(c, 10.0, Color32::from_gray(200));
+                p.circle_filled(c, 10.0, Color32::from_gray(200).gamma_multiply(fade));
                 for (dx, dy) in [(-4.0, -4.0), (4.0, 4.0)] {
-                    p.rect_filled(Rect::from_center_size(c + Vec2::new(dx, dy), Vec2::splat(7.0)), 0.0, Color32::from_gray(120));
+                    p.rect_filled(Rect::from_center_size(c + Vec2::new(dx, dy), Vec2::splat(7.0)), 0.0, Color32::from_gray(120).gamma_multiply(fade));
                 }
             } else {
-                p.circle_filled(c, 10.0, Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
+                p.circle_filled(c, 10.0, Color32::from_rgb(rgb[0], rgb[1], rgb[2]).gamma_multiply(fade));
             }
-            p.circle_stroke(c, 10.0, egui::Stroke::new(1.0_f32, crate::theme::text().linear_multiply(0.3)));
+            p.circle_stroke(c, 10.0, egui::Stroke::new(1.0_f32, crate::theme::text().linear_multiply(0.3 * fade)));
             if selected {
                 p.circle_stroke(c, 13.0, egui::Stroke::new(2.0_f32, accent()));
             } else if resp.hovered() {
@@ -376,19 +381,20 @@ fn tab_colour(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
             if resp.on_hover_text(t(name)).clicked() {
                 fence.color = *rgb;
                 fence.alpha = *alpha;
+                fence.wallpaper_tint = false;
                 dirty = true;
             }
         }
     });
-    // Any colour (with its opacity), picked by hand.
+    // Any colour (with its opacity), picked by hand; greyed out while the colour comes from the wallpaper.
     let mut tint = Color32::from_rgba_unmultiplied(fence.color[0], fence.color[1], fence.color[2], fence.alpha);
-    if color_row(ui, "box-colour", t("Any colour…"), &mut tint, true) {
+    let picked = ui.add_enabled_ui(!from_wallpaper, |ui| color_row(ui, "box-colour", t("Any colour…"), &mut tint, true)).inner;
+    if picked {
         let [r, g, b, a] = tint.to_srgba_unmultiplied();
         fence.color = [r, g, b];
         fence.alpha = a;
         dirty = true;
     }
-    dirty |= check_row(ui, &mut fence.wallpaper_tint, t("Colour from the wallpaper"));
     sep(ui);
     let alpha_pct = format!("{}%", (fence.alpha as f32 / 2.55).round());
     dirty |= slider_row(ui, t("Opacity"), alpha_pct, &mut |ui| ui.add(egui::Slider::new(&mut fence.alpha, 0..=255).show_value(false)).changed());
@@ -414,13 +420,15 @@ fn tab_shape(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
         fence.border_style = i as u8;
         dirty = true;
     }
+    // The wallpaper switch first; the colour below is greyed out while it is on.
+    dirty |= check_row(ui, &mut fence.wallpaper_border, t("Border colour from the wallpaper"));
     let [r, g, b, a] = fence.border_color;
     let mut border = Color32::from_rgba_unmultiplied(r, g, b, a);
-    if color_row(ui, "border-colour", t("Border colour…"), &mut border, true) {
+    let picked = ui.add_enabled_ui(!fence.wallpaper_border, |ui| color_row(ui, "border-colour", t("Border colour…"), &mut border, true)).inner;
+    if picked {
         fence.border_color = border.to_srgba_unmultiplied();
         dirty = true;
     }
-    dirty |= check_row(ui, &mut fence.wallpaper_border, t("Border colour from the wallpaper"));
     dirty
 }
 
