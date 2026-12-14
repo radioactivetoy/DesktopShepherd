@@ -507,7 +507,7 @@ pub(super) static FR: &[(&str, &str)] = &[
     ("Cancel", "Annuler"),
     ("Centre", "Centre"),
     ("Choose a look…", "Choisir un aspect…"),
-    ("Looks that come with the program", "Aspects fournis avec le programme"),
+    ("Built-in looks", "Aspects intégrés"),
     ("Your looks", "Vos aspects"),
     ("OK", "OK"),
     ("Replace", "Remplacer"),

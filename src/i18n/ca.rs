@@ -507,7 +507,7 @@ pub(super) static CA: &[(&str, &str)] = &[
     ("Cancel", "Cancel·la"),
     ("Centre", "Centre"),
     ("Choose a look…", "Tria un aspecte…"),
-    ("Looks that come with the program", "Aspectes inclosos al programa"),
+    ("Built-in looks", "Aspectes inclosos"),
     ("Your looks", "Els teus aspectes"),
     ("OK", "D’acord"),
     ("Replace", "Substitueix"),

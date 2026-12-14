@@ -507,7 +507,7 @@ pub(super) static DE: &[(&str, &str)] = &[
     ("Cancel", "Abbrechen"),
     ("Centre", "Mitte"),
     ("Choose a look…", "Aussehen wählen…"),
-    ("Looks that come with the program", "Mitgeliefertes Aussehen"),
+    ("Built-in looks", "Integriertes Aussehen"),
     ("Your looks", "Eigenes Aussehen"),
     ("OK", "OK"),
     ("Replace", "Ersetzen"),

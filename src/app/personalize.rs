@@ -156,13 +156,14 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
         let mut delete_own: Option<usize> = None;
         let mut set_default: Option<usize> = None;
         let mut clear_default = false;
+        let mut set_builtin_default: Option<usize> = None;
         let default_name = settings.default_look_name.clone();
         let is_def = |n: &str| default_name.as_deref() == Some(n);
         let mut rename_own: Option<(usize, String)> = None;
         egui::popup_below_widget(ui, pop_id, &btn, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
             ui.set_width(5.0 * 86.0);
             ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-            ui.label(egui::RichText::new(t("Looks that come with the program")).size(12.0).color(crate::theme::soft()));
+            ui.label(egui::RichText::new(t("Built-in looks")).size(12.0).color(crate::theme::soft()));
             ui.horizontal_wrapped(|ui| {
                 for (i, preset) in builtin.iter().enumerate() {
                     let label = t(crate::model::BUILTIN_LOOK_NAMES.get(i).copied().unwrap_or(""));
@@ -171,6 +172,20 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
                     }
                 }
             });
+            // Make the chosen built-in look the one new boxes start with.
+            if let Some(i) = sel.filter(|s| *s < builtin.len()) {
+                let n = crate::model::BUILTIN_LOOK_NAMES.get(i).copied().unwrap_or("");
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(t(n)).color(crate::theme::text()));
+                    if is_def(n) {
+                        if ui.button(t("Not the default")).on_hover_text(t("New boxes start with the program's own look again")).clicked() {
+                            clear_default = true;
+                        }
+                    } else if ui.button(t("Set as default")).on_hover_text(t("Every box you make from now on starts with this look")).clicked() {
+                        set_builtin_default = Some(i);
+                    }
+                });
+            }
             if !presets.is_empty() {
                 ui.add_space(4.0);
                 ui.label(egui::RichText::new(t("Your looks")).size(12.0).color(crate::theme::soft()));
@@ -238,6 +253,11 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
                 settings.default_look_name = Some(p.name.clone());
                 dirty = true;
             }
+        }
+        if let Some(p) = set_builtin_default.and_then(|i| builtin.get(i).map(|p| (i, p))) {
+            settings.default_look = Some(Box::new(p.1.look.clone()));
+            settings.default_look_name = crate::model::BUILTIN_LOOK_NAMES.get(p.0).map(|n| n.to_string());
+            dirty = true;
         }
         if clear_default {
             settings.default_look = None;
