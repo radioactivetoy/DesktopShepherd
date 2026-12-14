@@ -1,0 +1,438 @@
+//! Building blocks of the Settings window: a big page title, small section headings, one rounded
+//! card per setting (icon, name, small hint, the control at the right), real on/off switches,
+//! drop-down rows, theme cards and the "Find a setting" search. Drawing only: nothing here starts
+//! a thread or asks for repaints (the switch animates for 0.12 s, then rests).
+
+use super::*;
+
+const SEARCH_KEY: &str = "settings-search";
+
+/// What is typed in the "Find a setting" box (lower case, trimmed; empty = not searching).
+pub(super) fn query(ctx: &egui::Context) -> String {
+    ctx.data(|d| d.get_temp::<String>(egui::Id::new(SEARCH_KEY))).unwrap_or_default().trim().to_lowercase()
+}
+
+/// The search box at the top of the side list.
+pub(super) fn search_box(ui: &mut egui::Ui) {
+    let id = egui::Id::new(SEARCH_KEY);
+    let mut text: String = ui.data_mut(|d| d.get_temp(id).unwrap_or_default());
+    let before = text.clone();
+    ui.add(egui::TextEdit::singleline(&mut text).hint_text(format!("{}  {}", t("Find a setting"), icon::SEARCH)).desired_width(f32::INFINITY).margin(Vec2::new(10.0, 7.0)));
+    if text != before {
+        ui.data_mut(|d| d.insert_temp(id, text));
+    }
+}
+
+/// Whether a setting with these texts is shown now (always, unless a search is typed).
+pub(super) fn shown(ctx: &egui::Context, texts: &[&str]) -> bool {
+    let q = query(ctx);
+    q.is_empty() || texts.iter().any(|t| t.to_lowercase().contains(&q))
+}
+
+/// The big title of a page.
+pub(super) fn page_title(ui: &mut egui::Ui, text: &str) {
+    ui.add_space(2.0);
+    ui.label(egui::RichText::new(text).size(28.0).strong().color(crate::theme::strong()));
+    ui.add_space(8.0);
+}
+
+/// A short bold heading above a group of cards (hidden while searching).
+pub(super) fn group_heading(ui: &mut egui::Ui, text: &str) {
+    if !query(ui.ctx()).is_empty() {
+        return;
+    }
+    ui.add_space(12.0);
+    ui.label(egui::RichText::new(text).size(15.0).strong().color(crate::theme::strong()));
+    ui.add_space(5.0);
+}
+
+/// One card. `title` and `hint` are the texts (the search looks at them), `glyph` a Segoe Fluent
+/// icon character. `control` is drawn at the right edge; wide controls go in `row_below`.
+pub(super) fn row(ui: &mut egui::Ui, glyph: Option<char>, title: &str, hint: Option<&str>, control: impl FnOnce(&mut egui::Ui)) {
+    if !shown(ui.ctx(), &[title, hint.unwrap_or("")]) {
+        return;
+    }
+    card_frame().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            glyph_box(ui, glyph);
+            let left = (ui.available_width() * 0.62).max(160.0);
+            ui.allocate_ui_with_layout(Vec2::new(left, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.set_width(left);
+                title_and_hint(ui, title, hint);
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), control);
+        });
+    });
+    ui.add_space(3.0);
+}
+
+/// A small note under the cards (hidden while searching).
+pub(super) fn note(ui: &mut egui::Ui, text: &str, warn: bool) {
+    if !query(ui.ctx()).is_empty() {
+        return;
+    }
+    let c = if warn { crate::theme::warn() } else { crate::theme::faint() };
+    ui.label(egui::RichText::new(text).size(12.0).color(c));
+}
+
+fn card_frame() -> egui::Frame {
+    egui::Frame::new()
+        .fill(crate::theme::card())
+        .corner_radius(egui::CornerRadius::same(7))
+        .stroke(egui::Stroke::new(1.0_f32, crate::theme::line()))
+        .inner_margin(egui::Margin::symmetric(14, 10))
+}
+
+fn glyph_box(ui: &mut egui::Ui, glyph: Option<char>) {
+    let (r, _) = ui.allocate_exact_size(Vec2::new(30.0, 21.0), Sense::hover());
+    if let Some(g) = glyph {
+        ui.painter().text(r.center() + Vec2::new(0.0, 11.0), egui::Align2::CENTER_CENTER, g, FontId::proportional(19.0), crate::theme::text());
+    }
+}
+
+fn title_and_hint(ui: &mut egui::Ui, title: &str, hint: Option<&str>) {
+    ui.label(egui::RichText::new(title).size(14.5).color(crate::theme::text()));
+    if let Some(h) = hint {
+        ui.label(egui::RichText::new(h).size(12.0).color(crate::theme::faint()));
+    }
+}
+
+/// An on/off switch. Returns the response (`changed()` when flipped).
+pub(super) fn switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
+    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(42.0, 22.0), Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    let k = ui.ctx().animate_bool_with_time(resp.id, *on, 0.12);
+    let p = ui.painter();
+    let radius = egui::CornerRadius::same(11);
+    let off_fill = crate::theme::line();
+    let fill = Color32::from_rgb(
+        lerp_u8(off_fill.r(), accent().r(), k),
+        lerp_u8(off_fill.g(), accent().g(), k),
+        lerp_u8(off_fill.b(), accent().b(), k),
+    );
+    p.rect_filled(rect, radius, if k > 0.0 { fill } else { crate::theme::hover() });
+    if k < 1.0 {
+        p.rect_stroke(rect, radius, egui::Stroke::new(1.0_f32, crate::theme::soft().linear_multiply(1.0 - k)), egui::StrokeKind::Inside);
+    }
+    let knob_r = if resp.hovered() { 7.0 } else { 6.0 };
+    let x = egui::lerp((rect.left() + 11.0)..=(rect.right() - 11.0), k);
+    let knob = if *on { Color32::BLACK } else { crate::theme::soft() };
+    p.circle_filled(Pos2::new(x, rect.center().y), knob_r, knob);
+    resp
+}
+
+fn lerp_u8(a: u8, b: u8, k: f32) -> u8 {
+    (a as f32 + (b as f32 - a as f32) * k).round().clamp(0.0, 255.0) as u8
+}
+
+/// A card with an on/off switch ("On" / "Off" beside it). Returns true when flipped.
+pub(super) fn toggle_row(ui: &mut egui::Ui, glyph: Option<char>, title: &str, hint: Option<&str>, on: &mut bool) -> bool {
+    let mut changed = false;
+    row(ui, glyph, title, hint, |ui| {
+        changed = switch(ui, on).changed();
+        ui.label(egui::RichText::new(if *on { t("On") } else { t("Off") }).color(crate::theme::soft()));
+    });
+    changed
+}
+
+/// One of several cards of which exactly one is chosen (a round button at the right). Returns true
+/// when this one was just picked.
+pub(super) fn radio_row(ui: &mut egui::Ui, glyph: Option<char>, title: &str, hint: Option<&str>, on: bool) -> bool {
+    let mut picked = false;
+    row(ui, glyph, title, hint, |ui| {
+        picked = ui.radio(on, "").clicked() && !on;
+    });
+    picked
+}
+
+/// A card with a drop-down list of `options`; `index` is the chosen one. Returns true when changed.
+pub(super) fn choice_row(ui: &mut egui::Ui, glyph: Option<char>, title: &str, hint: Option<&str>, options: &[&str], index: &mut usize) -> bool {
+    let mut changed = false;
+    let salt = (title, "choice");
+    row(ui, glyph, title, hint, |ui| {
+        let shown = options.get(*index).copied().unwrap_or("");
+        egui::ComboBox::from_id_salt(salt).selected_text(shown).width(190.0).show_ui(ui, |ui| {
+            for (i, name) in options.iter().enumerate() {
+                if ui.selectable_value(index, i, *name).changed() {
+                    changed = true;
+                }
+            }
+        });
+    });
+    changed
+}
+
+/// Cards that show what a choice looks like: a small window in each style. `labels` are the names;
+/// `paint` draws the picture of choice `i` inside the given rectangle. Returns true when changed.
+pub(super) fn picture_cards(ui: &mut egui::Ui, labels: &[&str], index: &mut usize, paint: impl Fn(&egui::Painter, Rect, usize)) -> bool {
+    let mut changed = false;
+    ui.horizontal_wrapped(|ui| {
+        for (i, label) in labels.iter().enumerate() {
+            let (r, resp) = ui.allocate_exact_size(Vec2::new(176.0, 128.0), Sense::click());
+            let on = *index == i;
+            let p = ui.painter();
+            p.rect_filled(r, egui::CornerRadius::same(7), if resp.hovered() { crate::theme::hover() } else { crate::theme::line().linear_multiply(0.4) });
+            let pic = Rect::from_min_max(r.min + Vec2::splat(6.0), Pos2::new(r.max.x - 6.0, r.max.y - 30.0));
+            paint(p, pic, i);
+            let radio = Pos2::new(r.min.x + 16.0, r.max.y - 15.0);
+            p.circle_stroke(radio, 7.0, egui::Stroke::new(1.5_f32, if on { accent() } else { crate::theme::soft() }));
+            if on {
+                p.circle_filled(radio, 4.0, accent());
+            }
+            p.text(Pos2::new(r.min.x + 30.0, r.max.y - 15.0), egui::Align2::LEFT_CENTER, *label, FontId::proportional(14.0), crate::theme::text());
+            if on {
+                p.rect_stroke(r, egui::CornerRadius::same(7), egui::Stroke::new(2.0_f32, accent()), egui::StrokeKind::Inside);
+            }
+            if resp.clicked() && !on {
+                *index = i;
+                changed = true;
+            }
+        }
+    });
+    changed
+}
+
+/// The picture of a menu / settings style: a small window with a title bar and two rows.
+/// `style`: 0 like Windows (split in two), 1 dark, 2 light.
+pub(super) fn paint_theme_picture(p: &egui::Painter, r: Rect, style: usize) {
+    let wall = |p: &egui::Painter, r: Rect| {
+        p.rect_filled(r, egui::CornerRadius::same(5), Color32::from_rgb(72, 96, 150));
+        let low = Rect::from_min_max(Pos2::new(r.min.x, r.center().y), r.max);
+        p.rect_filled(low, egui::CornerRadius { nw: 0, ne: 0, sw: 5, se: 5 }, Color32::from_rgb(160, 100, 100));
+    };
+    wall(p, r);
+    let win = Rect::from_min_max(r.min + Vec2::new(r.width() * 0.14, r.height() * 0.16), r.max - Vec2::new(r.width() * 0.14, r.height() * 0.14));
+    let draw_win = |p: &egui::Painter, w: Rect, dark: bool| {
+        let (bg, line, txt) = if dark { (Color32::from_rgb(34, 35, 38), Color32::from_gray(70), Color32::from_gray(210)) } else { (Color32::from_rgb(246, 246, 247), Color32::from_gray(205), Color32::from_gray(60)) };
+        p.rect_filled(w, egui::CornerRadius::same(4), bg);
+        p.rect_stroke(w, egui::CornerRadius::same(4), egui::Stroke::new(1.0_f32, line), egui::StrokeKind::Inside);
+        let t1 = Rect::from_min_size(w.min + Vec2::new(8.0, 8.0), Vec2::new(w.width() * 0.5, 6.0));
+        p.rect_filled(t1, egui::CornerRadius::same(3), txt);
+        for k in 0..2 {
+            let row = Rect::from_min_size(w.min + Vec2::new(8.0, 22.0 + k as f32 * 14.0), Vec2::new(w.width() - 16.0, 9.0));
+            p.rect_filled(row, egui::CornerRadius::same(3), line);
+        }
+    };
+    match style {
+        1 => draw_win(p, win, true),
+        2 => draw_win(p, win, false),
+        _ => {
+            // Like Windows: the left half dark, the right half light.
+            let half = win.center().x;
+            draw_win(&p.with_clip_rect(Rect::from_min_max(win.min - Vec2::splat(2.0), Pos2::new(half, win.max.y + 2.0))), win, true);
+            draw_win(&p.with_clip_rect(Rect::from_min_max(Pos2::new(half, win.min.y - 2.0), win.max + Vec2::splat(2.0))), win, false);
+        }
+    }
+}
+
+// ---- Look cards: a box drawn with its real settings on the person's own wallpaper -------------------
+
+/// The wallpaper pictures of the look cards as textures (one sharp, one blurred, ~150 KB each), made
+/// from the helper's pictures only while a card is on screen and freed soon after.
+struct WallTex {
+    gen: u64,
+    sharp: egui::TextureHandle,
+    blurred: egui::TextureHandle,
+    avg: [u8; 3],
+}
+
+static WALL_TEX: std::sync::Mutex<Option<WallTex>> = std::sync::Mutex::new(None);
+
+/// Frees the card textures when no card was drawn for a few seconds (called from the app's tick).
+pub(super) fn look_cards_idle() {
+    if crate::backdrop::preview_expire() {
+        if let Ok(mut w) = WALL_TEX.lock() {
+            *w = None;
+        }
+    }
+}
+
+/// The wallpaper textures (sharp id, blurred id, average colour of the crop), or None while the
+/// helper has not made them yet (a repaint is asked for then).
+fn look_wall(ctx: &egui::Context) -> Option<(egui::TextureId, egui::TextureId, [u8; 3])> {
+    crate::backdrop::preview_touch();
+    let mut slot = WALL_TEX.lock().ok()?;
+    let g = crate::backdrop::generation();
+    if slot.as_ref().map(|w| w.gen) != Some(g) {
+        match crate::backdrop::preview_images() {
+            Some(p) => {
+                // Average colour of the part the cards show.
+                let (x0, x1) = ((p.w as f32 * CROP.0) as usize, (p.w as f32 * CROP.2) as usize);
+                let (y0, y1) = ((p.h as f32 * CROP.1) as usize, (p.h as f32 * CROP.3) as usize);
+                let (mut s, mut n) = ([0u64; 3], 0u64);
+                for y in y0..y1.min(p.h) {
+                    for x in x0..x1.min(p.w) {
+                        let o = (y * p.w + x) * 4;
+                        for (c, v) in s.iter_mut().enumerate() {
+                            *v += p.sharp[o + c] as u64;
+                        }
+                        n += 1;
+                    }
+                }
+                let n = n.max(1);
+                let avg = [(s[0] / n) as u8, (s[1] / n) as u8, (s[2] / n) as u8];
+                let mk = |name: &str, px: &[u8]| ctx.load_texture(name, egui::ColorImage::from_rgba_unmultiplied([p.w, p.h], px), egui::TextureOptions::LINEAR);
+                *slot = Some(WallTex { gen: g, sharp: mk("lookwall:sharp", &p.sharp), blurred: mk("lookwall:blur", &p.blurred), avg });
+            }
+            None => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(250));
+                return None;
+            }
+        }
+    }
+    slot.as_ref().map(|w| (w.sharp.id(), w.blurred.id(), w.avg))
+}
+
+/// The part of the wallpaper a card shows: left, top, right, bottom as fractions.
+const CROP: (f32, f32, f32, f32) = (0.30, 0.34, 0.66, 0.70);
+
+/// The whole card is `w` wide. Picture area 0.5 of that in height.
+fn card_height(w: f32) -> f32 {
+    w * 0.52 + 36.0
+}
+
+/// A big card that shows a box look as it really draws: the person's wallpaper (blurred as much as the
+/// look blurs), the tint, fade, grain, border style, raised edge, shadow, title and a few icons with
+/// names. Radio button and name below, like the theme cards. Drawing only; the pictures are made
+/// once and shared by all cards.
+pub(super) fn look_card(ui: &mut egui::Ui, look: &Fence, name: &str, selected: bool, is_default: bool, w: f32) -> egui::Response {
+    use crate::fence_view as fv;
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, card_height(w)), Sense::click());
+    let p = ui.painter_at(r);
+    p.rect_filled(r, egui::CornerRadius::same(7), if resp.hovered() { crate::theme::hover() } else { crate::theme::line().linear_multiply(0.4) });
+    let pic = Rect::from_min_max(r.min + Vec2::splat(6.0), Pos2::new(r.max.x - 6.0, r.max.y - 30.0));
+    let wall = look_wall(ui.ctx());
+    let crop = Rect::from_min_max(Pos2::new(CROP.0, CROP.1), Pos2::new(CROP.2, CROP.3));
+    let round = egui::CornerRadius::same(5);
+    match wall {
+        Some((sharp, _, _)) => {
+            p.add(egui::epaint::RectShape::filled(pic, round, Color32::WHITE).with_texture(sharp, crop));
+        }
+        None => {
+            p.rect_filled(pic, round, Color32::from_rgb(72, 86, 112));
+            p.rect_filled(Rect::from_min_max(Pos2::new(pic.min.x, pic.center().y), pic.max), egui::CornerRadius { sw: 5, se: 5, nw: 0, ne: 0 }, Color32::from_rgb(52, 60, 80));
+        }
+    }
+    // The real drawing code of the box, at a smaller size, with the box's own settings.
+    let scale = w / 232.0 * 0.72;
+    let bx = pic.shrink2(Vec2::new(12.0 * w / 232.0, 10.0 * w / 232.0));
+    let mut f = look.clone();
+    f.name = t("Documents").to_string();
+    f.expanded = true;
+    f.widget = None;
+    f.title_pos = crate::model::TitlePos::Top;
+    let avg = wall.map(|x| x.2).unwrap_or([84, 120, 160]);
+    f.wall_rgb = Some(avg);
+    crate::ink::set_night(0);
+    crate::ink::set_accent(None);
+    // Adaptive text: dark ink when the box, as it lies over the wallpaper, is bright.
+    let (title_ink, body_ink);
+    {
+        let a = f.alpha as f32 / 255.0;
+        let t0 = if f.wallpaper_tint { [avg[0] / 2, avg[1] / 2, avg[2] / 2] } else { f.color };
+        let lum = (0..3).map(|c| (t0[c] as f32 * a + avg[c] as f32 * (1.0 - a)) * [0.2126, 0.7152, 0.0722][c]).sum::<f32>() / 255.0;
+        // A raised look adds light (bevel and sheen) along the top, where the title is; the icon names
+        // lower down see the plain backdrop.
+        title_ink = lum + if f.raised { 0.2 } else { 0.0 } > 0.5;
+        body_ink = lum > 0.5;
+        crate::ink::set(title_ink);
+    }
+    let cr = fv::corner_cr(&f, scale, 0.0);
+    let uv_of = |q: Pos2| Pos2::new(crop.min.x + (q.x - pic.min.x) / pic.width() * crop.width(), crop.min.y + (q.y - pic.min.y) / pic.height() * crop.height());
+    let uv = Rect::from_min_max(uv_of(bx.min), uv_of(bx.max));
+    if f.shadow {
+        let k = (f.shadow_strength as f32 / 100.0).clamp(0.3, 2.0);
+        let size = (f.shadow_size as f32 / 100.0).clamp(0.5, 3.0) * 7.0 * scale;
+        for i in 0..6 {
+            let t = i as f32 / 6.0;
+            p.rect_filled(bx.translate(Vec2::new(0.0, size * 0.35)).expand(size * (1.0 - t)), egui::CornerRadius::same(((size * (1.0 - t)) + 6.0) as u8), Color32::from_black_alpha(((14.0 * k) as u8).max(3)));
+        }
+    }
+    // The wallpaper behind the box: sharp, softened as much as the look's Blur says (acrylic = fully).
+    if let Some((_, blurred, _)) = wall {
+        let frac = if f.uses_wall_blur() { 1.0 } else { f.blur as f32 / crate::model::MAX_BLUR as f32 };
+        if frac > 0.0 {
+            p.add(egui::epaint::RectShape::filled(bx, cr, Color32::WHITE.gamma_multiply(frac.min(1.0))).with_texture(blurred, uv));
+        }
+    }
+    let k = f.blur_bright.clamp(-100, 100) as i32;
+    if k != 0 {
+        p.rect_filled(bx, cr, if k < 0 { Color32::from_black_alpha((-k * 2) as u8) } else { Color32::from_white_alpha((k * 2 * 3 / 4) as u8) });
+    }
+    let tint = if f.wallpaper_tint { [avg[0] / 2, avg[1] / 2, avg[2] / 2] } else { f.color };
+    p.rect_filled(bx, cr, Color32::from_rgba_unmultiplied(tint[0], tint[1], tint[2], f.alpha));
+    fv::paint_body_overlays(&p, &f, bx, scale);
+    fv::paint_border(&p, &f, bx, scale, false);
+    if f.raised {
+        fv::paint_raised(&p, bx.shrink(0.5 * scale), fv::scaled_radii(&f, scale), scale);
+    }
+    // Title and three icons with names.
+    let a = fv::areas(&f, bx, 1, scale);
+    fv::paint_title_x(&p, &f, true, a.title, scale, false, false, None, false);
+    crate::ink::set(body_ink);
+    let style = fv::text_style(&f);
+    let cell_w = (a.content.width() / 3.0).max(1.0);
+    let icon = (f.icon_size as f32 * scale).min(cell_w * 0.62).min(a.content.height() * 0.5).max(10.0);
+    let clip = p.with_clip_rect(a.content);
+    for (n, label) in [t("Photos"), t("Report"), t("Music")].into_iter().enumerate() {
+        let cx = a.content.min.x + cell_w * (n as f32 + 0.5);
+        let ic = Rect::from_center_size(Pos2::new(cx, a.content.min.y + 3.0 * scale + icon / 2.0), Vec2::splat(icon));
+        match n {
+            0 => {
+                clip.rect_filled(ic.shrink(icon * 0.06), egui::CornerRadius::same(3), Color32::from_rgb(86, 160, 214));
+                clip.rect_filled(Rect::from_min_max(Pos2::new(ic.min.x + icon * 0.06, ic.center().y + icon * 0.12), ic.max - Vec2::splat(icon * 0.06)), egui::CornerRadius { sw: 3, se: 3, nw: 0, ne: 0 }, Color32::from_rgb(70, 150, 96));
+                clip.circle_filled(Pos2::new(ic.min.x + icon * 0.68, ic.min.y + icon * 0.3), icon * 0.1, Color32::from_rgb(250, 224, 120));
+            }
+            1 => {
+                let pg = Rect::from_center_size(ic.center(), Vec2::new(icon * 0.7, icon * 0.92));
+                clip.rect_filled(pg, egui::CornerRadius::same(2), Color32::from_gray(238));
+                for l in 0..3 {
+                    let y = pg.min.y + pg.height() * (0.3 + l as f32 * 0.2);
+                    clip.line_segment([Pos2::new(pg.min.x + pg.width() * 0.18, y), Pos2::new(pg.max.x - pg.width() * 0.18, y)], egui::Stroke::new(1.2_f32, Color32::from_rgb(120, 140, 190)));
+                }
+            }
+            _ => {
+                clip.rect_filled(Rect::from_min_max(Pos2::new(ic.min.x, ic.min.y + icon * 0.18), ic.max - Vec2::new(0.0, icon * 0.06)), egui::CornerRadius::same(3), Color32::from_rgb(232, 190, 80));
+                clip.rect_filled(Rect::from_min_size(Pos2::new(ic.min.x, ic.min.y + icon * 0.06), Vec2::new(icon * 0.42, icon * 0.2)), egui::CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, Color32::from_rgb(214, 166, 60));
+            }
+        }
+        if style.captions {
+            let font = egui::FontId::new((style.size * scale).max(7.0), style.family.clone());
+            let g = fv::caption_galley(&clip, label, cell_w - 2.0, font, 1, true);
+            let pos = Pos2::new(cx, ic.max.y + 2.0 * scale);
+            if style.shadow {
+                clip.galley_with_override_text_color(pos + Vec2::splat(0.8), g.clone(), Color32::from_black_alpha(150));
+            }
+            clip.galley_with_override_text_color(pos, g, style.color.gamma_multiply(style.name_alpha));
+        }
+    }
+    // Radio and name, like the theme cards; "Default" pill on the right.
+    let radio = Pos2::new(r.min.x + 16.0, r.max.y - 15.0);
+    p.circle_stroke(radio, 7.0, egui::Stroke::new(1.5_f32, if selected { accent() } else { crate::theme::soft() }));
+    if selected {
+        p.circle_filled(radio, 4.0, accent());
+    }
+    let name_w = r.width() - 44.0 - if is_default { 52.0 } else { 0.0 };
+    // One line: a name that does not fit ends with "…" (the whole name is in the tooltip).
+    let mut job = egui::text::LayoutJob::simple(name.to_string(), FontId::proportional(13.0), crate::theme::text(), name_w.max(40.0));
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    job.wrap.overflow_character = Some('…');
+    let g = p.layout_job(job);
+    p.galley(Pos2::new(r.min.x + 30.0, radio.y - g.size().y.min(16.0) / 2.0 - 1.0), g, crate::theme::text());
+    if is_default {
+        let g = p.layout_no_wrap(t("Default").to_string(), FontId::proportional(10.0), Color32::WHITE);
+        let pw = g.size().x + 12.0;
+        let pill = Rect::from_min_size(Pos2::new(r.max.x - pw - 8.0, radio.y - 8.0), Vec2::new(pw, 16.0));
+        p.rect_filled(pill, egui::CornerRadius::same(8), accent());
+        p.galley(Pos2::new(pill.center().x - g.size().x / 2.0, pill.center().y - g.size().y / 2.0), g, Color32::WHITE);
+    }
+    if selected {
+        p.rect_stroke(r, egui::CornerRadius::same(7), egui::Stroke::new(2.0_f32, accent()), egui::StrokeKind::Inside);
+    }
+    resp.on_hover_text(name)
+}

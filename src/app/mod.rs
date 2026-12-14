@@ -39,6 +39,7 @@ mod search_ui;
 mod settings_pages;
 mod style;
 mod toasts;
+mod ui_kit;
 
 /// Ids of the program's own panel windows (box ids are small numbers, so these count down from the top).
 #[allow(dead_code)]
@@ -95,6 +96,7 @@ pub enum Page {
     Boxes,
     Layout,
     General,
+    Appearance,
     Desktop,
     Monitors,
     AutoTabs,
@@ -139,6 +141,8 @@ enum Act {
     GroupWith { keep: u64, join: u64 },
     /// Box menu > Remove from group.
     Ungroup(u64),
+    /// A name was dragged off a group's strip: the box leaves the group and comes under the mouse, which keeps carrying it.
+    TearOut(u64),
     /// A name in a group's strip was clicked: show that box.
     GroupSelect(u64),
     OpenManager,
@@ -158,6 +162,10 @@ enum Act {
     SetBoxHotkey(u64, u8),
     /// Pick a folder (Windows' folder picker, on its own thread) and make a folder box for it.
     NewFolderBox,
+    /// Pick a folder and make a smart box (a live search through it) for it.
+    NewSmartBox,
+    /// The folders boxes read changed (a smart box searches deeper): tell the reader.
+    RefreshWatched,
     /// Right-click on an item: Windows' own menu (and the other selected items with it), with
     /// DesktopShepherd' entries on top, shown by a helper process.
     ItemMenu { from: u64, path: String },
@@ -234,6 +242,12 @@ struct UiState {
     box_names: Vec<(u64, String)>,
     groups: Vec<(Vec<(u64, String)>, u64)>,
     move_group: Vec<u64>,
+    /// The box whose title the dragged box is over right now (it shows a highlight: drop to group).
+    drop_hint: Option<u64>,
+    /// The name on a group's strip that is being dragged out (so the box is only pulled out once).
+    tear_sent: Option<u64>,
+    /// The highlight changed: every box draws once more.
+    hint_redraw: bool,
     group_moved: bool,
     snap_gap: f32,
     /// Grid size in points (0 = grid snapping off).
@@ -392,6 +406,9 @@ pub struct DeskApp {
     search: Option<SearchState>,
     /// A folder chosen in the folder picker (New > Folder box…), waiting to become a box.
     picked_folder: Arc<Mutex<Option<String>>>,
+    /// A box just pulled out of a group by dragging its name: (box, where on the box the mouse holds it in
+    /// pixels, since when, already carried by the mouse). It follows the mouse until the button is let go.
+    tear: Option<(u64, (i32, i32), Instant, bool)>,
     /// The rename window (F2), while open: the item and the new name being typed.
     rename: Option<RenameState>,
     /// Files pasted with Ctrl+V that landed on the desktop, to put in the box worked in:
@@ -423,6 +440,10 @@ pub struct DeskApp {
     /// The part of `away` that is boxes whose monitor isn't connected (the rest of `away` is
     /// boxes in a group that are not the one shown).
     monitor_away: HashSet<u64>,
+    /// Boxes with "Hide when empty" that hold nothing now (hidden like boxes of a missing monitor).
+    empty_hidden: HashSet<u64>,
+    /// The `desk_rev` the empty check last ran for.
+    empty_rev: u64,
     /// Boxes whose monitor isn't connected but that the person chose to show on the main screen
     /// for now (Layout page). Their monitor assignment is kept; cleared when monitors change.
     visiting: HashSet<u64>,
@@ -526,10 +547,10 @@ fn layout_fingerprint(layout: &Layout) -> (u64, bool) {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for f in &layout.fences {
-        (f.id, f.auto_sort, f.kind_tabs, f.widget.is_some(), &f.name, &f.folder, &f.browse).hash(&mut h);
+        (f.id, f.auto_sort, f.kind_tabs, f.widget.is_some(), &f.name, &f.folder, &f.browse, f.hide_when_empty, &f.smart).hash(&mut h);
         if let Some(rs) = &f.categories {
             for r in rs {
-                (&r.name, &r.exts, &r.pattern, r.days).hash(&mut h);
+                (&r.name, &r.exts, &r.pattern, r.days, &r.target, r.min_mb, r.max_mb, r.kind).hash(&mut h);
             }
         }
         for t in &f.tabs {
@@ -554,6 +575,7 @@ fn clean_paths(layout: &Layout) -> Vec<String> {
     let mut v: Vec<String> = layout.fences.iter().flat_map(|f| f.tabs.iter().flat_map(|t| t.items.iter().cloned())).collect();
     // Folder boxes: the scanner lists these folders too.
     v.extend(layout.fences.iter().filter_map(|f| f.shown_folder()).map(|d| format!("dir:{d}")));
+    v.extend(layout.fences.iter().filter_map(|f| f.smart.as_ref()).map(|s| format!("smart:{}:{}", s.depth, s.root)));
     v
 }
 
@@ -642,6 +664,8 @@ impl DeskApp {
                         Ok(f) => f,
                         Err(_) => continue,
                     };
+                    // A smart box reads whole folder trees: at most one read every 5 s while one exists.
+                    let has_smart = extras.iter().any(|p| p.starts_with("smart:"));
                     let mut keys: Vec<String> = found.iter().map(|(k, v)| format!("{k}|{}", v.name)).collect();
                     keys.sort();
                     if keys != last {
@@ -650,6 +674,9 @@ impl DeskApp {
                             break;
                         }
                         ctx.request_repaint();
+                    }
+                    if has_smart {
+                        std::thread::sleep(Duration::from_secs(5));
                     }
                 }
             });
@@ -662,9 +689,11 @@ impl DeskApp {
             let wake = wake_tx.clone();
             desktop::watch_folders(
                 move || {
-                    let mut dirs = desktop::desktop_dirs();
+                    let mut dirs: Vec<(std::path::PathBuf, bool)> = desktop::desktop_dirs().into_iter().map(|d| (d, false)).collect();
                     if let Ok(e) = extra.lock() {
-                        dirs.extend(e.iter().filter_map(|p| p.strip_prefix("dir:")).map(std::path::PathBuf::from));
+                        dirs.extend(e.iter().filter_map(|p| p.strip_prefix("dir:")).map(|d| (std::path::PathBuf::from(d), false)));
+                        // A smart box also hears about changes in the folders inside its folder.
+                        dirs.extend(e.iter().filter_map(|p| p.strip_prefix("smart:")).filter_map(|r| r.split_once(':')).map(|(_, d)| (std::path::PathBuf::from(d), true)));
                     }
                     dirs
                 },
@@ -746,6 +775,7 @@ impl DeskApp {
             menu_fallback: None,
             rename: None,
             picked_folder: Arc::new(Mutex::new(None)),
+            tear: None,
             pasted: Arc::new(Mutex::new(Vec::new())),
             hotkey_applied: usize::MAX,
             hotkey_ok: true,
@@ -758,6 +788,8 @@ impl DeskApp {
             boxes_hidden: false,
             away: HashSet::new(),
             monitor_away: HashSet::new(),
+            empty_hidden: HashSet::new(),
+            empty_rev: 0,
             visiting: HashSet::new(),
             current_setup: String::new(),
             shown_for: None,
@@ -939,6 +971,7 @@ impl DeskApp {
                 Act::DeleteFence(id) => self.act_delete_box(id),
                 Act::GroupWith { keep, join } => self.act_group_with(keep, join),
                 Act::Ungroup(id) => self.act_ungroup(id),
+                Act::TearOut(id) => self.act_tear_out(id),
                 Act::GroupSelect(id) => self.act_group_select(id),
                 Act::RestoreDeleted(id) => self.act_restore_deleted(id),
                 Act::ExportLayout => self.act_export_layout(),
@@ -962,7 +995,9 @@ impl DeskApp {
                 Act::RecycleFiles(paths) => self.act_recycle(paths),
                 Act::OpenWith { program, paths } => self.act_open_with(program, paths),
                 Act::PrepareMenu { from, path } => self.act_prepare_menu(from, path),
-                Act::NewFolderBox => self.act_new_folder_box(),
+                Act::NewFolderBox => self.act_new_folder_box(false),
+                Act::NewSmartBox => self.act_new_folder_box(true),
+                Act::RefreshWatched => self.refresh_watched_paths(),
                 Act::Personalize(id) => {
                     self.personalize = Some(id);
                     self.personalize_tab = personalize::PTab::Colour;
@@ -1295,6 +1330,25 @@ impl DeskApp {
                 egui::Rect::from_min_size(Pos2::new(f.rect[0], f.rect[1]), Vec2::new(f.rect[2], h)).contains(c)
             })
             .map(|f| f.id)
+    }
+
+    /// Ctrl+Tab / Ctrl+Shift+Tab: the box under the mouse shows its next / previous tab; a box
+    /// with one tab that is in a group shows the group's next / previous box.
+    fn cycle_tab(&mut self, step: i32) {
+        let Some(id) = self.box_under_mouse() else { return };
+        let n = self.ui.tabs_cache.get(&id).map(|(_, d)| d.tabs.len()).unwrap_or(0) as i32;
+        if n > 1 {
+            if let Some(f) = self.layout.fences.iter_mut().find(|f| f.id == id) {
+                f.sel_tab = (f.sel_tab.min(n as usize - 1) as i32 + step).rem_euclid(n) as usize;
+                self.redraw_all = true;
+                self.mark_dirty();
+            }
+        } else if let Some(g) = self.layout.group_index(id).map(|i| &self.layout.groups[i]) {
+            let m = g.members.len() as i32;
+            let at = g.members.iter().position(|x| *x == g.active).unwrap_or(0) as i32;
+            let next = g.members[(at + step).rem_euclid(m) as usize];
+            self.act_group_select(next);
+        }
     }
 
     /// Alt+Enter: Windows' Properties window for the selected item.

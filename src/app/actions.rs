@@ -39,6 +39,26 @@ impl DeskApp {
         }
     }
 
+    /// A name dragged off the strip of a group: the box leaves the group, appears with its title under the
+    /// mouse and follows it until the button is let go (like pulling a tab out of a browser window).
+    pub(super) fn act_tear_out(&mut self, id: u64) {
+        self.act_ungroup(id);
+        #[cfg(windows)]
+        if let Some(c) = desktop::cursor_points(1.0) {
+            let k = desktop::system_scale();
+            if let Some(f) = self.layout.fences.iter_mut().find(|f| f.id == id) {
+                // Points: the cursor is in pixels.
+                let (cx, cy) = (c.x / k, c.y / k);
+                f.rect[0] = cx - f.rect[2] / 2.0;
+                f.rect[1] = cy - 14.0;
+                let grab = ((f.rect[2] / 2.0 * k).round() as i32, (14.0 * k).round() as i32);
+                self.tear = Some((id, grab, Instant::now(), false));
+            }
+            self.place_box(id);
+            crate::runloop::wake_after(Duration::ZERO);
+        }
+    }
+
     /// The boxes in the same group as `id` (itself included); empty when it is in none.
     fn group_members(&self, id: u64) -> Vec<u64> {
         self.layout.group_index(id).map(|i| self.layout.groups[i].members.clone()).unwrap_or_default()
@@ -61,10 +81,17 @@ impl DeskApp {
         // Just-shown boxes read their place from their window, so make sure it is up to date.
         self.ui.rebind.extend(ids.iter().copied());
         self.mark_dirty();
+        // Show the change at once, not at the next mouse move.
+        #[cfg(windows)]
+        crate::runloop::wake_after(Duration::ZERO);
     }
 
     pub(super) fn act_drop_files(&mut self, paths: Vec<String>, to: u64, tab: usize, op: u8, folder: Option<String>) {
         // (`op`: 0 like the desktop, 1 move, 2 copy, 3 shortcut; see `drop_op_code`.)
+        // A smart box only shows search results: nothing is dropped into it.
+        if folder.is_none() && self.layout.fences.iter().any(|f| f.id == to && f.smart.is_some()) {
+            return;
+        }
         // Into a folder (a folder icon in a box, or a folder box): the folder shows them.
         #[cfg(windows)]
         if let Some(dir) = folder {
@@ -386,15 +413,16 @@ impl DeskApp {
         let _ = (from, path);
     }
 
-    pub(super) fn act_new_folder_box(&mut self) {
+    pub(super) fn act_new_folder_box(&mut self, smart: bool) {
         #[cfg(windows)]
         {
             let wake = self.scan_wake.clone();
             let picked = self.picked_folder.clone();
             let _ = std::thread::Builder::new().name("folder-picker".into()).spawn(move || {
-                if let Some(dir) = desktop::pick_folder("Choose a folder for the box") {
+                if let Some(dir) = desktop::pick_folder(if smart { "Choose the folder to search" } else { "Choose a folder for the box" }) {
                     if let Ok(mut p) = picked.lock() {
-                        *p = Some(dir);
+                        // A smart box is marked by a prefix no real folder path can have.
+                        *p = Some(if smart { format!("smart:{dir}") } else { dir });
                     }
                     let _ = wake.send(());
                     crate::runloop::wake_after(Duration::ZERO);

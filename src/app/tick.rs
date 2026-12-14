@@ -91,6 +91,7 @@ impl DeskApp {
                         }
                     }
                     TypedCmd::NewFolder => self.create_new(true, 0),
+                    TypedCmd::CycleTab(step) => self.cycle_tab(step),
                     TypedCmd::OpenSelected => {
                         // Enter opens what is selected.
                         if let Some(p) = self.ui.selected.clone() {
@@ -546,6 +547,8 @@ impl DeskApp {
 
     /// Adaptive text: the wallpaper reader runs only while the setting is on.
     pub(super) fn sync_adaptive_text(&mut self, colour_changed: bool) {
+        // The wallpaper pictures of the look cards are freed once no card is on screen.
+        super::ui_kit::look_cards_idle();
         // Adaptive text: the wallpaper reader runs only while the setting is on.
         #[cfg(windows)]
         {
@@ -690,8 +693,9 @@ impl DeskApp {
                 if self.restack_at.iter().any(|t| *t <= now) {
                     self.restack_at.retain(|t| *t > now);
                     storage::log_line(&format!("re-stacking {} boxes", self.ui.hwnds.len()));
-                    for h in self.ui.hwnds.values() {
-                        desktop::send_to_bottom(*h);
+                    let all: Vec<isize> = self.ui.hwnds.values().copied().collect();
+                    for h in desktop::bottom_first(&all) {
+                        desktop::send_to_bottom(h);
                     }
                 }
                 if let Some(next) = self.restack_at.iter().min() {
@@ -757,12 +761,33 @@ impl DeskApp {
     pub(super) fn drain_background_inboxes(&mut self) {
         // A folder was picked: make its folder box.
         let picked = self.picked_folder.lock().ok().and_then(|mut p| p.take());
-        if let Some(dir) = picked {
+        if let Some(dir) = picked.as_ref().and_then(|d| d.strip_prefix("smart:")) {
+            // A smart box: searches through the folder and the ones inside it.
+            let dir = dir.to_string();
             let id = self.layout.new_id();
             let rect = self.new_fence_rect([520.0, 300.0]);
             let name = std::path::Path::new(&dir).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| dir.clone());
             let page = self.layout.current_page;
-            self.layout.fences.push(Fence { id, rect, name, sort: SortKind::Modified, folder: Some(dir), page, ..Fence::default() });
+            // A drive's top folder is searched less deep (it holds a lot).
+            let depth = if std::path::Path::new(&dir).parent().is_none() { 2 } else { 3 };
+            let rules = vec![
+                crate::model::CategoryRule { name: t("Changed this week").into(), days: 7, kind: 1, ..Default::default() },
+                crate::model::CategoryRule { name: t("Big files").into(), min_mb: 100, kind: 1, ..Default::default() },
+            ];
+            let mut f = self.layout.with_default_look(Fence { id, rect, name, sort: SortKind::Modified, smart: Some(crate::model::SmartSpec { root: dir, depth }), categories: Some(rules), page, ..Fence::default() });
+            // The searches have long names: title and tabs along the top, whatever the default look says.
+            f.title_pos = crate::model::TitlePos::Top;
+            f.tab_pos = crate::model::TabPos::Top;
+            self.layout.fences.push(f);
+            self.mark_dirty();
+            self.refresh_watched_paths();
+        } else if let Some(dir) = picked {
+            let id = self.layout.new_id();
+            let rect = self.new_fence_rect([520.0, 300.0]);
+            let name = std::path::Path::new(&dir).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| dir.clone());
+            let page = self.layout.current_page;
+            let f = self.layout.with_default_look(Fence { id, rect, name, sort: SortKind::Modified, folder: Some(dir), page, ..Fence::default() });
+            self.layout.fences.push(f);
             self.mark_dirty();
             self.refresh_watched_paths();
         }

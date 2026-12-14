@@ -10,6 +10,18 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 type Key = (String, u32);
+
+/// A request whose path starts with this asks for the file's preview picture (Windows' thumbnail)
+/// instead of its icon; the rest of the text is the real path.
+const PREVIEW_MARK: char = '\u{1}';
+/// Previews are made at most this many pixels wide (they stay small in memory).
+const PREVIEW_MAX_PX: u32 = 160;
+
+/// The real path of a cache key (with or without the preview mark).
+fn real_path(p: &str) -> &str {
+    p.strip_prefix(PREVIEW_MARK).unwrap_or(p)
+}
+
 /// A request to the loader: the icon, and whether it is already on screen from the disk cache
 /// (then the loader only checks it against the real icon).
 type Req = (Key, bool);
@@ -318,11 +330,13 @@ fn spawn_loader(ctx: &egui::Context) -> (Sender<Req>, Receiver<Answer>, Working)
                     verify.push_back(key);
                     continue;
                 }
-                let use_disk = DISK_CACHE.load(Ordering::Relaxed);
+                // Previews are never kept on disk (they would go stale and fill it).
+                let preview = key.0.starts_with(PREVIEW_MARK);
+                let use_disk = DISK_CACHE.load(Ordering::Relaxed) && !preview;
                 if let Ok(mut w) = note.lock() {
                     *w = Some((key.clone(), Instant::now()));
                 }
-                let img = std::panic::catch_unwind(|| platform::load(&key.0, key.1)).ok().flatten();
+                let img = std::panic::catch_unwind(|| if preview { platform::load_preview(real_path(&key.0), key.1) } else { platform::load(&key.0, key.1) }).ok().flatten();
                 if let Ok(mut w) = note.lock() {
                     *w = None;
                 }
@@ -451,6 +465,16 @@ impl IconCache {
     /// `px`: the size the icon is shown at, in real pixels (points × display scale). It is
     /// loaded at exactly that size: sharp on any display, and no bigger in memory than needed
     /// (it used to be twice the size, four times the memory).
+    /// The file's preview picture (picture, PDF, video, document...) when Windows has one, else
+    /// its icon (also while the preview is still being made). Loaded on the same background thread.
+    pub fn get_preview(&mut self, path: &str, px: u32) -> Option<egui::TextureId> {
+        let key = format!("{PREVIEW_MARK}{path}");
+        match self.get(&key, px.min(PREVIEW_MAX_PX)) {
+            Some(t) => Some(t),
+            None => self.get(path, px),
+        }
+    }
+
     pub fn get(&mut self, path: &str, px: u32) -> Option<egui::TextureId> {
         let size = px.clamp(16, 256);
         let now = Instant::now();
@@ -492,7 +516,7 @@ impl IconCache {
         self.slots.retain(|p, m| {
             m.retain(|size, s| {
                 if s.loaded {
-                    now.duration_since(s.last_used) < age || !may_drop(p)
+                    now.duration_since(s.last_used) < age || !may_drop(real_path(p))
                 } else {
                     pending.contains(&(p.clone(), *size))
                 }
@@ -526,7 +550,7 @@ impl IconCache {
     /// Forget an icon so it is fetched again (e.g. after a file changed).
     pub fn forget_missing(&mut self, keep: &HashSet<String>) {
         self.slots.retain(|p, m| {
-            if keep.contains(&p.to_lowercase()) {
+            if keep.contains(&real_path(p).to_lowercase()) {
                 return true;
             }
             m.retain(|_, s| !s.loaded);
@@ -551,7 +575,7 @@ mod platform {
     };
     use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
     use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_LOWEST};
-    use windows::Win32::UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK};
+    use windows::Win32::UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF, SIIGBF_BIGGERSIZEOK, SIIGBF_THUMBNAILONLY};
 
     pub fn thread_init() {
         unsafe {
@@ -561,11 +585,32 @@ mod platform {
     }
 
     pub fn load(path: &str, size: u32) -> Option<ColorImage> {
+        shell_image(path, size, SIIGBF_BIGGERSIZEOK)
+    }
+
+    /// Windows' preview picture only (None when the file has none), put on a square canvas so
+    /// pictures that are wider than tall keep their proportions when drawn as an icon.
+    pub fn load_preview(path: &str, size: u32) -> Option<ColorImage> {
+        let img = shell_image(path, size, SIIGBF_BIGGERSIZEOK | SIIGBF_THUMBNAILONLY)?;
+        let [w, h] = img.size;
+        if w == h {
+            return Some(img);
+        }
+        let side = w.max(h);
+        let mut pixels = vec![Color32::TRANSPARENT; side * side];
+        let (ox, oy) = ((side - w) / 2, (side - h) / 2);
+        for y in 0..h {
+            pixels[(y + oy) * side + ox..(y + oy) * side + ox + w].copy_from_slice(&img.pixels[y * w..(y + 1) * w]);
+        }
+        Some(ColorImage { size: [side, side], pixels })
+    }
+
+    fn shell_image(path: &str, size: u32, flags: SIIGBF) -> Option<ColorImage> {
         unsafe {
             let p = HSTRING::from(path);
             let factory: IShellItemImageFactory = SHCreateItemFromParsingName(&p, None).ok()?;
             let hbm = factory
-                .GetImage(SIZE { cx: size as i32, cy: size as i32 }, SIIGBF_BIGGERSIZEOK)
+                .GetImage(SIZE { cx: size as i32, cy: size as i32 }, flags)
                 .ok()?;
             let obj: HGDIOBJ = hbm.into();
             let mut bm = BITMAP::default();
@@ -620,12 +665,15 @@ mod platform {
     pub fn load(_path: &str, _size: u32) -> Option<ColorImage> {
         None
     }
+    pub fn load_preview(_path: &str, _size: u32) -> Option<ColorImage> {
+        None
+    }
 }
 
 impl IconCache {
     /// Forgets one item's icon so it is fetched again (the Recycle Bin went empty or full).
     pub fn forget(&mut self, path: &str) {
         let key = path.to_lowercase();
-        self.slots.retain(|p, _| p.to_lowercase() != key);
+        self.slots.retain(|p, _| real_path(p).to_lowercase() != key);
     }
 }

@@ -124,6 +124,10 @@ pub struct Fence {
     pub icon_spacing: f32,
     /// A folder box: shows the live contents of this folder instead of its own tabs.
     pub folder: Option<String>,
+    /// A smart box: a live search through a folder and its subfolders; the tab rules (`categories`)
+    /// are the searches, one tab each, and only what a rule takes is shown.
+    #[serde(default)]
+    pub smart: Option<SmartSpec>,
     /// A folder box showing one of its subfolders now (opened by double-clicking it; Back returns).
     /// Not saved: after a restart the box shows its own folder again.
     #[serde(skip)]
@@ -160,6 +164,10 @@ pub struct Fence {
     pub show_count: bool,
     /// The title only shows while the mouse is over the box.
     pub title_on_hover: bool,
+    /// While the mouse is over the title: a rounded pill with a thin outline behind it, and a small
+    /// arrow at the right that shows the box rolls up (like PecoFence).
+    #[serde(default)]
+    pub title_hover_pill: bool,
     /// UPPERCASE title with a little letter spacing.
     pub title_caps: bool,
     /// A colour fade over the box (None = off).
@@ -184,6 +192,13 @@ pub struct Fence {
     /// A folder box split into tabs by kind (using the auto-sort tab rules). Folder boxes only.
     #[serde(default)]
     pub kind_tabs: bool,
+    /// The box hides itself while it holds nothing (and shows again when something arrives).
+    #[serde(default)]
+    pub hide_when_empty: bool,
+    /// Show Windows' preview picture (picture, PDF, video, document...) instead of the file's icon
+    /// where there is one. Off by default (previews cost a little memory and loading time).
+    #[serde(default)]
+    pub previews: bool,
     /// How the items are laid out: 0 icons, 1 details (a row per item: name, date modified, size).
     pub view: u8,
     /// Group the items under headings: 0 none, 1 type, 2 date modified, 3 name, 4 size.
@@ -307,7 +322,7 @@ impl Fence {
     /// True when this box's tabs come from the tab rules: an auto-sort box, or a folder box
     /// split by kind.
     pub fn rule_tabs(&self) -> bool {
-        self.auto_sort || (self.folder.is_some() && self.kind_tabs)
+        self.auto_sort || self.smart.is_some() || (self.folder.is_some() && self.kind_tabs)
     }
 
     /// A folder box can't also be a collector: older layouts that had both become "by kind".
@@ -323,6 +338,23 @@ impl Fence {
     pub fn rules<'a>(&'a self, default: &'a [CategoryRule]) -> &'a [CategoryRule] {
         self.categories.as_deref().unwrap_or(default)
     }
+}
+
+/// Where a smart box searches: this folder and the folders inside it, at most `depth` levels down.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub struct SmartSpec {
+    pub root: String,
+    #[serde(default = "default_smart_depth")]
+    pub depth: u8,
+}
+
+fn default_smart_depth() -> u8 {
+    3
+}
+
+impl SmartSpec {
+    /// Deepest level that can be asked for (the search stays cheap and bounded).
+    pub const MAX_DEPTH: u8 = 6;
 }
 
 /// Radius of each corner (top left, top right, bottom right, bottom left) for a box with corner
@@ -432,6 +464,7 @@ impl Default for Fence {
             show_captions: true,
             icon_spacing: 0.0,
             folder: None,
+            smart: None,
             browse: None,
             page: 0,
             overflow: 0,
@@ -448,6 +481,7 @@ impl Default for Fence {
             title_weight: 0,
             show_count: false,
             title_on_hover: false,
+            title_hover_pill: false,
             title_caps: false,
             gradient: None,
             texture: false,
@@ -459,6 +493,8 @@ impl Default for Fence {
             calm_icons: false,
             categories: None,
             kind_tabs: false,
+            hide_when_empty: false,
+            previews: false,
             view: 0,
             group_by: 0,
             bg_image: None,
@@ -540,6 +576,7 @@ impl Fence {
         self.title_weight = o.title_weight;
         self.show_count = o.show_count;
         self.title_on_hover = o.title_on_hover;
+        self.title_hover_pill = o.title_hover_pill;
         self.title_caps = o.title_caps;
         self.gradient = o.gradient.clone();
         self.texture = o.texture;
@@ -816,7 +853,7 @@ impl LookPreset {
 }
 
 /// The looks that come with the program (not saved in the layout, can't be deleted).
-pub const BUILTIN_LOOK_NAMES: [&str; 13] = [
+pub const BUILTIN_LOOK_NAMES: [&str; 14] = [
     "Glass",
     "Solid dark",
     "Minimal",
@@ -830,6 +867,7 @@ pub const BUILTIN_LOOK_NAMES: [&str; 13] = [
     "Glow edge",
     "Dark card",
     "Acrylic",
+    "Bright edge",
 ];
 
 pub fn builtin_look_presets() -> Vec<LookPreset> {
@@ -936,9 +974,20 @@ pub fn builtin_look_presets() -> Vec<LookPreset> {
         border_color: [255, 255, 255, 40],
         border_width: 1.0,
         texture: false,
+        ..base.clone()
+    };
+    // Frosted pale glass with a lit, translucent rim (brightest at the top left) and dark text.
+    let bright_edge = Fence {
+        color: [226, 244, 250],
+        alpha: 24,
+        blur: 30,
+        corner: 16.0,
+        border_color: [255, 255, 255, 255],
+        border_width: 1.0,
+        border_style: 4,
         ..base
     };
-    [glass, solid_dark, minimal, light_frost, accent, paper, neon, soft_shadow, wallpaper, blueprint, glow_edge, dark_card, acrylic]
+    [glass, solid_dark, minimal, light_frost, accent, paper, neon, soft_shadow, wallpaper, blueprint, glow_edge, dark_card, acrylic, bright_edge]
         .into_iter()
         .zip(BUILTIN_LOOK_NAMES)
         .map(|(f, n)| LookPreset::from_fence(n, &f))
@@ -1172,6 +1221,10 @@ impl Layout {
     /// Put an item into tab `tab` of box `to` (the tab is clamped; a box without tabs gets a
     /// "Main" tab). It first leaves every box that is not an auto-sort box.
     pub fn move_item(&mut self, path: &str, to: u64, tab: usize) {
+        // Nothing is moved into a smart box (it only shows what its searches find).
+        if self.fences.iter().any(|f| f.id == to && f.smart.is_some()) {
+            return;
+        }
         for f in &mut self.fences {
             if !f.auto_sort {
                 f.remove_item(path);
@@ -1305,18 +1358,75 @@ pub struct CategoryRule {
     /// Only items changed in the last this-many days (0 = any age).
     #[serde(default)]
     pub days: u32,
+    /// Only shortcuts that point to a place matching this text (a part of the target's path, or a
+    /// pattern with * and ?), e.g. "steamapps" or "*\\games\\*" (empty = any).
+    #[serde(default)]
+    pub target: String,
+    /// Only files at least / at most this many MB (0 = no limit). Folders never match a size limit.
+    #[serde(default)]
+    pub min_mb: u32,
+    #[serde(default)]
+    pub max_mb: u32,
+    /// 0 = files and folders, 1 = files only, 2 = folders only.
+    #[serde(default)]
+    pub kind: u8,
 }
 
 impl CategoryRule {
-    /// Whether `item` belongs to this rule's tab (`now`: seconds since 1970).
+    /// Whether `item` belongs to this rule's tab (`now`: seconds since 1970). A rule with a
+    /// shortcut target never takes an item here: use `matches_with`.
+    #[cfg(test)]
     pub fn matches(&self, item: &DeskItem, now: u64) -> bool {
-        if self.exts.is_empty() && self.pattern.trim().is_empty() && self.days == 0 {
+        self.matches_with(item, now, &|| None)
+    }
+
+    /// Like `matches`; `target` gives where the item's shortcut points (lower case), asked only
+    /// when the rule has a target condition and every cheaper condition already fits.
+    pub fn matches_with(&self, item: &DeskItem, now: u64, target: &dyn Fn() -> Option<String>) -> bool {
+        if self.exts.is_empty() && self.pattern.trim().is_empty() && self.days == 0 && self.target.trim().is_empty() && self.min_mb == 0 && self.max_mb == 0 && self.kind == 0 {
             return false; // an empty rule takes nothing
         }
         let ext_ok = self.exts.is_empty() || self.exts.iter().any(|e| e.trim_start_matches('.').eq_ignore_ascii_case(&item.ext));
         let name_ok = self.pattern.trim().is_empty() || wildcard(&self.pattern.trim().to_lowercase(), &item.name.to_lowercase());
         let age_ok = self.days == 0 || now.saturating_sub(item.modified) <= self.days as u64 * 86_400;
-        ext_ok && name_ok && age_ok
+        let kind_ok = match self.kind {
+            1 => !item.is_dir,
+            2 => item.is_dir,
+            _ => true,
+        };
+        let mb = 1_048_576u64;
+        let size_ok = (self.min_mb == 0 && self.max_mb == 0)
+            || (!item.is_dir && item.size >= self.min_mb as u64 * mb && (self.max_mb == 0 || item.size <= self.max_mb as u64 * mb));
+        if !(ext_ok && name_ok && age_ok && kind_ok && size_ok) {
+            return false;
+        }
+        let want = self.target.trim().to_lowercase();
+        want.is_empty() || target().map(|t| target_matches(&want, &t)).unwrap_or(false)
+    }
+}
+
+/// Whether a shortcut's target path `target` fits the rule text `want` (both lower case): a text
+/// without * or ? means "contains it", otherwise it is a pattern for the whole path.
+pub fn target_matches(want: &str, target: &str) -> bool {
+    let want = want.replace('/', "\\");
+    if want.contains('*') || want.contains('?') {
+        wildcard(&want, target)
+    } else {
+        target.contains(&want)
+    }
+}
+
+/// Where the shortcut `item` points, lower case (None: not a shortcut, or not read yet; the
+/// shortcut reader runs in the background and wakes the app when it knows).
+fn shortcut_target(item: &DeskItem) -> Option<String> {
+    #[cfg(windows)]
+    {
+        crate::fileops::link_target(&item.path, item.modified).flatten().map(|t| t.path.to_lowercase())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = item;
+        None
     }
 }
 
@@ -1374,7 +1484,12 @@ pub fn tab_name_for(item: &DeskItem, rules: &[CategoryRule]) -> String {
 /// The first rule that takes `item` (the one `tab_name_for` names), `now` in seconds since 1970.
 /// Folders only match rules without file types (name or date rules).
 pub fn rule_index_for(item: &DeskItem, rules: &[CategoryRule], now: u64) -> Option<usize> {
-    rules.iter().position(|r| (!item.is_dir || r.exts.is_empty()) && r.matches(item, now))
+    rules.iter().position(|r| (!item.is_dir || r.exts.is_empty()) && r.matches_with(item, now, &|| shortcut_target(item)))
+}
+
+/// Every rule that takes `item` (a smart box shows a file in each tab whose search it meets).
+pub fn rules_matching(item: &DeskItem, rules: &[CategoryRule], now: u64) -> Vec<usize> {
+    rules.iter().enumerate().filter(|(_, r)| (!item.is_dir || r.exts.is_empty()) && r.matches_with(item, now, &|| shortcut_target(item))).map(|(i, _)| i).collect()
 }
 
 /// What one rule takes now: how many items and the first few names (see `rule_preview`).
@@ -1390,6 +1505,21 @@ pub fn rule_preview<'a>(rules: &[CategoryRule], items: impl IntoIterator<Item = 
     let mut out = vec![RulePreview::default(); rules.len()];
     for it in items {
         if let Some(i) = rule_index_for(it, rules, now) {
+            out[i].count += 1;
+            if out[i].sample.len() < 5 {
+                out[i].sample.push(it.name.clone());
+            }
+        }
+    }
+    out
+}
+
+/// Like `rule_preview`, but every rule counts all the items it takes (a smart box shows a file in each
+/// tab whose search it meets).
+pub fn rule_preview_each<'a>(rules: &[CategoryRule], items: impl IntoIterator<Item = &'a DeskItem>, now: u64) -> Vec<RulePreview> {
+    let mut out = vec![RulePreview::default(); rules.len()];
+    for it in items {
+        for i in rules_matching(it, rules, now) {
             out[i].count += 1;
             if out[i].sample.len() < 5 {
                 out[i].sample.push(it.name.clone());
@@ -1578,6 +1708,20 @@ mod group_tests {
 
 #[cfg(test)]
 mod rule_tests {
+    #[test]
+    fn smart_box_saves_and_old_layouts_have_none() {
+        let f = Fence { smart: Some(SmartSpec { root: "C:\\Work".into(), depth: 4 }), ..Fence::default() };
+        let back: Fence = serde_json::from_str(&serde_json::to_string(&f).unwrap()).unwrap();
+        assert_eq!(back.smart, f.smart);
+        assert!(back.rule_tabs(), "a smart box sorts into the tabs of its searches");
+        let spec: SmartSpec = serde_json::from_str(r#"{"root":"D:\\x"}"#).unwrap();
+        assert_eq!(spec.depth, 3, "a missing depth is the default");
+        let mut v = serde_json::to_value(Fence::default()).unwrap();
+        v.as_object_mut().unwrap().remove("smart");
+        let old: Fence = serde_json::from_value(v).unwrap();
+        assert!(old.smart.is_none());
+    }
+
     use super::*;
 
     fn item(name: &str, ext: &str, days_old: u64) -> DeskItem {
@@ -1591,6 +1735,32 @@ mod rule_tests {
         assert!(!wildcard("screenshot*", "my screenshot"));
         assert!(wildcard("a?c", "abc"));
         assert!(!wildcard("a?c", "abbc"));
+    }
+
+    #[test]
+    fn size_kind_and_target_conditions() {
+        let now = 1_000_000_000;
+        let mut big = item("movie", "mkv", 1);
+        big.size = 3 * 1_048_576;
+        let small = item("note", "txt", 1);
+        let mut folder = item("stuff", "", 1);
+        folder.is_dir = true;
+        let over2 = CategoryRule { name: "Big".into(), min_mb: 2, ..Default::default() };
+        assert!(over2.matches(&big, now) && !over2.matches(&small, now) && !over2.matches(&folder, now));
+        let under1 = CategoryRule { name: "Tiny".into(), max_mb: 1, ..Default::default() };
+        assert!(under1.matches(&small, now) && !under1.matches(&big, now));
+        let files = CategoryRule { name: "F".into(), kind: 1, ..Default::default() };
+        let dirs = CategoryRule { name: "D".into(), kind: 2, ..Default::default() };
+        assert!(files.matches(&big, now) && !files.matches(&folder, now));
+        assert!(dirs.matches(&folder, now) && !dirs.matches(&big, now));
+        let games = CategoryRule { name: "Games".into(), target: "SteamApps".into(), ..Default::default() };
+        let at = |p: &'static str| move || Some(p.to_string());
+        assert!(games.matches_with(&small, now, &at("c:\\program files\\steam\\steamapps\\x.exe")));
+        assert!(!games.matches_with(&small, now, &at("c:\\tools\\a.exe")));
+        assert!(!games.matches_with(&small, now, &|| None), "a shortcut not read yet takes nothing");
+        assert!(!games.matches(&small, now));
+        assert!(target_matches("*\\games\\*", "d:\\games\\a\\b.exe"));
+        assert!(target_matches("d:/games", "d:\\games\\a.exe"));
     }
 
     #[test]
@@ -1703,6 +1873,7 @@ mod move_tests {
         src.title_weight = 1;
         src.show_count = !src.show_count;
         src.title_on_hover = !src.title_on_hover;
+        src.title_hover_pill = !src.title_hover_pill;
         src.title_caps = !src.title_caps;
         src.gradient = Some(Gradient { color2: [9, 9, 9], alpha2: 99, angle: 2, wallpaper: true });
         src.texture = !src.texture;

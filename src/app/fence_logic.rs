@@ -53,6 +53,8 @@ pub(super) enum TypedCmd {
     /// Shift+F10 / the menu key: the right-click menu of the selected icon.
     ItemMenu,
     NewFolder,
+    /// Ctrl+Tab / Ctrl+Shift+Tab: the next / previous tab (or box of a group) under the mouse.
+    CycleTab(i32),
     /// Enter: open what is selected.
     OpenSelected,
     ClearSelection,
@@ -80,6 +82,8 @@ pub(super) fn typed_command(mods: u32, vk: u32, mode: u8) -> TypedCmd {
         (4, 0x2E) => TypedCmd::DeletePermanently,
         (4, 0x79) | (0, 0x5D) => TypedCmd::ItemMenu,
         (6, 0x4E) => TypedCmd::NewFolder,
+        (2, 0x09) => TypedCmd::CycleTab(1),
+        (6, 0x09) => TypedCmd::CycleTab(-1),
         (0, 0x0D) => TypedCmd::OpenSelected,
         (0, 0x1B) => TypedCmd::ClearSelection,
         (0, 0x25..=0x28) => TypedCmd::Arrow,
@@ -246,6 +250,23 @@ pub(super) fn next_page(cur: u32, step: i32, count: u32) -> u32 {
 /// moved or is not over a tab. In boxes with tabs by kind (`rule_tabs`) only rule tabs move, and
 /// the tabs that are not rules (Folders / Other) always stay last: dropping on one puts the tab
 /// after the last rule tab. `rule_names` are the names of the kind rules.
+/// The box whose title a dragged box was dropped on (to group them): `cursor` and the boxes'
+/// rectangles are in pixels as (id, [left, top, right, bottom]); `strip` is the
+/// title strip's height in pixels. The dragged box itself never counts.
+pub(super) fn title_drop_target(cursor: (i32, i32), boxes: &[(u64, [i32; 4])], own: u64, strip: i32) -> Option<u64> {
+    boxes.iter().find_map(|(id, r)| {
+        let inside = cursor.0 >= r[0] && cursor.0 < r[2] && cursor.1 >= r[1] && cursor.1 < r[1] + strip;
+        (*id != own && inside).then_some(*id)
+    })
+}
+
+/// A name of a group's strip was dragged and let go at `pos` (points, in the box's window of
+/// `size`, the strip's row at `row_y`, 24 high): a few points off the row is enough to mean "take it out of
+/// the group".
+pub(super) fn dragged_out_of_strip(pos: (f32, f32), size: (f32, f32), row_y: f32) -> bool {
+    pos.0 < -8.0 || pos.0 > size.0 + 8.0 || pos.1 < row_y - 10.0 || pos.1 > row_y + 34.0
+}
+
 pub(super) fn tab_drop_target(names: &[String], rule_names: &[&str], rule_tabs: bool, hit: Option<usize>, from: usize) -> Option<usize> {
     let hit = hit?;
     if !rule_tabs {
@@ -259,6 +280,26 @@ pub(super) fn tab_drop_target(names: &[String], rule_names: &[&str], rule_tabs: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn title_drop_finds_the_box_under_the_cursor_strip() {
+        let boxes = [(1, [0, 0, 300, 200]), (2, [400, 100, 700, 400])];
+        assert_eq!(title_drop_target((450, 120), &boxes, 1, 40), Some(2));
+        assert_eq!(title_drop_target((450, 200), &boxes, 1, 40), None, "below the title strip");
+        assert_eq!(title_drop_target((50, 10), &boxes, 2, 40), Some(1));
+        assert_eq!(title_drop_target((50, 10), &boxes[..1], 1, 40), None, "never the box itself");
+    }
+
+    #[test]
+    fn name_dragged_out_of_the_strip() {
+        assert!(dragged_out_of_strip((100.0, 200.0), (300.0, 200.0), 20.0));
+        assert!(dragged_out_of_strip((-30.0, 20.0), (300.0, 200.0), 20.0));
+        assert!(!dragged_out_of_strip((120.0, 30.0), (300.0, 200.0), 20.0));
+        // A small pull up or down is enough (the row runs from 20 to 44).
+        assert!(dragged_out_of_strip((120.0, 9.0), (300.0, 200.0), 20.0));
+        assert!(dragged_out_of_strip((120.0, 55.0), (300.0, 200.0), 20.0));
+        assert!(!dragged_out_of_strip((120.0, 50.0), (300.0, 200.0), 20.0));
+    }
 
     #[test]
     fn drop_op_keys() {
@@ -413,6 +454,9 @@ mod tests {
         assert_eq!(t(4, 0x79), ItemMenu);
         assert_eq!(t(0, 0x5D), ItemMenu);
         assert_eq!(t(6, 0x4E), NewFolder);
+        assert_eq!(t(2, 0x09), CycleTab(1));
+        assert_eq!(t(6, 0x09), CycleTab(-1));
+        assert_eq!(t(0, 0x09), Nothing);
         assert_eq!(t(0, 0x0D), OpenSelected);
         assert_eq!(t(0, 0x1B), ClearSelection);
         for vk in 0x25..=0x28 {

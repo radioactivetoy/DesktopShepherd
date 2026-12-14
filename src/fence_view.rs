@@ -67,6 +67,8 @@ pub struct TextStyle {
     pub name_alpha: f32,
     /// Names go to the right of the icon instead of under it.
     pub name_right: bool,
+    /// Windows' preview pictures instead of icons (`Fence.previews`).
+    pub previews: bool,
 }
 
 pub fn text_style(fence: &Fence) -> TextStyle {
@@ -78,6 +80,7 @@ pub fn text_style(fence: &Fence) -> TextStyle {
         lines: fence.caption_lines.clamp(1, 3) as usize,
         name_alpha: (fence.name_alpha.clamp(20, 100) as f32) / 100.0,
         name_right: fence.caption_pos == 1,
+        previews: fence.previews,
     }
 }
 
@@ -159,14 +162,17 @@ pub fn tabs_key(fence: &Fence, desk: &DeskState) -> u64 {
         }
         (sum, desk.open_counts.len()).hash(&mut h);
     }
-    if fence.folder.is_none() && !fence.auto_sort {
+    if let Some(sm) = &fence.smart {
+        (&sm.root, sm.depth).hash(&mut h);
+    }
+    if fence.folder.is_none() && !fence.auto_sort && fence.smart.is_none() {
         for t in &fence.tabs {
             (&t.name, &t.items).hash(&mut h);
         }
     } else if fence.rule_tabs() {
         if let Some(rs) = &fence.categories {
             for r in rs {
-                (&r.name, &r.exts, &r.pattern, r.days).hash(&mut h);
+                (&r.name, &r.exts, &r.pattern, r.days, &r.target, r.min_mb, r.max_mb, r.kind).hash(&mut h);
             }
         }
     }
@@ -213,6 +219,35 @@ pub fn visible_tabs(fence: &Fence, desk: &DeskState) -> Vec<(String, Vec<DeskIte
 }
 
 fn visible_tabs_plain(fence: &Fence, desk: &DeskState) -> Vec<(String, Vec<DeskItem>)> {
+    if let Some(sm) = &fence.smart {
+        // A smart box: what lies under its folder and is taken by one of its searches (tab rules).
+        let root = sm.root.trim_end_matches(['\\', '/']).to_lowercase();
+        let prefix_a = format!("{root}\\");
+        let prefix_b = format!("{root}/");
+        let rules = fence.rules(desk.rules);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let mut by_tab: Vec<Vec<DeskItem>> = vec![Vec::new(); rules.len()];
+        for it in desk.items.values() {
+            let pl = it.path.to_lowercase();
+            if !(pl.starts_with(&prefix_a) || pl.starts_with(&prefix_b)) {
+                continue;
+            }
+            // Every search that takes the file shows it (a fresh big file is in both tabs).
+            for i in crate::model::rules_matching(it, rules, now) {
+                by_tab[i].push(it.clone());
+            }
+        }
+        let sort = if fence.sort == SortKind::Manual { SortKind::Modified } else { fence.sort };
+        let mut tabs = Vec::new();
+        for (r, mut v) in rules.iter().zip(by_tab) {
+            sort_items(&mut v, sort, desk.open_counts);
+            tabs.push((r.name.clone(), v));
+        }
+        if tabs.is_empty() {
+            tabs.push((fence.name.clone(), vec![]));
+        }
+        return tabs;
+    }
     if let Some(dir) = fence.shown_folder() {
         // A folder box: whatever is in the folder (or the subfolder opened in it) right now.
         let dir_l = dir.trim_end_matches(['\\', '/']).to_lowercase();
@@ -379,6 +414,7 @@ pub fn paint_border(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f
         }
     }
     match fence.border_style {
+        4 => paint_glass_edge(painter, fence, rect, scale, w, stroke.color),
         1 | 2 => {
             // A closed path along the middle of the line (the stroke sits inside the edge).
             let path_rect = rect.shrink(w / 2.0);
@@ -433,6 +469,66 @@ fn paint_gradient_border(painter: &egui::Painter, fence: &Fence, rect: Rect, sca
         let jn = (j + 1) % n;
         mesh.add_triangle(j, jn, n + j);
         mesh.add_triangle(jn, n + jn, n + j);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// The "glass" edge, drawn like the cut edge of a pane of crystal: a clear hairline on the very
+/// outside (so the line keeps a smooth edge), a thin bright specular line just inside
+/// it, and a short soft glow that fades into the glass. The light comes from the top left, with a
+/// weaker reflection from the bottom right; how bright a point is depends on which way the edge
+/// faces there (so corners catch the light as a curve, not as a straight gradient), and a faint
+/// minimum keeps the whole outline visible. One static mesh, no animation: nothing repaints for it.
+fn paint_glass_edge(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f32, width: f32, base: Color32) {
+    const N: usize = 20;
+    let radii = scaled_radii(fence, scale);
+    let hair = 1.3 * scale;
+    let rim = width.clamp(1.2 * scale, 1.8 * scale);
+    let band = 4.0 * scale;
+    let limit = rect.width().min(rect.height()) / 2.0;
+    let ring = |inset: f32| glow_ring(rect, radii, inset.min(limit), N);
+    let (r0, r1, r2, r3) = (ring(0.0), ring(hair), ring(hair + rim), ring(hair + rim + band));
+    // Light colours only: the border colour pushed almost to white.
+    let [cr, cg, cb, ca] = base.to_srgba_unmultiplied();
+    let mix = |c: u8| (c as f32 + (255.0 - c as f32) * 0.92).round() as u8;
+    let (lr, lg, lb) = (mix(cr), mix(cg), mix(cb));
+    let strength = (ca as f32 / 255.0).clamp(0.6, 1.0);
+    // Brightness (0.0 .. 1.0) of the edge at a point, from the way it faces (outward normal).
+    let light = |outer: Pos2, inner: Pos2| {
+        let n = (outer - inner).normalized();
+        let n = if n.x.is_finite() && n.y.is_finite() { n } else { egui::vec2(0.0, -1.0) };
+        let key = (n.dot(egui::vec2(-0.6, -0.8))).max(0.0).powf(2.4);
+        let back = (n.dot(egui::vec2(0.6, 0.8))).max(0.0).powf(3.0) * 0.18;
+        (0.10 + key + back).min(1.0)
+    };
+    let n = r0.len() as u32;
+    let mut mesh = egui::Mesh::default();
+    let mut add_ring = |pts: &[Pos2], col: &dyn Fn(usize) -> Color32| -> u32 {
+        let first = mesh.vertices.len() as u32;
+        for (i, p) in pts.iter().enumerate() {
+            mesh.colored_vertex(*p, col(i));
+        }
+        first
+    };
+    // No dark outline: it read as a black border on light wallpapers. The outer hairline band stays
+    // clear, so the bright line starts a little inside the window edge and keeps its smooth edge.
+    let shadow = Color32::TRANSPARENT;
+    let spec = |i: usize, k: f32| {
+        let l = light(r1[i], r2[i]);
+        Color32::from_rgba_unmultiplied(lr, lg, lb, (255.0 * strength * l * k).round().clamp(0.0, 255.0) as u8)
+    };
+    let a0 = add_ring(&r0, &|_| Color32::TRANSPARENT);
+    let a1 = add_ring(&r1, &|_| shadow);
+    let b1 = add_ring(&r1, &|i| spec(i, 1.0));
+    let b2 = add_ring(&r2, &|i| spec(i, 0.9));
+    let c2 = add_ring(&r2, &|i| spec(i, 0.30));
+    let c3 = add_ring(&r3, &|_| Color32::TRANSPARENT);
+    for (o, i) in [(a0, a1), (b1, b2), (c2, c3)] {
+        for j in 0..n {
+            let jn = (j + 1) % n;
+            mesh.add_triangle(o + j, o + jn, i + j);
+            mesh.add_triangle(o + jn, i + jn, i + j);
+        }
     }
     painter.add(egui::Shape::mesh(mesh));
 }
@@ -880,6 +976,18 @@ pub fn paint_title_x(painter: &egui::Painter, fence: &Fence, expanded: bool, tit
     if expanded {
         paint_header(painter, fence, title, scale);
     }
+    // Optional hover style: a rounded pill with a thin outline, and an arrow showing "roll up".
+    if hovered && fence.title_hover_pill && matches!(fence.title_pos, TitlePos::Top | TitlePos::Bottom) {
+        let r = title.shrink2(Vec2::new(4.0 * scale, 2.0 * scale));
+        let radius = r.height() / 2.0;
+        painter.rect_filled(r, radius, color.linear_multiply(0.11));
+        painter.rect_stroke(r, radius, egui::Stroke::new(scale.max(1.0), color.linear_multiply(0.35)), egui::StrokeKind::Inside);
+        let (cx, cy, h) = (r.max.x - 16.0 * scale, r.center().y, 2.5 * scale);
+        let (low, high) = if fence.expanded { (h, -h) } else { (-h, h) }; // ^ when it can roll up, v when it can open
+        let stroke = egui::Stroke::new(1.6 * scale, color);
+        painter.line_segment([Pos2::new(cx - 5.0 * scale, cy + low), Pos2::new(cx, cy + high)], stroke);
+        painter.line_segment([Pos2::new(cx, cy + high), Pos2::new(cx + 5.0 * scale, cy + low)], stroke);
+    }
     let show_text = !hide_text && !(fence.title_on_hover && expanded && !box_hover);
     if show_text {
         let font = FontId::new(fence.title_size * scale, family(fence));
@@ -956,6 +1064,24 @@ pub fn paint_tabs(painter: &egui::Painter, fence: &Fence, strip: Rect, names: &[
     let n = names.len().max(1) as f32;
     let mut rects = Vec::new();
     let font = FontId::new(fence.caption_size * scale, family(fence));
+    // Tabs along the top: each is at least the usual width and as wide as its name needs (a long
+    // name is not cut) while they all fit in the strip; when they don't, they share it.
+    let widths: Vec<f32> = if fence.tab_pos == TabPos::Top {
+        let inset = if fence.tab_style > 0 { 8.0 * scale } else { 0.0 };
+        let avail = (strip.width() - 2.0 * inset).max(1.0);
+        let base = (avail / n).min(if fence.tab_icons { 120.0 } else { 90.0 } * scale);
+        let icon_w = if fence.tab_icons { 14.0 * scale } else { 0.0 };
+        let mut w: Vec<f32> = names.iter().map(|nm| base.max(painter.layout_no_wrap(nm.clone(), font.clone(), Color32::WHITE).size().x + icon_w + 16.0 * scale)).collect();
+        let total: f32 = w.iter().sum();
+        if total > avail {
+            let k = avail / total;
+            w.iter_mut().for_each(|x| *x *= k);
+        }
+        w
+    } else {
+        Vec::new()
+    };
+    let mut x_acc = 0.0f32;
     for (i, name) in names.iter().enumerate() {
         let r = match fence.tab_pos {
             TabPos::Right => {
@@ -967,10 +1093,12 @@ pub fn paint_tabs(painter: &egui::Painter, fence: &Fence, strip: Rect, names: &[
                 // and the line start and end together.
                 let inset = if fence.tab_style > 0 { 8.0 * scale } else { 0.0 };
                 let (x0, x1) = (strip.min.x + inset, strip.max.x - inset);
-                let w = ((x1 - x0) / n).min(if fence.tab_icons { 120.0 } else { 90.0 } * scale);
+                let w = widths.get(i).copied().unwrap_or(1.0);
                 // Right aligned: the group of tabs ends at the strip's right end.
-                let start = if fence.tab_align == 1 { x1 - w * names.len() as f32 } else { x0 };
-                Rect::from_min_size(Pos2::new(start + i as f32 * w, strip.min.y), Vec2::new(w, strip.height()))
+                let start = if fence.tab_align == 1 { x1 - widths.iter().sum::<f32>() } else { x0 };
+                let r = Rect::from_min_size(Pos2::new(start + x_acc, strip.min.y), Vec2::new(w, strip.height()));
+                x_acc += w;
+                r
             }
         };
         let active = i == sel;
@@ -1100,7 +1228,7 @@ pub fn paint_item(painter: &egui::Painter, icons: &mut IconCache, item: &DeskIte
     let tint = if item.hidden { tint.gamma_multiply(0.5) } else { tint };
     // In real pixels at the box's own size (the layout preview reuses the boxes' icons).
     let px = (icon / scale.max(0.01) * painter.ctx().pixels_per_point()).round() as u32;
-    match icons.get(&item.path, px) {
+    match if style.previews { icons.get_preview(&item.path, px) } else { icons.get(&item.path, px) } {
         Some(tex) => {
             painter.image(tex, draw_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tint);
         }

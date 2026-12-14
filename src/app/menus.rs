@@ -244,6 +244,7 @@ pub(super) fn header_options(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
         }
     }
     dirty |= check_row(ui, &mut fence.title_on_hover, t("Show the title only when the mouse is over"));
+    dirty |= check_row(ui, &mut fence.title_hover_pill, t("Pill highlight and arrow when the mouse is over the title"));
     if fence.widget.is_none() {
         dirty |= check_row(ui, &mut fence.show_count, t("Number of items badge"));
     }
@@ -429,6 +430,13 @@ fn fence_menu(ui: &mut egui::Ui, fence: &mut Fence, st: &mut UiState, page: &mut
                 dirty = true;
                 close = true;
             }
+            if fence.widget.is_none()
+                && row(ui, icon::REMOVE, t("Hide when empty"), fence.hide_when_empty.then_some(icon::CHECK), true).on_hover_text(t("The box disappears while it holds nothing, and comes back when something arrives")).clicked()
+            {
+                fence.hide_when_empty = !fence.hide_when_empty;
+                dirty = true;
+                close = true;
+            }
             sep(ui);
             if fence.widget.is_none() {
                 if sub(ui, icon::VIEW, t("View")) {
@@ -474,7 +482,7 @@ fn fence_menu(ui: &mut egui::Ui, fence: &mut Fence, st: &mut UiState, page: &mut
                         dirty = true;
                         close = true;
                     }
-                } else if row(ui, icon::AUTO, t("Collect other desktop items"), fence.auto_sort.then_some(icon::CHECK), true)
+                } else if fence.smart.is_none() && row(ui, icon::AUTO, t("Collect other desktop items"), fence.auto_sort.then_some(icon::CHECK), true)
                     .on_hover_text(t("Shows every desktop item no other box holds, sorted into tabs by kind"))
                     .clicked()
                 {
@@ -675,6 +683,10 @@ fn fence_menu(ui: &mut egui::Ui, fence: &mut Fence, st: &mut UiState, page: &mut
                 actions.push(Act::NewFolderBox);
                 close = true;
             }
+            if row(ui, icon::SEARCH, t("Smart box…"), None, true).on_hover_text(t("A box that searches a folder and the folders inside it, live")).clicked() {
+                actions.push(Act::NewSmartBox);
+                close = true;
+            }
             sep(ui);
             for k in widgets::REGISTRY {
                 if row(ui, k.icon, &tf("{} widget", &[&t(k.label)]), None, true).clicked() {
@@ -701,6 +713,10 @@ fn create_menu(ui: &mut egui::Ui, actions: &mut Vec<Act>) -> bool {
     }
     if row(ui, icon::FOLDER, t("Folder box…"), None, true).clicked() {
         actions.push(Act::NewFolderBox);
+        close = true;
+    }
+    if row(ui, icon::SEARCH, t("Smart box…"), None, true).on_hover_text(t("A box that searches a folder and the folders inside it, live")).clicked() {
+        actions.push(Act::NewSmartBox);
         close = true;
     }
     sep(ui);

@@ -18,7 +18,24 @@ impl DeskApp {
             &self.layout.settings.categories,
             // Rules about how recently a file changed: look again once a minute.
             has_age_rule.then(|| std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() / 60).unwrap_or(0)),
+            // Rules about where a shortcut points: look again when the background reader learned more.
+            links_revision(&self.layout),
         );
+        // Boxes that hide themselves while empty: looked at only when what the boxes show changed.
+        if desk_rev != self.empty_rev {
+            self.empty_rev = desk_rev;
+            let wanted = self.layout.fences.iter().any(|f| f.hide_when_empty);
+            if wanted || !self.empty_hidden.is_empty() {
+                let empties: HashSet<u64> = {
+                    let d = DeskState { items: &self.items, claimed: &claimed, spacing: self.spacing, rules: &self.layout.settings.categories, open_counts: &self.layout.open_counts, rev: desk_rev };
+                    self.layout.fences.iter().filter(|f| f.hide_when_empty && f.widget.is_none()).filter(|f| crate::fence_view::visible_tabs(f, &d).iter().all(|(_, v)| v.is_empty())).map(|f| f.id).collect()
+                };
+                if empties != self.empty_hidden {
+                    self.empty_hidden = empties;
+                    self.update_away();
+                }
+            }
+        }
         let desk = DeskState { items: &self.items, claimed: &claimed, spacing: self.spacing, rules: &self.layout.settings.categories, open_counts: &self.layout.open_counts, rev: desk_rev };
         // DirectX boxes: Windows draws the glass, egui draws the contents with the GPU.
         #[cfg(windows)]
@@ -38,7 +55,7 @@ impl DeskApp {
         }
         // Every box draws when shared data changed, and during an icon drag (the box under the
         // mouse shows where the icons will land).
-        let force_all = std::mem::take(&mut self.redraw_all) || self.ui.item_drag.is_some();
+        let force_all = std::mem::take(&mut self.redraw_all) || self.ui.item_drag.is_some() || std::mem::take(&mut self.ui.hint_redraw);
         self.panel_force = force_all;
         let fingerprint = shared_ui_fingerprint(&self.ui);
         #[cfg(windows)]
@@ -56,6 +73,42 @@ impl DeskApp {
                     .collect()
             };
             self.ui.movable = movable;
+            // A box just pulled out of a group follows the mouse as soon as its window is there.
+            if let Some((id, grab, since, moving)) = self.tear {
+                let down = crate::ghost::primary_button_down();
+                // Over another box's title: it lights up, and letting go there puts the box in its group.
+                let over = super::fence_window::box_under_cursor(&self.ui, id);
+                if !down || (!moving && since.elapsed() > Duration::from_secs(3)) {
+                    self.tear = None;
+                    self.ui.moved_by_person.insert(id);
+                    self.ui.rebind.insert(id);
+                    self.redraw_all = true;
+                    self.ui.drop_hint = None;
+                    if let (false, Some(keep)) = (down, over) {
+                        self.actions.push(Act::GroupWith { keep, join: id });
+                    }
+                    crate::runloop::wake_after(Duration::ZERO);
+                } else {
+                    if over != self.ui.drop_hint {
+                        self.ui.drop_hint = over;
+                        self.ui.hint_redraw = true;
+                    }
+                    if !moving {
+                        if let Some(&h) = self.ui.hwnds.get(&id).filter(|h| desktop::window_visible(**h)) {
+                            let snap = snap_targets(&self.ui, id, 1.0);
+                            crate::host::move_with_mouse(h, grab, snap, Vec::new());
+                            desktop::raise_above_boxes(h);
+                            self.tear = Some((id, grab, since, true));
+                        }
+                    }
+                    // Only while the button is held.
+                    crate::runloop::wake_after(Duration::from_millis(30));
+                }
+            } else if self.ui.tear_sent.is_some() && !crate::ghost::primary_button_down() {
+                // The strip the name came from can be gone (a group of two ends), so its drag never
+                // reports the release: forget it here, or the next pull of that name does nothing.
+                self.ui.tear_sent = None;
+            }
             // For the "Group with..." list and the strip of names on grouped boxes.
             let name_of = |f: &Fence| if f.name.trim().is_empty() { t("(no name)").to_string() } else { f.name.clone() };
             let box_names: Vec<(u64, String)> = self.layout.fences.iter().map(|f| (f.id, name_of(f))).collect();
@@ -290,19 +343,33 @@ impl DeskApp {
     }
 }
 
+/// How many shortcuts the background reader has read so far, but only while some rule asks where a
+/// shortcut points (0 otherwise, so boxes without such rules never redraw for it).
+fn links_revision(layout: &Layout) -> u64 {
+    let uses = |rs: &[crate::model::CategoryRule]| rs.iter().any(|r| !r.target.trim().is_empty());
+    let any = uses(&layout.settings.categories) || layout.fences.iter().any(|f| f.categories.as_deref().is_some_and(uses));
+    #[cfg(windows)]
+    if any {
+        return crate::fileops::links_rev();
+    }
+    let _ = any;
+    0
+}
+
 /// A fingerprint of everything the boxes' lists are built from; the boxes redraw when it changes.
 /// `age_minute` is given only when a rule is about how recently a file changed (minutes since
 /// 1970): then the fingerprint changes once a minute.
-fn desk_revision(items_rev: u64, layout_fp: u64, rules: &[crate::model::CategoryRule], age_minute: Option<u64>) -> u64 {
+fn desk_revision(items_rev: u64, layout_fp: u64, rules: &[crate::model::CategoryRule], age_minute: Option<u64>, links_rev: u64) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (items_rev, layout_fp).hash(&mut h);
     for r in rules {
-        (&r.name, &r.exts, &r.pattern, r.days).hash(&mut h);
+        (&r.name, &r.exts, &r.pattern, r.days, &r.target, r.min_mb, r.max_mb, r.kind).hash(&mut h);
     }
     if let Some(m) = age_minute {
         m.hash(&mut h);
     }
+    links_rev.hash(&mut h);
     h.finish()
 }
 
@@ -438,17 +505,17 @@ mod tests {
     #[test]
     fn desk_revision_follows_its_inputs() {
         let rules = vec![rule("Docs", 0)];
-        let base = desk_revision(1, 2, &rules, None);
-        assert_eq!(base, desk_revision(1, 2, &rules, None));
-        assert_ne!(base, desk_revision(2, 2, &rules, None));
-        assert_ne!(base, desk_revision(1, 3, &rules, None));
-        assert_ne!(base, desk_revision(1, 2, &[rule("Docs", 7)], None));
-        assert_ne!(base, desk_revision(1, 2, &[rule("Other", 0)], None));
+        let base = desk_revision(1, 2, &rules, None, 0);
+        assert_eq!(base, desk_revision(1, 2, &rules, None, 0));
+        assert_ne!(base, desk_revision(2, 2, &rules, None, 0));
+        assert_ne!(base, desk_revision(1, 3, &rules, None, 0));
+        assert_ne!(base, desk_revision(1, 2, &[rule("Docs", 7)], None, 0));
+        assert_ne!(base, desk_revision(1, 2, &[rule("Other", 0)], None, 0));
         // The minute only counts when an age rule asks for it.
-        let aged = desk_revision(1, 2, &rules, Some(100));
+        let aged = desk_revision(1, 2, &rules, Some(100), 0);
         assert_ne!(base, aged);
-        assert_ne!(aged, desk_revision(1, 2, &rules, Some(101)));
-        assert_eq!(aged, desk_revision(1, 2, &rules, Some(100)));
+        assert_ne!(aged, desk_revision(1, 2, &rules, Some(101), 0));
+        assert_eq!(aged, desk_revision(1, 2, &rules, Some(100), 0));
     }
 
     #[test]

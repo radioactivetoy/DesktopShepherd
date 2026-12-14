@@ -7,7 +7,7 @@
 [Download the latest release](https://github.com/radioactivetoy/DesktopShepherd/releases/latest)
 (Setup or Portable) - current version: 1.0.22
 
-<img src="docs/screenshots/overview.png" alt="DesktopShepherd boxes on a Windows 11 desktop: apps with This PC and the Recycle Bin, documents in tabs by kind, a Downloads folder box, and widgets" width="100%">
+<img src="docs/screenshots/overview.png" alt="DesktopShepherd boxes on a Windows 11 desktop: apps, documents in tabs by kind, a project box with tabs, and clock, calendar, weather, stocks, to-do and note widgets" width="100%">
 
 *Translucent boxes hold your icons and widgets, and sit right on the desktop.*
 
@@ -59,6 +59,14 @@ These rules decide what goes in and what stays out.
 - **Auto-sort box** with your own category rules: by file type, name pattern (`*invoice*`) or age.
   The rules in Settings are the default; any auto-sort or folder box can have its own
   (Personalize > Tabs by kind).
+- **Group boxes by dragging:** drop a box's title on another box's title and they become tabs of
+  one box (the target lights up blue first). Pull a name off the strip to take its box out again;
+  it follows the mouse and can be dropped on the desktop or into a third box. Ctrl+Tab and
+  Ctrl+Shift+Tab step through the tabs of the box under the mouse.
+- **Smart boxes:** "New smart box..." searches a folder and its subfolders. Each tab is a search
+  (age, size, type, name, shortcut target); a file shows in every tab it matches, and new files
+  appear within seconds. Examples: "Changed this week", "Big files".
+- **Hide when empty:** a box that has nothing to show can disappear until it has again.
 - **Drag to reorder:** drag a tab along the box, or a rule by its handle, to change the order.
 - **Snapping** to other boxes and screen edges, with an adjustable gap, and an optional grid.
   Hold Alt to place a box freely.
@@ -167,6 +175,9 @@ menu under **"Widget settings..."**.
 
 - Per box: colour with opacity, blur, rounded corners, border thickness and colour, text colour
   and shadow, fonts, title and text size, icon size and spacing, names under icons on or off.
+- **Looks:** the Looks page of Personalize shows every look as a real box, drawn on a crop of your
+  own wallpaper (blur, opacity, border, glass edge, shadow, title, icons with names); one click
+  applies it. The Appearance page of Settings shows the same cards and sets the default look.
 - "Apply this look to all boxes" in one click.
 - **Details view** (right-click a box > View > Details): one row per item with a small icon, the
   name, date modified and size, like File Explorer. Click a column heading to sort by it; the
@@ -174,7 +185,8 @@ menu under **"Widget settings..."**.
   the Windows menu work exactly as with icons.
 - **Group by** (right-click a box > Group by): type, date modified, name or size. Each group gets
   a heading with a thin line, in both views. It only changes what you see, never the saved order.
-- **Border styles:** solid, dashed, dotted or double line, following the rounded corners.
+- **Border styles:** solid, dashed, dotted, double or **glass** (a thin bright crystal edge, lit from
+  the top left), following the rounded corners. The drop shadow fades in softly next to the box.
 - **Square or round corners, one by one:** tick which of the four corners are round; the glass,
   the drop shadow, the raised look and the picture follow.
 - **Glow on hover:** a soft glow along the border (in the accent colour) while the mouse is over
@@ -182,8 +194,8 @@ menu under **"Widget settings..."**.
 - **Darker in the evening:** each box can get darker (and slightly more solid) between evening
   hours you choose once in Settings; the text colour adapts and the switch happens on time
   without anything running in between.
-- **Look gallery:** thirteen ready-made looks (Glass, Solid dark, Paper, Neon outline, Soft shadow,
-  Wallpaper colours, Dark card, Acrylic...) shown as small pictures at the top of Personalize; one click applies it.
+- **Look gallery:** fourteen ready-made looks (Glass, Solid dark, Paper, Neon outline, Soft shadow,
+  Wallpaper colours, Dark card, Acrylic...) shown as cards on the Looks page of Personalize; one click applies it.
 - **Acrylic look:** the glass shows your wallpaper softly blurred, like Windows' acrylic. It is
   made once per wallpaper and kept, so it costs a few MB and no CPU. Turn it on per box in
   Effects ("Blurred wallpaper (acrylic)"); the optional "Grain texture" adds a fine grain.
@@ -196,6 +208,18 @@ menu under **"Widget settings..."**.
   wallpaper. It also works with wallpaper slideshows.
 
 <p>
+<img src="docs/screenshots/looks.png" alt="The Looks page of Personalize: every look drawn as a real box on the wallpaper" width="700">
+</p>
+<p>
+<img src="docs/screenshots/look-cards.gif" alt="Clicking through looks changes the box at once" width="700">
+</p>
+<p>
+<img src="docs/screenshots/tab-merge-drag.gif" alt="Dragging a box onto another box's title makes it a tab; pulling the name off the strip takes it out again" width="700">
+</p>
+<p>
+<img src="docs/screenshots/smart-box.png" alt="A smart box searching a folder and its subfolders, with its editor" width="700">
+</p>
+<p>
 <img src="docs/screenshots/personalize.png" alt="Personalize window" width="700">
 </p>
 <p>
@@ -205,6 +229,8 @@ menu under **"Widget settings..."**.
 
 ### Settings and safety net
 
+- Settings has a "Find a setting" box and fewer pages, with switches and cards; named layout
+  snapshots can be saved and restored under Backups.
 - A Layout page shows every monitor with its boxes, and can export or import your layout, or
   bring boxes back onto the screen.
 - Deleted a box by mistake? Undo it (a note appears for a few seconds; also in the tray and in
@@ -223,6 +249,9 @@ menu under **"Widget settings..."**.
 
 <p>
 <img src="docs/screenshots/settings.png" alt="Settings window" width="700">
+</p>
+<p>
+<img src="docs/screenshots/settings-appearance.png" alt="The Appearance page of Settings with theme cards and look cards" width="700">
 </p>
 <p>
 <img src="docs/screenshots/layout.png" alt="Layout page" width="700">

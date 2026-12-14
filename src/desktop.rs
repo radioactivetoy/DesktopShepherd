@@ -158,6 +158,13 @@ pub fn scan(extra: &[String]) -> HashMap<String, DeskItem> {
         }
     }
     for p in extra {
+        // "smart:<depth>:<folder>": a smart box searches this folder and the ones inside it.
+        if let Some(rest) = p.strip_prefix("smart:") {
+            if let Some((depth, dir)) = rest.split_once(':') {
+                scan_tree(Path::new(dir), depth.parse().unwrap_or(3), &mut out);
+            }
+            continue;
+        }
         // "dir:<folder>": a folder box's folder: list what is in it (not hidden, at most 2000).
         if let Some(dir) = p.strip_prefix("dir:") {
             let Ok(rd) = std::fs::read_dir(dir) else { continue };
@@ -185,6 +192,40 @@ pub fn scan(extra: &[String]) -> HashMap<String, DeskItem> {
         out.insert(it.path.to_lowercase(), it);
     }
     out
+}
+
+/// Most entries one smart box looks at, and most items it keeps (bounded time and memory).
+const SMART_VISIT_MAX: usize = 20_000;
+const SMART_KEEP_MAX: usize = 3_000;
+
+/// Lists the files and folders under `root`, down to `depth` levels (1 = just the folder itself),
+/// into `out`. Skips hidden entries and links (no loops), stops at the caps above.
+fn scan_tree(root: &Path, depth: u8, out: &mut HashMap<String, DeskItem>) {
+    let mut stack = vec![(root.to_path_buf(), 1u8)];
+    let (mut visited, mut kept) = (0usize, 0usize);
+    while let Some((dir, level)) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            visited += 1;
+            if visited > SMART_VISIT_MAX {
+                return;
+            }
+            let path = e.path();
+            let Ok(ft) = e.file_type() else { continue };
+            if ft.is_symlink() || is_hidden(&path) {
+                continue;
+            }
+            if ft.is_dir() && level < depth.min(crate::model::SmartSpec::MAX_DEPTH) {
+                stack.push((path.clone(), level + 1));
+            }
+            if kept < SMART_KEEP_MAX {
+                if let Some(it) = item_from_path(&path) {
+                    out.entry(it.path.to_lowercase()).or_insert(it);
+                    kept += 1;
+                }
+            }
+        }
+    }
 }
 
 /// Opens a file, folder or shortcut the way a double-click on the desktop would, on its own
@@ -717,7 +758,7 @@ fn send_to_bottom_with(desk: Option<windows::Win32::Foundation::HWND>, hwnd: isi
         use windows::Win32::Foundation::HWND;
         use windows::Win32::System::Threading::GetCurrentProcessId;
         use windows::Win32::UI::WindowsAndMessaging::{
-            GetWindow, GetWindowLongW, GetWindowThreadProcessId, SetWindowPos, GWL_EXSTYLE, GW_HWNDPREV, HWND_BOTTOM, HWND_TOP, WS_EX_TOPMOST,
+            GetWindow, GetWindowLongW, GetWindowThreadProcessId, IsWindowVisible, SetWindowPos, GWL_EXSTYLE, GW_HWNDPREV, HWND_BOTTOM, HWND_TOP, WS_EX_TOPMOST,
             SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
         };
         let me = GetCurrentProcessId();
@@ -725,16 +766,18 @@ fn send_to_bottom_with(desk: Option<windows::Win32::Foundation::HWND>, hwnd: isi
             _ if REVEAL.load(std::sync::atomic::Ordering::SeqCst) => windows::Win32::UI::WindowsAndMessaging::HWND_TOPMOST,
             None => HWND_BOTTOM,
             Some(desk) => {
-                // The nearest window above the desktop that isn't ours: the box goes just below it.
+                // The nearest visible window above the desktop that isn't ours: the box goes just below it.
                 let mut w = GetWindow(desk, GW_HWNDPREV).unwrap_or_default();
                 let mut guard = 0;
                 while !w.0.is_null() && guard < 4096 {
                     let mut pid = 0u32;
                     GetWindowThreadProcessId(w, Some(&mut pid));
                     // Skip our own windows and always-on-top ones (the taskbar...): going below a
-                    // topmost window could make a box topmost too.
+                    // topmost window could make a box topmost too. Hidden windows are skipped as well:
+                    // programs leave them anywhere, also between two boxes, and a box put under one
+                    // ended up behind the boxes above it.
                     let topmost = (GetWindowLongW(w, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0) != 0;
-                    if pid != me && !topmost {
+                    if pid != me && !topmost && IsWindowVisible(w).as_bool() {
                         break;
                     }
                     w = GetWindow(w, GW_HWNDPREV).unwrap_or_default();
@@ -753,6 +796,89 @@ fn send_to_bottom_with(desk: Option<windows::Win32::Foundation::HWND>, hwnd: isi
             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
         );
         crate::shadow::restack(hwnd);
+    }
+}
+
+/// `boxes` sorted by their place in the window stack, the one lowest down first. Putting boxes back
+/// "just above the desktop" in this order keeps the boxes in the same order among themselves (the one
+/// last put back ends up in front), so a box the person brought forward stays in front.
+pub fn bottom_first(boxes: &[isize]) -> Vec<isize> {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetTopWindow, GetWindow, GW_HWNDNEXT};
+        let mut pos: std::collections::HashMap<isize, usize> = std::collections::HashMap::new();
+        let mut w = GetTopWindow(None).unwrap_or_default();
+        let mut i = 0usize;
+        while !w.0.is_null() && i < 8192 {
+            if boxes.contains(&(w.0 as isize)) {
+                pos.insert(w.0 as isize, i);
+            }
+            w = GetWindow(w, GW_HWNDNEXT).unwrap_or_default();
+            i += 1;
+        }
+        let mut v = boxes.to_vec();
+        // A larger index is lower down; boxes not found keep their place at the end of the list (front).
+        v.sort_by_key(|h| std::cmp::Reverse(pos.get(h).copied().unwrap_or(0)));
+        return v;
+    }
+    #[cfg(not(windows))]
+    boxes.to_vec()
+}
+
+/// The box about to be carried goes to the front of the boxes and no further: just above the
+/// front-most other box, so still behind whatever is in front of that one. `send_to_bottom` is
+/// not enough for this: hidden windows of other programs can sit between the boxes, and it then
+/// puts the box under the ones above them.
+pub fn raise_above_boxes(hwnd: isize) {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::System::Threading::GetCurrentProcessId;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetClassNameW, GetTopWindow, GetWindow, GetWindowLongW, GetWindowThreadProcessId, IsWindowVisible, SetWindowPos, GWL_EXSTYLE, GW_HWNDNEXT, GW_HWNDPREV,
+            HWND_TOP, HWND_TOPMOST, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WS_EX_TOPMOST,
+        };
+        let me = GetCurrentProcessId();
+        let mut w = GetTopWindow(None).unwrap_or_default();
+        let mut guard = 0;
+        while !w.0.is_null() && guard < 4096 {
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(w, Some(&mut pid));
+            if pid == me && w.0 as isize != hwnd && IsWindowVisible(w).as_bool() {
+                let mut class = [0u16; 64];
+                let n = GetClassNameW(w, &mut class).max(0) as usize;
+                if String::from_utf16_lossy(&class[..n]) == "DesktopShepherdBox" {
+                    break;
+                }
+            }
+            w = GetWindow(w, GW_HWNDNEXT).unwrap_or_default();
+            guard += 1;
+        }
+        if w.0.is_null() {
+            // No other box in the stack: the usual place (just above the desktop).
+            send_to_bottom(hwnd);
+            return;
+        }
+        let mut above = GetWindow(w, GW_HWNDPREV).unwrap_or_default();
+        // The box itself may sit right above the front box (or above everything, after it was
+        // activated): look past it.
+        if above.0 as isize == hwnd {
+            above = GetWindow(above, GW_HWNDPREV).unwrap_or_default();
+        }
+        let after = if REVEAL.load(std::sync::atomic::Ordering::SeqCst) {
+            HWND_TOPMOST
+        } else if above.0.is_null() || (GetWindowLongW(above, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0) != 0 {
+            // Only always-on-top windows are above the front box.
+            HWND_TOP
+        } else {
+            above
+        };
+        let _ = SetWindowPos(HWND(hwnd as *mut _), after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+        crate::shadow::restack(hwnd);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
     }
 }
 
@@ -852,7 +978,7 @@ pub fn watch_show_desktop() {
                 }
                 Err(_) => return,
             };
-            for h in &boxes {
+            for h in &bottom_first(&boxes) {
                 send_to_bottom(*h);
             }
             // Show desktop lifts the desktop 70-100 ms after it takes the focus (measured with
@@ -893,7 +1019,7 @@ pub fn watch_show_desktop() {
                             _ => false,
                         };
                         if covered {
-                            for h in &boxes {
+                            for h in &bottom_first(&boxes) {
                                 send_to_bottom_with(desk, *h);
                             }
                             fine_since = None;
@@ -1225,6 +1351,21 @@ fn set_icons_window(visible: bool) {
 }
 
 /// A window's rectangle on screen, in pixels: left, top, right, bottom.
+/// Whether the window is shown (not hidden, not on another page).
+pub fn window_visible(hwnd: isize) -> bool {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+        IsWindowVisible(HWND(hwnd as *mut _)).as_bool()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+        false
+    }
+}
+
 pub fn window_rect_px(hwnd: isize) -> Option<[i32; 4]> {
     #[cfg(windows)]
     unsafe {
@@ -1668,7 +1809,7 @@ pub fn focus_desktop() {
 /// when one of them changes and returns false to stop. In between the thread sleeps inside
 /// Windows (change notifications), so watching costs no CPU. Every 4 s it also re-hides
 /// Windows' own desktop icons if Explorer showed them again.
-pub fn watch_folders(dirs: impl Fn() -> Vec<PathBuf> + Send + 'static, changed: impl Fn() -> bool + Send + 'static) {
+pub fn watch_folders(dirs: impl Fn() -> Vec<(PathBuf, bool)> + Send + 'static, changed: impl Fn() -> bool + Send + 'static) {
     #[cfg(windows)]
     {
         let spawned = std::thread::Builder::new().name("folder-watch".into()).spawn(move || unsafe {
@@ -1682,7 +1823,7 @@ pub fn watch_folders(dirs: impl Fn() -> Vec<PathBuf> + Send + 'static, changed: 
             // Names only: the reader compares just path and name (app.rs), so a write to a file that
             // is downloading or being edited (size / date changes) would wake it for nothing.
             let filter = FILE_NOTIFY_CHANGE(FILE_NOTIFY_CHANGE_FILE_NAME.0 | FILE_NOTIFY_CHANGE_DIR_NAME.0);
-            let mut watched: Vec<PathBuf> = Vec::new();
+            let mut watched: Vec<(PathBuf, bool)> = Vec::new();
             let mut handles: Vec<HANDLE> = Vec::new();
             let close_all = |hs: &mut Vec<HANDLE>| {
                 for h in hs.drain(..) {
@@ -1700,7 +1841,7 @@ pub fn watch_folders(dirs: impl Fn() -> Vec<PathBuf> + Send + 'static, changed: 
                     for d in &want {
                         // A folder that doesn't exist (yet) is just not watched; the scanner's
                         // once-a-minute read still covers it.
-                        match FindFirstChangeNotificationW(&HSTRING::from(d.as_os_str()), BOOL(0), filter) {
+                        match FindFirstChangeNotificationW(&HSTRING::from(d.0.as_os_str()), BOOL(d.1 as i32), filter) {
                             Ok(h) if !h.is_invalid() => handles.push(h),
                             _ => all_open = false,
                         }

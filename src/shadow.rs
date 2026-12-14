@@ -162,6 +162,11 @@ mod imp {
 
     /// Coverage (0..1) of a rounded rectangle at a pixel centre.
     fn rr_cover(px: f32, py: f32, cx: f32, cy: f32, hx: f32, hy: f32, radii: [f32; 4]) -> f32 {
+        (0.5 - rr_dist(px, py, cx, cy, hx, hy, radii)).clamp(0.0, 1.0)
+    }
+
+    /// Signed distance from (px, py) to a rounded rectangle's outline (negative inside).
+    fn rr_dist(px: f32, py: f32, cx: f32, cy: f32, hx: f32, hy: f32, radii: [f32; 4]) -> f32 {
         // Each corner has its own radius (top left, top right, bottom right, bottom left).
         let r = match (px >= cx, py >= cy) {
             (false, false) => radii[0],
@@ -173,8 +178,7 @@ mod imp {
         let qy = (py - cy).abs() - (hy - r);
         // hypot only matters in the corner zone; elsewhere the distance is a simple difference.
         let outside = if qx > 0.0 && qy > 0.0 { qx.hypot(qy) } else { qx.max(0.0).max(qy.max(0.0)) };
-        let d = outside + qx.max(qy).min(0.0) - r;
-        (0.5 - d).clamp(0.0, 1.0)
+        outside + qx.max(qy).min(0.0) - r
     }
 
     /// One shadow layer: the box shape moved down by `dy`, blurred, scaled to `peak`.
@@ -271,7 +275,14 @@ mod imp {
                             continue;
                         }
                         let a = if fi == 1 { ab[i] } else { sample(&ab, lw, lh, f, x, y) };
-                        let a = (a * (1.0 - inside)).clamp(0.0, 1.0);
+                        // The shadow is softened in the first few pixels next to the box, so on a light
+                        // wallpaper it does not read as a black border: about 45 % of its strength at the
+                        // edge, rising smoothly to full strength 14 points out (a steeper dip showed as a light
+                        // halo between the box and the shadow).
+                        let dist = rr_dist(x as f32 + 0.5, y as f32 + 0.5, cx, cy, ihx, ihy, ir).max(0.0);
+                        let t = (dist / (14.0 * scale)).clamp(0.0, 1.0);
+                        let soften = 0.45 + 0.55 * t * t * (3.0 - 2.0 * t);
+                        let a = (a * soften * (1.0 - inside)).clamp(0.0, 1.0);
                         // Black: premultiplied colour is zero.
                         px[i] = ((a * 255.0 + 0.5) as u32) << 24;
                     }

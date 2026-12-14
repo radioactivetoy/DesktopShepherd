@@ -272,6 +272,7 @@ impl DeskApp {
             }
         }
         let mut all = self.monitor_away.clone();
+        all.extend(self.empty_hidden.iter().copied());
         all.extend(self.layout.inactive_members());
         if all != self.away {
             self.away = all;
@@ -284,8 +285,9 @@ impl DeskApp {
     /// right spot when picked.
     pub(super) fn sync_groups(&mut self) {
         // Which boxes are hidden by a group may be out of date (a layout was loaded or restored).
-        if !self.layout.groups.is_empty() || self.away.len() != self.monitor_away.len() {
+        if !self.layout.groups.is_empty() || self.away.len() != self.monitor_away.len() + self.empty_hidden.len() {
             let mut expected = self.monitor_away.clone();
+            expected.extend(self.empty_hidden.iter().copied());
             expected.extend(self.layout.inactive_members());
             if expected != self.away {
                 self.update_away();
@@ -513,7 +515,7 @@ pub(super) fn sanitize(layout: &mut Layout) {
         }
         f.icon_size = f.icon_size.clamp(16, 256);
         f.corner = f.corner.clamp(0.0, 40.0);
-        f.border_style = f.border_style.min(3);
+        f.border_style = f.border_style.min(4);
         f.square_corners &= 0x0F;
         f.night_dim = f.night_dim.min(100);
         let fix = |v: f32, lo: f32, hi: f32, def: f32| if v.is_finite() { v.clamp(lo, hi) } else { def };
@@ -580,7 +582,7 @@ mod sanitize_tests {
         assert_eq!(f.shadow_strength, 25);
         assert_eq!(f.icon_size, 16);
         assert_eq!(f.corner, 40.0);
-        assert_eq!(f.border_style, 3);
+        assert_eq!(f.border_style, 4);
         assert_eq!(f.bg_dim, 100);
         assert_eq!(f.rect[2], 120.0);
         assert_eq!(f.rect[3], 3000.0);
