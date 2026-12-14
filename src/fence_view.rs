@@ -452,7 +452,9 @@ pub fn paint_body_overlays(painter: &egui::Painter, fence: &Fence, rect: Rect, s
         painter.add(egui::Shape::mesh(mesh));
     }
     if fence.texture {
-        paint_noise(painter, rect.shrink(1.0 * scale), fence.texture_strength);
+        // Fainter on a see-through box (the backdrop's own texture shows there), full on a solid one.
+        let k = 0.5 + 0.5 * (fence.alpha as f32 / 255.0);
+        paint_noise(painter, rect.shrink(1.0 * scale), (fence.texture_strength.min(100) as f32 * k).round() as u8, crate::ink::night_rgb(fence.color));
     }
 }
 
@@ -463,9 +465,9 @@ const NOISE: usize = 128;
 /// amount of white or black, so most texels are nearly invisible and a few stand out a little: this
 /// reads as fine film grain, where one fixed strength for every texel read as coarse salt and pepper.
 /// White and black are equally likely, so the box's overall colour does not change. This is the
-/// strongest version (about 1-2 % on average, never more than 6 %); `paint_noise` scales it down.
+/// strongest version (about 1-2 % on average, never more than 4 %); `paint_noise` scales it down.
 fn noise_texture(ctx: &egui::Context) -> egui::TextureHandle {
-    let id = egui::Id::new("acrylic-noise-v2");
+    let id = egui::Id::new("acrylic-noise-v3");
     if let Some(h) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
         return h;
     }
@@ -483,8 +485,8 @@ fn noise_texture(ctx: &egui::Context) -> egui::TextureHandle {
         for _ in 0..4 {
             n += (next() >> 8) as f32 / 16_777_216.0 - 0.5;
         }
-        let n = (n / 2.0).clamp(-1.0, 1.0);
-        let a = (n.abs().powf(1.3) * 15.0 + 0.5) as u8; // 0..15 of 255
+        let n = (n / 2.0).clamp(-0.8, 0.8); // no bright outliers
+        let a = (n.abs().powf(1.5) * 18.0 + 0.5) as u8; // 0..10 of 255
         let v = if n >= 0.0 { 255 } else { 0 };
         px.push(Color32::from_rgba_unmultiplied(v, v, v, a));
     }
@@ -499,7 +501,7 @@ fn noise_texture(ctx: &egui::Context) -> egui::TextureHandle {
 /// every monitor (a tile edge between two pixels, or smoothing, turned it into soft blotches on one
 /// scale). The renderer clamps texture coordinates, so each tile is its own quad; all tiles go
 /// into one mesh.
-fn paint_noise(painter: &egui::Painter, rect: Rect, strength: u8) {
+fn paint_noise(painter: &egui::Painter, rect: Rect, strength: u8, rgb: [u8; 3]) {
     if strength == 0 {
         return;
     }
@@ -509,8 +511,12 @@ fn paint_noise(painter: &egui::Painter, rect: Rect, strength: u8) {
     let (x0, y0) = (to_px(rect.min.x), to_px(rect.min.y));
     let (x1, y1) = (to_px(rect.max.x), to_px(rect.max.y));
     let tile = NOISE as f32;
-    // Premultiplied white scales the whole texel (colour and opacity) by strength / 100.
-    let tint = Color32::from_white_alpha((strength.min(100) as f32 * 2.55).round() as u8);
+    // The light specks are the box's own colour, lightened, so they lift the surface instead of adding
+    // white dots; the dark specks stay black. Premultiplied, so this also scales colour and opacity by
+    // strength / 100.
+    let k = strength.min(100) as f32 / 100.0;
+    let light = |c: u8| ((c as f32 + (255.0 - c as f32) * 0.5) * k).round() as u8;
+    let tint = Color32::from_rgba_premultiplied(light(rgb[0]), light(rgb[1]), light(rgb[2]), (255.0 * k).round() as u8);
     let mut mesh = egui::Mesh::with_texture(tex.id());
     let mut y = y0;
     while y < y1 {
