@@ -482,7 +482,7 @@ fn fence_menu(ui: &mut egui::Ui, fence: &mut Fence, st: &mut UiState, page: &mut
                         dirty = true;
                         close = true;
                     }
-                } else if row(ui, icon::AUTO, t("Collect other desktop items"), fence.auto_sort.then_some(icon::CHECK), true)
+                } else if fence.smart.is_none() && row(ui, icon::AUTO, t("Collect other desktop items"), fence.auto_sort.then_some(icon::CHECK), true)
                     .on_hover_text(t("Shows every desktop item no other box holds, sorted into tabs by kind"))
                     .clicked()
                 {

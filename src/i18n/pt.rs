@@ -810,7 +810,7 @@ pub(super) static PT: &[(&str, &str)] = &[
     ("Choose the folder to search", "Escolha a pasta a pesquisar"),
     ("Changed this week", "Alterados esta semana"),
     ("Big files", "Ficheiros grandes"),
-    ("Smart box: each tab is a search through this folder and the folders inside it. A file shows in the first tab whose conditions it meets; files that meet none are not shown.", "Caixa inteligente: cada separador é uma pesquisa nesta pasta e nas pastas dentro dela. Um ficheiro aparece no primeiro separador cujas condições cumpre; os que não cumprem nenhuma não são mostrados."),
+    ("Smart box: each tab is a search through this folder and the folders inside it. A file shows in every tab whose conditions it meets; files that meet none are not shown.", "Caixa inteligente: cada separador é uma pesquisa nesta pasta e nas pastas dentro dela. Um ficheiro aparece em cada separador cujas condições cumpre; os que não cumprem nenhuma não são mostrados."),
     ("Folders deep to look:", "Níveis de pastas a ver:"),
     ("Add search", "Adicionar pesquisa"),
 ];

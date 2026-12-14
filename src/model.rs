@@ -1489,6 +1489,11 @@ pub fn rule_index_for(item: &DeskItem, rules: &[CategoryRule], now: u64) -> Opti
     rules.iter().position(|r| (!item.is_dir || r.exts.is_empty()) && r.matches_with(item, now, &|| shortcut_target(item)))
 }
 
+/// Every rule that takes `item` (a smart box shows a file in each tab whose search it meets).
+pub fn rules_matching(item: &DeskItem, rules: &[CategoryRule], now: u64) -> Vec<usize> {
+    rules.iter().enumerate().filter(|(_, r)| (!item.is_dir || r.exts.is_empty()) && r.matches_with(item, now, &|| shortcut_target(item))).map(|(i, _)| i).collect()
+}
+
 /// What one rule takes now: how many items and the first few names (see `rule_preview`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RulePreview {

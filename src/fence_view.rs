@@ -232,7 +232,8 @@ fn visible_tabs_plain(fence: &Fence, desk: &DeskState) -> Vec<(String, Vec<DeskI
             if !(pl.starts_with(&prefix_a) || pl.starts_with(&prefix_b)) {
                 continue;
             }
-            if let Some(i) = crate::model::rule_index_for(it, rules, now) {
+            // Every search that takes the file shows it (a fresh big file is in both tabs).
+            for i in crate::model::rules_matching(it, rules, now) {
                 by_tab[i].push(it.clone());
             }
         }

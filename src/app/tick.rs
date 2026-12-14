@@ -773,7 +773,8 @@ impl DeskApp {
                 crate::model::CategoryRule { name: t("Changed this week").into(), days: 7, kind: 1, ..Default::default() },
                 crate::model::CategoryRule { name: t("Big files").into(), min_mb: 100, kind: 1, ..Default::default() },
             ];
-            self.layout.fences.push(Fence { id, rect, name, sort: SortKind::Modified, smart: Some(crate::model::SmartSpec { root: dir, depth }), categories: Some(rules), page, ..Fence::default() });
+            let f = self.layout.with_default_look(Fence { id, rect, name, sort: SortKind::Modified, smart: Some(crate::model::SmartSpec { root: dir, depth }), categories: Some(rules), page, ..Fence::default() });
+            self.layout.fences.push(f);
             self.mark_dirty();
             self.refresh_watched_paths();
         } else if let Some(dir) = picked {
@@ -781,7 +782,8 @@ impl DeskApp {
             let rect = self.new_fence_rect([520.0, 300.0]);
             let name = std::path::Path::new(&dir).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| dir.clone());
             let page = self.layout.current_page;
-            self.layout.fences.push(Fence { id, rect, name, sort: SortKind::Modified, folder: Some(dir), page, ..Fence::default() });
+            let f = self.layout.with_default_look(Fence { id, rect, name, sort: SortKind::Modified, folder: Some(dir), page, ..Fence::default() });
+            self.layout.fences.push(f);
             self.mark_dirty();
             self.refresh_watched_paths();
         }

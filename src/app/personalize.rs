@@ -194,6 +194,8 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
         egui::popup_below_widget(ui, pop_id, &btn, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
             ui.set_width(3.0 * 206.0);
             ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+            let max_h = (ui.ctx().screen_rect().height() - 140.0).max(240.0);
+            egui::ScrollArea::vertical().max_height(max_h).auto_shrink([true, true]).show(ui, |ui| {
             ui.label(egui::RichText::new(t("Built-in looks")).size(12.0).color(crate::theme::soft()));
             ui.horizontal_wrapped(|ui| {
                 for (i, preset) in builtin.iter().enumerate() {
@@ -272,6 +274,7 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
                     });
                 }
             }
+            });
         });
         if let Some(i) = picked {
             apply_look_entry(fence, &builtin, presets, i, settings.look_keep_title_icon, settings.look_keep_title_pos);
@@ -970,7 +973,7 @@ impl DeskApp {
                                     }
                                 }
                                 if let Some(sm) = fence.smart.clone() {
-                                    ui.label(egui::RichText::new(t("Smart box: each tab is a search through this folder and the folders inside it. A file shows in the first tab whose conditions it meets; files that meet none are not shown.")).color(crate::theme::faint()).size(12.0));
+                                    ui.label(egui::RichText::new(t("Smart box: each tab is a search through this folder and the folders inside it. A file shows in every tab whose conditions it meets; files that meet none are not shown.")).color(crate::theme::faint()).size(12.0));
                                     ui.label(egui::RichText::new(sm.root.clone()).size(12.5).color(crate::theme::soft()));
                                     let mut depth = sm.depth.clamp(1, crate::model::SmartSpec::MAX_DEPTH);
                                     ui.horizontal(|ui| {

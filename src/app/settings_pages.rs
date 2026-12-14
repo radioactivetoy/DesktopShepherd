@@ -981,20 +981,13 @@ fn settings_monitors(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &S
     }
     let before = s.monitor_mode;
     group_heading(ui, t("Bind each box to:"));
-    let mut idx = if s.monitor_mode == crate::model::MonitorMode::Role { 0 } else { 1 };
-    if choice_row(
-        ui,
-        Some('\u{E7F4}'),
-        t("Bind each box to:"),
-        Some(t("Moving a box to another monitor binds it there. Settings > Layout shows each monitor.")),
-        &[
-            t("The monitor's role (main, second…): when the roles change, the boxes move with them"),
-            t("The monitor itself: boxes always stay on the monitor where they were created or moved"),
-        ],
-        &mut idx,
-    ) {
-        s.monitor_mode = if idx == 0 { crate::model::MonitorMode::Role } else { crate::model::MonitorMode::Fixed };
+    if radio_row(ui, Some('\u{E7F4}'), t("The monitor's role (main, second…): when the roles change, the boxes move with them"), None, s.monitor_mode == crate::model::MonitorMode::Role) {
+        s.monitor_mode = crate::model::MonitorMode::Role;
     }
+    if radio_row(ui, Some('\u{E7F4}'), t("The monitor itself: boxes always stay on the monitor where they were created or moved"), None, s.monitor_mode == crate::model::MonitorMode::Fixed) {
+        s.monitor_mode = crate::model::MonitorMode::Fixed;
+    }
+    note(ui, t("Moving a box to another monitor binds it there. Settings > Layout shows each monitor."), false);
     let monitors_changed = s.monitor_mode != before;
     dirty |= monitors_changed;
     for (i, m) in view.monitors.iter().enumerate() {
@@ -1189,7 +1182,7 @@ pub(super) fn rules_editor(ui: &mut egui::Ui, salt: &str, rules: &mut Vec<crate:
     let editor_id = egui::Id::new(("rules-editor", salt));
     let mut rects: Vec<egui::Rect> = Vec::with_capacity(rules.len());
     for (i, r) in rules.iter_mut().enumerate() {
-        let row = ui.horizontal(|ui| {
+        let row = ui.horizontal_wrapped(|ui| {
             let id = editor_id.with(i);
             ui.dnd_drag_source(id, RuleDrag(i, editor_id), |ui| {
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(18.0, 26.0), egui::Sense::hover());
@@ -1219,7 +1212,7 @@ pub(super) fn rules_editor(ui: &mut egui::Ui, salt: &str, rules: &mut Vec<crate:
             }
         });
         // Second line: where a shortcut points, size range, files or folders.
-        let more = ui.horizontal(|ui| {
+        let more = ui.horizontal_wrapped(|ui| {
             ui.add_space(22.0);
             ui.label(t("shortcut points to"));
             dirty |= ui.add_sized([150.0, 24.0], egui::TextEdit::singleline(&mut r.target).hint_text(t("e.g. steamapps"))).on_hover_text(t("Part of the path the shortcut opens, or a pattern with * and ?")).changed();

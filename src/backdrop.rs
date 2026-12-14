@@ -541,7 +541,9 @@ fn check(last_sig: &mut String, cache: &mut ThumbCache) {
     let want_blur = WANT_BLUR.load(Ordering::Relaxed);
     let want_prev = WANT_PREVIEW.load(Ordering::Relaxed);
     let mut prev: Option<WallPreview> = None;
-    for m in &sc.mons {
+    // The look cards use the main monitor's wallpaper (the one holding the point 0,0).
+    let primary = sc.mons.iter().position(|m| m.rect[0] <= 0 && m.rect[2] > 0 && m.rect[1] <= 0 && m.rect[3] > 0).unwrap_or(0);
+    for (mi, m) in sc.mons.iter().enumerate() {
         let own = if m.path.is_empty() { None } else { cache.get(std::path::Path::new(&m.path)) };
         // No picture path, or a format we cannot read: the transcoded wallpaper / cached file.
         let thumb: Option<&Thumb> = match &own {
@@ -571,7 +573,7 @@ fn check(last_sig: &mut String, cache: &mut ThumbCache) {
             let target = if sc.pos == 5 { vs } else { m.rect };
             blurs.push(make_blur(thumb, m.rect, target, sc.pos, sc.bg.unwrap_or(0.0)));
         }
-        if want_prev && prev.is_none() {
+        if want_prev && mi == primary {
             let target = if sc.pos == 5 { vs } else { m.rect };
             let (w, h, sharp) = make_sharp(thumb, m.rect, target, sc.pos, sc.bg.unwrap_or(0.0));
             let mut blurred = sharp.clone();
