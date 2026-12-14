@@ -96,8 +96,12 @@ impl DeskApp {
                         self.page_settings(ui, Page::General);
                         self.page_settings(ui, Page::Desktop);
                         self.page_settings(ui, Page::Appearance);
+                        self.page_settings(ui, Page::Monitors);
+                        self.page_settings(ui, Page::Computer);
+                        self.page_settings(ui, Page::Sync);
+                        self.page_settings(ui, Page::Updates);
                         ui.add_space(10.0);
-                        ui.label(egui::RichText::new(t("The search looks through the General and Appearance pages for now.")).size(12.0).color(crate::theme::faint()));
+                        ui.label(egui::RichText::new(t("The search looks through the settings pages, not the boxes, layout or sorting rules.")).size(12.0).color(crate::theme::faint()));
                     });
                     return;
                 }
@@ -953,13 +957,10 @@ fn settings_desktop(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &Se
 
 /// "Monitors": virtual desktops, monitor setups, how boxes bind to monitors.
 fn settings_monitors(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &SettingsView, out: &mut SettingsOut) {
+    use ui_kit::*;
     let mut dirty = false;
-    ui.add_space(10.0);
-    ui.heading(t("Monitors"));
-    dirty |= ui.checkbox(&mut s.link_vdesks, t("Each Windows virtual desktop shows its own page of boxes (desktop 1 = page 1, desktop 2 = page 2…)")).changed();
-    if ui.checkbox(&mut s.per_setup, t("Remember box positions for each monitor setup (e.g. laptop alone / docked)")).changed() {
-        dirty = true;
-    }
+    dirty |= toggle_row(ui, Some('\u{E7F4}'), t("Each Windows virtual desktop shows its own page of boxes (desktop 1 = page 1, desktop 2 = page 2…)"), None, &mut s.link_vdesks);
+    dirty |= toggle_row(ui, Some('\u{E7F4}'), t("Remember box positions for each monitor setup (e.g. laptop alone / docked)"), None, &mut s.per_setup);
     if s.per_setup {
         let mut forget = None;
         for key in view.setups.iter() {
@@ -976,19 +977,21 @@ fn settings_monitors(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &S
         }
     }
     let before = s.monitor_mode;
-    ui.add_space(4.0);
-    ui.label(egui::RichText::new(t("Bind each box to:")).strong());
-    ui.radio_value(
-        &mut s.monitor_mode,
-        crate::model::MonitorMode::Role,
-        t("The monitor's role (main, second…): when the roles change, the boxes move with them"),
-    );
-    ui.radio_value(
-        &mut s.monitor_mode,
-        crate::model::MonitorMode::Fixed,
-        t("The monitor itself: boxes always stay on the monitor where they were created or moved"),
-    );
-    ui.label(egui::RichText::new(t("Moving a box to another monitor binds it there. Settings > Layout shows each monitor.")).color(crate::theme::faint()).size(12.0));
+    group_heading(ui, t("Bind each box to:"));
+    let mut idx = if s.monitor_mode == crate::model::MonitorMode::Role { 0 } else { 1 };
+    if choice_row(
+        ui,
+        Some('\u{E7F4}'),
+        t("Bind each box to:"),
+        Some(t("Moving a box to another monitor binds it there. Settings > Layout shows each monitor.")),
+        &[
+            t("The monitor's role (main, second…): when the roles change, the boxes move with them"),
+            t("The monitor itself: boxes always stay on the monitor where they were created or moved"),
+        ],
+        &mut idx,
+    ) {
+        s.monitor_mode = if idx == 0 { crate::model::MonitorMode::Role } else { crate::model::MonitorMode::Fixed };
+    }
     let monitors_changed = s.monitor_mode != before;
     dirty |= monitors_changed;
     for (i, m) in view.monitors.iter().enumerate() {
@@ -1005,14 +1008,7 @@ fn settings_monitors(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &S
                 crate::model::MonitorMode::Fixed => *name == m.name,
             })
             .count();
-        ui.label(
-            egui::RichText::new(tf(
-                "{}: {} × {} ({}) — {} box(es)",
-                &[&role, &m.rect.width().round(), &m.rect.height().round(), &m.name.trim_start_matches("\\\\.\\"), &count],
-            ))
-            .color(crate::theme::faint())
-            .size(12.0),
-        );
+        note(ui, &tf("{}: {} × {} ({}) — {} box(es)", &[&role, &m.rect.width().round(), &m.rect.height().round(), &m.name.trim_start_matches("\\\\.\\"), &count]), false);
     }
     out.dirty |= dirty;
     out.monitors_changed |= monitors_changed;
@@ -1021,8 +1017,6 @@ fn settings_monitors(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &S
 /// "Auto-sort tabs": the default tab rules.
 fn settings_auto_tabs(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &SettingsView, out: &mut SettingsOut) {
     let mut dirty = false;
-    ui.add_space(10.0);
-    ui.heading(t("Auto-sort tabs"));
     ui.label(
         egui::RichText::new(t("These are the default tabs of auto-sort boxes (a box can have its own tabs in Personalize). Each tab collects items by file type, name pattern (* and ?) and/or how recently they changed; the first matching rule wins. Drag the handle to change the order of the tabs. Folders and everything else get their own tabs."))
             .color(crate::theme::faint())
@@ -1044,42 +1038,41 @@ fn settings_auto_tabs(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &
 
 /// "Computer": start with Windows, priority.
 fn settings_computer(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &SettingsView, out: &mut SettingsOut) {
+    use ui_kit::*;
     let mut dirty = false;
-    ui.add_space(10.0);
-    ui.heading(t("Computer"));
-    if ui.checkbox(&mut s.start_with_windows, t("Start DesktopShepherd when Windows starts")).changed() {
+    if toggle_row(ui, Some('\u{E7E8}'), t("Start DesktopShepherd when Windows starts"), None, &mut s.start_with_windows) {
         if view.persist {
             desktop::set_start_with_windows(s.start_with_windows);
         }
         dirty = true;
     }
-    if ui.checkbox(&mut s.low_priority, t("Run at low priority (never slows other programs)")).changed() {
+    if toggle_row(ui, Some('\u{E713}'), t("Run at low priority (never slows other programs)"), None, &mut s.low_priority) {
         if view.persist {
             desktop::set_low_priority(s.low_priority);
         }
         dirty = true;
     }
-    ui.label(egui::RichText::new(t("New, renamed and removed desktop files show up as soon as Windows reports them.")).color(crate::theme::faint()).size(12.0));
+    note(ui, t("New, renamed and removed desktop files show up as soon as Windows reports them."), false);
     out.dirty |= dirty;
 }
 
 /// "Sync": OneDrive.
 fn settings_sync(ui: &mut egui::Ui, s: &mut crate::model::Settings, _view: &SettingsView, out: &mut SettingsOut) {
+    use ui_kit::*;
     let mut dirty = false;
-    ui.add_space(10.0);
-    ui.heading(t("Sync"));
+    group_heading(ui, t("Sync"));
     match storage::sync_path() {
         Some(p) => {
-            if ui.checkbox(&mut s.sync_onedrive, t("Keep my boxes and settings in OneDrive (shared between my PCs)")).changed() {
+            if toggle_row(ui, Some('\u{E753}'), t("Keep my boxes and settings in OneDrive (shared between my PCs)"), None, &mut s.sync_onedrive) {
                 dirty = true;
                 if !s.sync_onedrive {
                     out.reset_sync_seen = true;
                 }
             }
-            ui.label(egui::RichText::new(tf("File: {}. Changes from another PC are loaded within half a minute; your layout is backed up first.", &[&p.display()])).size(12.0).color(crate::theme::faint()));
+            note(ui, &tf("File: {}. Changes from another PC are loaded within half a minute; your layout is backed up first.", &[&p.display()]), false);
         }
         None => {
-            ui.label(egui::RichText::new(t("OneDrive isn't set up on this PC.")).size(12.0).color(crate::theme::faint()));
+            note(ui, t("OneDrive isn't set up on this PC."), false);
         }
     }
     out.dirty |= dirty;
@@ -1087,9 +1080,9 @@ fn settings_sync(ui: &mut egui::Ui, s: &mut crate::model::Settings, _view: &Sett
 
 /// "Updates".
 fn settings_updates(ui: &mut egui::Ui, s: &mut crate::model::Settings, _view: &SettingsView, out: &mut SettingsOut) {
+    use ui_kit::*;
     let mut dirty = false;
-    ui.add_space(10.0);
-    ui.heading(t("Updates"));
+    group_heading(ui, t("Updates"));
     if crate::store::is_packaged() {
         // The Store edition: the Microsoft Store keeps it up to date.
         ui.label(tf("This is version {}.", &[&env!("CARGO_PKG_VERSION")]));
@@ -1104,7 +1097,7 @@ fn settings_updates(ui: &mut egui::Ui, s: &mut crate::model::Settings, _view: &S
                 crate::update::check(Duration::ZERO, true);
             }
         });
-        dirty |= ui.checkbox(&mut s.check_updates, t("Look for new versions automatically (once a day)")).changed();
+        dirty |= toggle_row(ui, Some('\u{E895}'), t("Look for new versions automatically (once a day)"), None, &mut s.check_updates);
         if let Some(rel) = newer {
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new(tf("Version {} is available.", &[&rel.version])).strong().color(if crate::theme::is_light() { Color32::from_rgb(20, 120, 40) } else { Color32::from_rgb(120, 210, 130) }));
@@ -1126,8 +1119,7 @@ fn settings_updates(ui: &mut egui::Ui, s: &mut crate::model::Settings, _view: &S
 
 /// "Saved layouts", data folder, quit.
 fn settings_backups(ui: &mut egui::Ui, _s: &mut crate::model::Settings, view: &SettingsView, out: &mut SettingsOut) {
-    ui.add_space(10.0);
-    ui.heading(t("Saved layouts"));
+    ui_kit::group_heading(ui, t("Saved layouts"));
     ui.label(egui::RichText::new(t("A copy of your layout is kept each time DesktopShepherd starts (the last 10).")).color(crate::theme::faint()).size(12.0));
     let mut restore = None;
     for b in view.backups.iter().rev().filter(|b| !storage::is_snapshot(b)).take(10) {
@@ -1140,7 +1132,7 @@ fn settings_backups(ui: &mut egui::Ui, _s: &mut crate::model::Settings, view: &S
     }
     if view.persist {
         ui.add_space(10.0);
-        ui.heading(t("Named snapshots"));
+        ui_kit::group_heading(ui, t("Named snapshots"));
         ui.label(egui::RichText::new(t("Save the layout under a name (for example \"Work\") and come back to it any time.")).color(crate::theme::faint()).size(12.0));
         let mut delete = None;
         for b in view.backups.iter().filter(|b| storage::is_snapshot(b)) {

@@ -803,4 +803,5 @@ pub(super) static ES: &[(&str, &str)] = &[
     ("Photos", "Fotos"),
     ("Report", "Informe"),
     ("Music", "Música"),
+    ("The search looks through the settings pages, not the boxes, layout or sorting rules.", "La búsqueda recorre las páginas de ajustes, no las cajas, la disposición ni las reglas de orden."),
 ];

@@ -803,4 +803,5 @@ pub(super) static CA: &[(&str, &str)] = &[
     ("Photos", "Fotos"),
     ("Report", "Informe"),
     ("Music", "Música"),
+    ("The search looks through the settings pages, not the boxes, layout or sorting rules.", "La cerca recorre les pàgines d'ajustos, no les caixes, la disposició ni les regles d'ordre."),
 ];
