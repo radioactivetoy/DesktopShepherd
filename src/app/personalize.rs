@@ -81,9 +81,11 @@ fn look_swatch(ui: &mut egui::Ui, look: &Fence, name: &str, selected: bool, is_d
     }
     if is_default {
         // A small accent pill in the corner marks the look new boxes start with.
-        let pill = Rect::from_min_size(Pos2::new(pic.max.x - 40.0, pic.min.y + 2.0), Vec2::new(38.0, 13.0));
+        let g = p.layout_no_wrap(t("Default").to_string(), FontId::proportional(9.0), Color32::WHITE);
+        let w = g.size().x + 10.0;
+        let pill = Rect::from_min_size(Pos2::new(pic.max.x - w - 2.0, pic.min.y + 2.0), Vec2::new(w, 13.0));
         p.rect_filled(pill, egui::CornerRadius::same(6), accent());
-        p.text(pill.center(), egui::Align2::CENTER_CENTER, t("Default"), FontId::proportional(9.0), Color32::WHITE);
+        p.galley(Pos2::new(pill.center().x - g.size().x / 2.0, pill.center().y - g.size().y / 2.0), g, Color32::WHITE);
     }
     let g = ui.painter().layout(name.to_string(), FontId::proportional(11.5), if selected { crate::theme::strong() } else { crate::theme::soft() }, r.width());
     ui.painter().galley(Pos2::new(r.center().x - g.size().x / 2.0, pic.max.y + 3.0), g, crate::theme::soft());
