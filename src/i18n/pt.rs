@@ -818,4 +818,12 @@ pub(super) static PT: &[(&str, &str)] = &[
     ("Show all looks", "Ver todos os aspetos"),
     ("Pick a look for this box. Make one the default for new boxes, or give this look to every box.", "Escolha um aspeto para esta caixa. Pode tornar um o predefinido para as caixas novas, ou dar este aspeto a todas as caixas."),
     ("Looks", "Aspetos"),
+    ("sort by", "ordenar por"),
+    ("like the box", "como a caixa"),
+    ("Newest first", "Mais recentes primeiro"),
+    ("Oldest first", "Mais antigos primeiro"),
+    ("Biggest first", "Maiores primeiro"),
+    ("Smallest first", "Menores primeiro"),
+    ("A to Z", "De A a Z"),
+    ("Z to A", "De Z a A"),
 ];

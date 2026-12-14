@@ -1184,6 +1184,7 @@ pub(super) fn rules_editor(ui: &mut egui::Ui, salt: &str, rules: &mut Vec<crate:
     let mut rects: Vec<egui::Rect> = Vec::with_capacity(rules.len());
     for (i, r) in rules.iter_mut().enumerate() {
         let row = ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().interact_size.y = 26.0; // fields, drop-downs and buttons all the same height
             let id = editor_id.with(i);
             ui.dnd_drag_source(id, RuleDrag(i, editor_id), |ui| {
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(18.0, 26.0), egui::Sense::hover());
@@ -1195,7 +1196,7 @@ pub(super) fn rules_editor(ui: &mut egui::Ui, salt: &str, rules: &mut Vec<crate:
             })
             .response
             .on_hover_text(t("Drag to change the order"));
-            dirty |= ui.add_sized([120.0, 26.0], egui::TextEdit::singleline(&mut r.name)).changed();
+            dirty |= ui.add_sized([180.0, 26.0], egui::TextEdit::singleline(&mut r.name)).changed();
             let mut exts = r.exts.join(", ");
             if ui.add_sized([240.0, 26.0], egui::TextEdit::singleline(&mut exts).hint_text(t("types: zip, rar, 7z"))).changed() {
                 r.exts = exts
@@ -1210,6 +1211,7 @@ pub(super) fn rules_editor(ui: &mut egui::Ui, salt: &str, rules: &mut Vec<crate:
         // Second line: age, size range, files or folders. Kept short enough not to wrap, so a
         // word never ends up on another line than its value.
         let more = ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().interact_size.y = 26.0;
             ui.add_space(22.0);
             ui.label(t("changed in last"));
             dirty |= ui.add(egui::DragValue::new(&mut r.days).range(0..=3650).suffix(t(" days"))).on_hover_text(t("0 = any age")).changed();
@@ -1220,7 +1222,7 @@ pub(super) fn rules_editor(ui: &mut egui::Ui, salt: &str, rules: &mut Vec<crate:
             dirty |= ui.add(egui::DragValue::new(&mut r.max_mb).range(0..=1_000_000).suffix(" MB")).on_hover_text(t("0 = no limit")).changed();
             let names = [t("files and folders"), t("files only"), t("folders only")];
             let mut kind = (r.kind as usize).min(2);
-            egui::ComboBox::from_id_salt(editor_id.with(("kind", i))).selected_text(names[kind]).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt(editor_id.with(("kind", i))).width(140.0).selected_text(names[kind]).show_ui(ui, |ui| {
                 for (k, n) in names.iter().enumerate() {
                     if ui.selectable_value(&mut kind, k, *n).changed() {
                         r.kind = k as u8;
@@ -1231,15 +1233,48 @@ pub(super) fn rules_editor(ui: &mut egui::Ui, salt: &str, rules: &mut Vec<crate:
         });
         // Third line: where a shortcut points, and remove.
         let last = ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().interact_size.y = 26.0;
             ui.add_space(22.0);
             ui.label(t("shortcut points to"));
-            dirty |= ui.add_sized([150.0, 24.0], egui::TextEdit::singleline(&mut r.target).hint_text(t("e.g. steamapps"))).on_hover_text(t("Part of the path the shortcut opens, or a pattern with * and ?")).changed();
+            dirty |= ui.add_sized([150.0, 26.0], egui::TextEdit::singleline(&mut r.target).hint_text(t("e.g. steamapps"))).on_hover_text(t("Part of the path the shortcut opens, or a pattern with * and ?")).changed();
             ui.add_space(10.0);
-            if ui.small_button(t("Remove")).clicked() {
+            if ui.add_sized([76.0, 26.0], egui::Button::new(t("Remove"))).clicked() {
                 remove = Some(i);
             }
         });
-        rects.push(row.response.rect.union(more.response.rect).union(last.response.rect));
+        // Fourth line: the order of this search's tab.
+        let order = ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().interact_size.y = 26.0;
+            ui.add_space(22.0);
+            ui.label(t("sort by"));
+            let sorts = [t("like the box"), t("Name"), t("Date modified"), t("Size"), t("Type")];
+            let mut sort = (r.sort as usize).min(4);
+            egui::ComboBox::from_id_salt(editor_id.with(("sort", i))).width(140.0).selected_text(sorts[sort]).show_ui(ui, |ui| {
+                for (k, n) in sorts.iter().enumerate() {
+                    if ui.selectable_value(&mut sort, k, *n).changed() {
+                        r.sort = k as u8;
+                        dirty = true;
+                    }
+                }
+            });
+            if (1..=4).contains(&r.sort) {
+                let dirs: [&str; 2] = match r.sort {
+                    2 => [t("Newest first"), t("Oldest first")],
+                    3 => [t("Biggest first"), t("Smallest first")],
+                    _ => [t("A to Z"), t("Z to A")],
+                };
+                let mut rev = r.sort_reverse as usize;
+                egui::ComboBox::from_id_salt(editor_id.with(("sortdir", i))).width(140.0).selected_text(dirs[rev]).show_ui(ui, |ui| {
+                    for (k, n) in dirs.iter().enumerate() {
+                        if ui.selectable_value(&mut rev, k, *n).changed() {
+                            r.sort_reverse = k == 1;
+                            dirty = true;
+                        }
+                    }
+                });
+            }
+        });
+        rects.push(row.response.rect.union(more.response.rect).union(last.response.rect).union(order.response.rect));
         if let Some(p) = preview.get(i) {
             let text = match p.count {
                 0 => t("Takes nothing now").to_string(),

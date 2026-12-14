@@ -818,4 +818,12 @@ pub(super) static FR: &[(&str, &str)] = &[
     ("Show all looks", "Voir tous les styles"),
     ("Pick a look for this box. Make one the default for new boxes, or give this look to every box.", "Choisissez un style pour cette boîte. Vous pouvez en faire le style par défaut des nouvelles boîtes, ou donner ce style à toutes les boîtes."),
     ("Looks", "Styles"),
+    ("sort by", "trier par"),
+    ("like the box", "comme la boîte"),
+    ("Newest first", "Plus récents d'abord"),
+    ("Oldest first", "Plus anciens d'abord"),
+    ("Biggest first", "Plus gros d'abord"),
+    ("Smallest first", "Plus petits d'abord"),
+    ("A to Z", "De A à Z"),
+    ("Z to A", "De Z à A"),
 ];
