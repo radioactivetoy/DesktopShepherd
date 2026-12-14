@@ -465,6 +465,11 @@ pub(super) fn sanitize(layout: &mut Layout) {
         layout.settings.hide_desktop_icons = true;
         layout.version = 3;
     }
+    // Version 4: look options that changed meaning (colour fade follows Opacity); see `migrate_looks`.
+    if layout.version < 4 {
+        layout.migrate_looks();
+        layout.version = 4;
+    }
     // The screen area in pixels; box positions are in points (pixels / display scale).
     let vs = {
         let px = desktop::virtual_screen();
@@ -544,7 +549,7 @@ mod sanitize_tests {
 
     fn layout_with(f: Fence) -> Layout {
         // Version 3 so the old-version migrations stay out of the way.
-        Layout { version: 3, next_id: 1, fences: vec![f], ..Default::default() }
+        Layout { version: 4, next_id: 1, fences: vec![f], ..Default::default() }
     }
 
     fn fence(id: u64, tabs: Vec<Vec<&str>>) -> Fence {

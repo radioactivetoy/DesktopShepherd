@@ -57,11 +57,55 @@ pub struct TextStyle {
     pub backing: bool,
     pub zoom: bool,
     pub calm: bool,
+    /// How an icon looks under the mouse (`Fence.item_hover`).
+    pub hover: u8,
+    /// Colour of the patch behind a selected icon (None = the usual veil).
+    pub sel: Option<Color32>,
+    /// Most lines of an icon's name.
+    pub lines: usize,
+    /// Opacity of the names, 0.2..1.
+    pub name_alpha: f32,
+    /// Names go to the right of the icon instead of under it.
+    pub name_right: bool,
 }
 
 pub fn text_style(fence: &Fence) -> TextStyle {
-    let [r, g, b] = ink_rgb(fence.text_color);
-    TextStyle { family: family(fence), color: Color32::from_rgb(r, g, b), shadow: fence.text_shadow, captions: fence.show_captions, size: fence.caption_size, backing: fence.name_backing, zoom: fence.hover_zoom, calm: fence.calm_icons }
+    let [r, g, b] = ink_rgb(fence.name_color.unwrap_or(fence.text_color));
+    TextStyle { family: family(fence), color: Color32::from_rgb(r, g, b), shadow: fence.text_shadow, captions: fence.show_captions, size: fence.caption_size, backing: fence.name_backing, zoom: fence.hover_zoom,
+        calm: fence.calm_icons,
+        hover: fence.item_hover,
+        sel: fence.sel_color.map(|[r, g, b]| Color32::from_rgba_unmultiplied(r, g, b, 120)),
+        lines: fence.caption_lines.clamp(1, 3) as usize,
+        name_alpha: (fence.name_alpha.clamp(20, 100) as f32) / 100.0,
+        name_right: fence.caption_pos == 1,
+    }
+}
+
+/// The patch behind an icon or row that is selected or under the mouse (`highlight` is 50 for a
+/// selected one, 22 for one under the mouse, 0 for neither), in the box's chosen style.
+pub fn paint_highlight(painter: &egui::Painter, rect: Rect, radius: u8, scale: f32, highlight: u8, style: &TextStyle, selected: bool) {
+    if highlight == 0 {
+        return;
+    }
+    let cr = CornerRadius::same(radius);
+    let veil = if crate::ink::is_dark() { Color32::from_black_alpha(highlight) } else { Color32::from_white_alpha(highlight) };
+    if selected {
+        painter.rect_filled(rect, cr, style.sel.unwrap_or(veil));
+        return;
+    }
+    match style.hover {
+        1 => {
+            let y = rect.max.y - 1.5 * scale;
+            painter.line_segment([Pos2::new(rect.min.x + 6.0 * scale, y), Pos2::new(rect.max.x - 6.0 * scale, y)], Stroke::new(1.5 * scale, crate::ink::soft()));
+        }
+        2 => {
+            painter.rect_stroke(rect, cr, Stroke::new(1.0 * scale, crate::ink::soft().gamma_multiply(0.7)), egui::StrokeKind::Inside);
+        }
+        3 => {}
+        _ => {
+            painter.rect_filled(rect, cr, veil);
+        }
+    }
 }
 
 /// Everything about the desktop a box needs to draw itself.
@@ -212,10 +256,16 @@ fn visible_tabs_plain(fence: &Fence, desk: &DeskState) -> Vec<(String, Vec<DeskI
 pub fn cell_size(fence: &Fence, spacing: (f32, f32)) -> Vec2 {
     let icon = fence.icon_size as f32;
     // Horizontal pitch = the box's own spacing, or Windows desktop icon spacing (75 px by
-    // default); vertical pitch fits the icon plus two lines of caption (≈100 px at 48 px icons
+    // default); vertical pitch fits the icon plus the lines of caption (two by default) (≈100 px at 48 px icons
     // and 12 pt text, measured on the original's layout picture), or just the icon without captions.
+    if fence.show_captions && fence.caption_pos == 1 {
+        // Name to the right of the icon: a wide, low cell.
+        let x = if fence.icon_spacing > 0.0 { fence.icon_spacing.max(icon + 60.0) } else { (spacing.0 * 2.0).max(icon + 110.0) };
+        let y = (icon + 16.0).max(fence.caption_lines.clamp(1, 3) as f32 * fence.caption_size * 1.3 + 16.0);
+        return Vec2::new(x, y);
+    }
     let x = if fence.icon_spacing > 0.0 { fence.icon_spacing.max(icon + 8.0) } else { spacing.0.max(icon + 20.0) };
-    let y = if fence.show_captions { icon + 28.0 + 2.0 * fence.caption_size } else { icon + 16.0 };
+    let y = if fence.show_captions { icon + 28.0 + fence.caption_lines.clamp(1, 3) as f32 * fence.caption_size } else { icon + 16.0 };
     Vec2::new(x, y)
 }
 
@@ -321,6 +371,13 @@ pub fn paint_border(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f
         return;
     }
     let w = stroke.width;
+    // A border that fades from one colour to another (solid style; not with the accent edge).
+    if let (0, Some(c2)) = (fence.border_style, fence.border_gradient) {
+        if fence.accent_border == 0 {
+            paint_gradient_border(painter, fence, rect, scale, w, stroke.color, c2);
+            return;
+        }
+    }
     match fence.border_style {
         1 | 2 => {
             // A closed path along the middle of the line (the stroke sits inside the edge).
@@ -352,6 +409,32 @@ pub fn paint_border(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f
             painter.rect_stroke(rect, corner_cr(fence, scale, 0.0), stroke, egui::StrokeKind::Inside);
         }
     }
+}
+
+/// The solid border as two rings of a mesh whose colour runs from `c1` (top left) to `c2` (bottom
+/// right), keeping `c1`'s opacity.
+fn paint_gradient_border(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f32, width: f32, c1: Color32, c2: [u8; 3]) {
+    let radii = scaled_radii(fence, scale);
+    const N: usize = 10;
+    let outer = glow_ring(rect, radii, 0.0, N);
+    let inner = glow_ring(rect, radii, width.min(rect.width().min(rect.height()) / 2.0), N);
+    let [r1, g1, b1, a] = c1.to_srgba_unmultiplied();
+    let colour_at = |p: Pos2| {
+        let t = (((p.x - rect.min.x) / rect.width().max(1.0) + (p.y - rect.min.y) / rect.height().max(1.0)) / 2.0).clamp(0.0, 1.0);
+        let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
+        Color32::from_rgba_unmultiplied(mix(r1, c2[0]), mix(g1, c2[1]), mix(b1, c2[2]), a)
+    };
+    let n = outer.len() as u32;
+    let mut mesh = egui::Mesh::default();
+    for p in outer.iter().chain(inner.iter()) {
+        mesh.colored_vertex(*p, colour_at(*p));
+    }
+    for j in 0..n {
+        let jn = (j + 1) % n;
+        mesh.add_triangle(j, jn, n + j);
+        mesh.add_triangle(jn, n + jn, n + j);
+    }
+    painter.add(egui::Shape::mesh(mesh));
 }
 
 /// A soft glow just inside the border while the mouse is over the box (`Fence.hover_glow`), in
@@ -418,17 +501,29 @@ fn glow_ring(r: Rect, radii: [f32; 4], inset: f32, n: usize) -> Vec<Pos2> {
 }
 
 /// The box's tint colour over what is behind it (used above the program's own blurred wallpaper;
-/// otherwise Windows draws the tint under the box).
+/// otherwise Windows draws the tint under the box). It is the tint the box pass worked out for this
+/// box (`ink::tint`: the wallpaper's colour when chosen, the night look), plus the acrylic
+/// brightness: a veil of black (darker) or white (lighter) between the wallpaper and the tint.
 pub fn paint_tint(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f32) {
-    let [r, g, b] = crate::ink::night_rgb(fence.color);
-    painter.rect_filled(rect, corner_cr(fence, scale, 0.0), Color32::from_rgba_unmultiplied(r, g, b, crate::ink::night_alpha(fence.alpha)));
+    let [r, g, b, a] = crate::ink::tint();
+    let cr = corner_cr(fence, scale, 0.0);
+    let k = fence.blur_bright.clamp(-100, 100) as i32;
+    if k != 0 {
+        let veil = if k < 0 { Color32::from_black_alpha((-k * 2) as u8) } else { Color32::from_white_alpha((k * 2 * 3 / 4) as u8) };
+        painter.rect_filled(rect, cr, veil);
+    }
+    painter.rect_filled(rect, cr, Color32::from_rgba_unmultiplied(r, g, b, a));
 }
 
 /// The optional colour fade and acrylic noise over the box body (on top of the glass tint).
 pub fn paint_body_overlays(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f32) {
     if let Some(g) = &fence.gradient {
         let pts = rounded_points(rect, scaled_radii(fence, scale), 8);
-        let c2 = crate::ink::night_rgb(g.color2);
+        // The fade's colour: its own, or the wallpaper's main colour behind the box when asked.
+        let c2 = crate::ink::night_rgb(match (g.wallpaper, fence.wall_rgb) {
+            (true, Some(rgb)) => rgb,
+            _ => g.color2,
+        });
         let t_at = |p: Pos2| {
             let u = ((p.x - rect.min.x) / rect.width().max(1.0)).clamp(0.0, 1.0);
             let v = ((p.y - rect.min.y) / rect.height().max(1.0)).clamp(0.0, 1.0);
@@ -438,7 +533,9 @@ pub fn paint_body_overlays(painter: &egui::Painter, fence: &Fence, rect: Rect, s
                 _ => v,
             }
         };
-        let col = |p: Pos2| Color32::from_rgba_unmultiplied(c2[0], c2[1], c2[2], (g.alpha2 as f32 * t_at(p)).round().clamp(0.0, 255.0) as u8);
+        // The fade follows the box's Opacity (at 0 % the box is clear glass and shows no fade).
+        let k = fence.alpha as f32 / 255.0;
+        let col = |p: Pos2| Color32::from_rgba_unmultiplied(c2[0], c2[1], c2[2], (g.alpha2 as f32 * k * t_at(p)).round().clamp(0.0, 255.0) as u8);
         let mut mesh = egui::Mesh::default();
         let c = rect.center();
         mesh.colored_vertex(c, col(c));
@@ -452,16 +549,23 @@ pub fn paint_body_overlays(painter: &egui::Painter, fence: &Fence, rect: Rect, s
         painter.add(egui::Shape::mesh(mesh));
     }
     if fence.texture {
-        paint_noise(painter, rect.shrink(1.0 * scale));
+        // Fainter on a see-through box (the backdrop's own texture shows there), full on a solid one.
+        let k = 0.5 + 0.5 * (fence.alpha as f32 / 255.0);
+        let [tr, tg, tb, _] = crate::ink::tint();
+        paint_noise(painter, rect.shrink(1.0 * scale), (fence.texture_strength.min(100) as f32 * k).round() as u8, [tr, tg, tb]);
     }
 }
 
 /// Side of the noise tile in pixels.
 const NOISE: usize = 128;
 
-/// The noise picture: white and black specks at about 1-2 % opacity, made once per drawing context.
+/// The noise picture: fine monochrome grain like Windows' acrylic. Each texel is a soft (bell-shaped)
+/// amount of white or black, so most texels are nearly invisible and a few stand out a little: this
+/// reads as fine film grain, where one fixed strength for every texel read as coarse salt and pepper.
+/// White and black are equally likely, so the box's overall colour does not change. This is the
+/// strongest version (about 1-2 % on average, never more than 4 %); `paint_noise` scales it down.
 fn noise_texture(ctx: &egui::Context) -> egui::TextureHandle {
-    let id = egui::Id::new("acrylic-noise");
+    let id = egui::Id::new("acrylic-noise-v3");
     if let Some(h) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
         return h;
     }
@@ -474,12 +578,14 @@ fn noise_texture(ctx: &egui::Context) -> egui::TextureHandle {
     };
     let mut px = Vec::with_capacity(NOISE * NOISE);
     for _ in 0..NOISE * NOISE {
-        let r = next();
-        // Specks that average out: half white, half black, same strength. A grey speck lightens a
-        // dark backdrop and darkens a bright one, so the same grain looked dirty on one monitor and
-        // fine on another; balanced specks leave the box's colour alone and only add texture.
-        let v = if r & 1 == 0 { 255 } else { 0 };
-        let a = 2 + ((r >> 8) & 0x3) as u8; // 2..5 of 255 (1-2 %, like Windows acrylic)
+        // Sum of four uniform numbers = a bell curve around 0, scaled to about -1..1.
+        let mut n = 0.0f32;
+        for _ in 0..4 {
+            n += (next() >> 8) as f32 / 16_777_216.0 - 0.5;
+        }
+        let n = (n / 2.0).clamp(-0.8, 0.8); // no bright outliers
+        let a = (n.abs().powf(1.5) * 18.0 + 0.5) as u8; // 0..10 of 255
+        let v = if n >= 0.0 { 255 } else { 0 };
         px.push(Color32::from_rgba_unmultiplied(v, v, v, a));
     }
     let img = egui::ColorImage { size: [NOISE, NOISE], pixels: px };
@@ -493,13 +599,22 @@ fn noise_texture(ctx: &egui::Context) -> egui::TextureHandle {
 /// every monitor (a tile edge between two pixels, or smoothing, turned it into soft blotches on one
 /// scale). The renderer clamps texture coordinates, so each tile is its own quad; all tiles go
 /// into one mesh.
-fn paint_noise(painter: &egui::Painter, rect: Rect) {
+fn paint_noise(painter: &egui::Painter, rect: Rect, strength: u8, rgb: [u8; 3]) {
+    if strength == 0 {
+        return;
+    }
     let tex = noise_texture(painter.ctx());
     let ppp = painter.ctx().pixels_per_point().max(0.5);
     let to_px = |v: f32| (v * ppp).round();
     let (x0, y0) = (to_px(rect.min.x), to_px(rect.min.y));
     let (x1, y1) = (to_px(rect.max.x), to_px(rect.max.y));
     let tile = NOISE as f32;
+    // The light specks are the box's own colour, lightened, so they lift the surface instead of adding
+    // white dots; the dark specks stay black. Premultiplied, so this also scales colour and opacity by
+    // strength / 100.
+    let k = strength.min(100) as f32 / 100.0;
+    let light = |c: u8| ((c as f32 + (255.0 - c as f32) * 0.5) * k).round() as u8;
+    let tint = Color32::from_rgba_premultiplied(light(rgb[0]), light(rgb[1]), light(rgb[2]), (255.0 * k).round() as u8);
     let mut mesh = egui::Mesh::with_texture(tex.id());
     let mut y = y0;
     while y < y1 {
@@ -509,7 +624,7 @@ fn paint_noise(painter: &egui::Painter, rect: Rect) {
             let w = tile.min(x1 - x);
             let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(w / tile, h / tile));
             let r = Rect::from_min_size(Pos2::new(x / ppp, y / ppp), Vec2::new(w / ppp, h / ppp));
-            mesh.add_rect_with_uv(r, uv, Color32::WHITE);
+            mesh.add_rect_with_uv(r, uv, tint);
             x += tile;
         }
         y += tile;
@@ -649,6 +764,9 @@ pub fn border_stroke_h(fence: &Fence, scale: f32, hover: bool) -> Stroke {
         _ => crate::app::accent(),
     };
     let mut c = if accent { accent_colour } else { Color32::from_rgba_unmultiplied(br, bg, bb, ba) };
+    if let (true, false, Some([hr, hg, hb, ha])) = (hover, accent, fence.border_hover_color) {
+        c = Color32::from_rgba_unmultiplied(hr, hg, hb, ha);
+    }
     if hover && fence.hover_lift {
         let [r, g, b, a] = c.to_srgba_unmultiplied();
         let up = |v: u8| (v as f32 + (255.0 - v as f32) * 0.35).round() as u8;
@@ -953,24 +1071,27 @@ pub fn paint_tabs(painter: &egui::Painter, fence: &Fence, strip: Rect, names: &[
     rects
 }
 
-pub fn caption_galley(painter: &egui::Painter, text: &str, width: f32, font: FontId) -> std::sync::Arc<egui::Galley> {
+pub fn caption_galley(painter: &egui::Painter, text: &str, width: f32, font: FontId, lines: usize, centred: bool) -> std::sync::Arc<egui::Galley> {
     let mut job = LayoutJob::simple(text.to_string(), font, Color32::WHITE, width);
-    // Two lines at most, broken between words (a word too long for a whole line is still split);
-    // a name longer than that ends with "…".
-    job.wrap.max_rows = 2;
+    // One to three lines (two by default), broken between words (a word too long for a whole line is
+    // still split); a name longer than that ends with "…".
+    job.wrap.max_rows = lines.clamp(1, 3);
     job.wrap.break_anywhere = false;
     job.wrap.overflow_character = Some('…');
-    job.halign = Align::Center;
+    job.halign = if centred { Align::Center } else { Align::LEFT };
     painter.layout_job(job)
 }
 
 /// Paints one icon cell (icon + caption). Returns nothing; interaction is done by the caller.
 #[allow(clippy::too_many_arguments)]
 pub fn paint_item(painter: &egui::Painter, icons: &mut IconCache, item: &DeskItem, cell: Rect, icon: f32, scale: f32, highlight: u8, style: &TextStyle, hot: bool, selected: bool) {
-    if highlight > 0 {
-        painter.rect_filled(cell.shrink(2.0 * scale), CornerRadius::same((4.0 * scale) as u8), if crate::ink::is_dark() { Color32::from_black_alpha(highlight) } else { Color32::from_white_alpha(highlight) });
-    }
-    let icon_rect = Rect::from_center_size(Pos2::new(cell.center().x, cell.min.y + 6.0 * scale + icon / 2.0), Vec2::splat(icon));
+    paint_highlight(painter, cell.shrink(2.0 * scale), (4.0 * scale) as u8, scale, highlight, style, selected);
+    let right = style.name_right && style.captions;
+    let icon_rect = if right {
+        Rect::from_center_size(Pos2::new(cell.min.x + 8.0 * scale + icon / 2.0, cell.center().y), Vec2::splat(icon))
+    } else {
+        Rect::from_center_size(Pos2::new(cell.center().x, cell.min.y + 6.0 * scale + icon / 2.0), Vec2::splat(icon))
+    };
     // Hover zoom: the icon under the mouse a little larger (the caption stays where it was).
     let draw_rect = if style.zoom && hot { Rect::from_center_size(icon_rect.center(), icon_rect.size() * 1.08) } else { icon_rect };
     // Calm icons: slightly dimmed until hovered or selected.
@@ -993,8 +1114,14 @@ pub fn paint_item(painter: &egui::Painter, icons: &mut IconCache, item: &DeskIte
         return;
     }
     let font = FontId::new(style.size * scale, style.family.clone());
-    let galley = caption_galley(painter, &item.name, cell.width() - 4.0 * scale, font);
-    let pos = Pos2::new(cell.center().x, icon_rect.max.y + 4.0 * scale);
+    let (width, pos) = if right {
+        (cell.max.x - icon_rect.max.x - 10.0 * scale, Pos2::ZERO)
+    } else {
+        (cell.width() - 4.0 * scale, Pos2::new(cell.center().x, icon_rect.max.y + 4.0 * scale))
+    };
+    let galley = caption_galley(painter, &item.name, width, font, style.lines, !right);
+    // To the right of the icon the name starts at the icon's edge and is centred on its height.
+    let pos = if right { Pos2::new(icon_rect.max.x + 6.0 * scale, cell.center().y - galley.size().y / 2.0) } else { pos };
     let clip = painter.with_clip_rect(cell);
     if style.backing {
         // A soft rounded backing behind the caption: dark behind light text, light behind dark ink.
@@ -1005,7 +1132,7 @@ pub fn paint_item(painter: &egui::Painter, icons: &mut IconCache, item: &DeskIte
         clip.galley_with_override_text_color(pos + Vec2::splat(1.0 * scale.max(0.6)), galley.clone(), crate::ink::halo());
     }
     // The galley is laid out white: the colour is given here (the box's text colour, or dark ink).
-    clip.galley_with_override_text_color(pos, galley, style.color);
+    clip.galley_with_override_text_color(pos, galley, style.color.gamma_multiply(style.name_alpha));
 }
 
 /// Non-interactive drawing of a whole box at `rect` (used by the layout preview).
@@ -1143,5 +1270,35 @@ mod vivid_tests {
         // A grey stays a grey (no hue to strengthen), just brighter.
         let [r, g, b, _] = super::vivid([100, 100, 100]).to_array();
         assert!(r == g && g == b && r >= 200, "{r} {g} {b}");
+    }
+}
+
+#[cfg(test)]
+mod name_position_tests {
+    use super::*;
+
+    #[test]
+    fn names_to_the_right_make_a_wide_low_cell() {
+        let under = Fence::default();
+        let right = Fence { caption_pos: 1, ..Fence::default() };
+        let (u, r) = (cell_size(&under, (75.0, 0.0)), cell_size(&right, (75.0, 0.0)));
+        assert!(r.x > u.x && r.y < u.y, "{u:?} {r:?}");
+        // Without names the position does not matter.
+        let none = Fence { caption_pos: 1, show_captions: false, ..Fence::default() };
+        assert_eq!(cell_size(&none, (75.0, 0.0)), cell_size(&Fence { show_captions: false, ..Fence::default() }, (75.0, 0.0)));
+        // Three lines of names are taller than one.
+        let tall = Fence { caption_lines: 3, ..Fence::default() };
+        let short = Fence { caption_lines: 1, ..Fence::default() };
+        assert!(cell_size(&tall, (75.0, 0.0)).y > cell_size(&short, (75.0, 0.0)).y);
+    }
+
+    #[test]
+    fn name_colour_and_position_reach_the_text_style() {
+        let f = Fence { name_color: Some([10, 20, 30]), caption_pos: 1, name_alpha: 50, ..Fence::default() };
+        let st = text_style(&f);
+        assert!(st.name_right);
+        assert_eq!(st.color, Color32::from_rgb(10, 20, 30));
+        assert!((st.name_alpha - 0.5).abs() < 0.001);
+        assert!(!text_style(&Fence::default()).name_right);
     }
 }

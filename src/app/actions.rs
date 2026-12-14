@@ -121,25 +121,27 @@ impl DeskApp {
         }
         let id = self.layout.new_id();
         let rect = self.new_fence_rect([420.0, 220.0]);
-        self.layout.fences.push(Fence {
+        let f = self.layout.with_default_look(Fence {
             id,
             rect,
             tabs: vec![Tab { name: "Main".into(), items: vec![path] }],
             ..Fence::default()
         });
+        self.layout.fences.push(f);
         self.mark_dirty();
     }
 
     pub(super) fn act_new_box(&mut self, auto: bool) {
         let id = self.layout.new_id();
         let rect = self.new_fence_rect([520.0, 280.0]);
-        self.layout.fences.push(Fence {
+        let f = self.layout.with_default_look(Fence {
             id,
             rect,
             auto_sort: auto,
             name: if auto { t("Desktop").into() } else { t("New box").into() },
             ..Fence::default()
         });
+        self.layout.fences.push(f);
         self.mark_dirty();
     }
 

@@ -511,13 +511,28 @@ impl DeskApp {
         colour_changed
     }
 
+    /// The night look of Settings: at night every box wears the chosen look, by day its own.
+    /// Cheap when nothing is set (it only looks at the boxes).
+    pub(super) fn sync_night_look(&mut self) {
+        use chrono::Timelike;
+        let s = &self.layout.settings;
+        if s.night_look.is_none() && !self.layout.fences.iter().any(|f| f.day_look.is_some()) {
+            return;
+        }
+        let secs = chrono::Local::now().num_seconds_from_midnight();
+        let night = crate::model::night_active(s.night_from, s.night_to, secs);
+        if self.layout.sync_night_look(night) {
+            self.mark_dirty();
+        }
+    }
+
     /// Boxes coloured from the wallpaper.
     pub(super) fn refresh_wallpaper_colours(&mut self) {
         // Boxes coloured from the wallpaper: its main colour behind each of them now.
         #[cfg(windows)]
         {
             let sc = desktop::system_scale();
-            for f in self.layout.fences.iter_mut().filter(|f| f.wallpaper_tint || f.wallpaper_border) {
+            for f in self.layout.fences.iter_mut().filter(|f| f.uses_wallpaper_colour()) {
                 let px = [(f.rect[0] * sc).round() as i32, (f.rect[1] * sc).round() as i32, ((f.rect[0] + f.rect[2]) * sc).round() as i32, ((f.rect[1] + f.rect[3]) * sc).round() as i32];
                 let c = crate::backdrop::main_color(px);
                 if c != f.wall_rgb {
@@ -534,7 +549,7 @@ impl DeskApp {
         // Adaptive text: the wallpaper reader runs only while the setting is on.
         #[cfg(windows)]
         {
-            let on = self.layout.settings.auto_ink || self.layout.fences.iter().any(|f| f.wallpaper_tint || f.wallpaper_border);
+            let on = self.layout.settings.auto_ink || self.layout.fences.iter().any(|f| f.uses_wallpaper_colour() || (f.uses_wall_blur() && f.blur_gray > 0));
             if self.ink_applied != Some(on) {
                 crate::backdrop::set_enabled(on);
                 if !on {

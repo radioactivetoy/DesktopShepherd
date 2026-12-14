@@ -490,6 +490,7 @@ impl DeskApp {
                 monitors: &self.monitors,
                 fence_monitors: self.layout.fences.iter().map(|f| (f.monitor_role, f.monitor_name.as_str())).collect(),
                 backups: &self.backups,
+                look_names: crate::model::BUILTIN_LOOK_NAMES.iter().map(|n| n.to_string()).chain(self.layout.look_presets.iter().map(|p| p.name.clone())).collect(),
                 items_len: self.items.len(),
                 rule_items,
             };
@@ -557,6 +558,8 @@ struct SettingsView<'a> {
     /// (monitor_role, monitor_name) of every box, to count the boxes on each monitor.
     fence_monitors: Vec<(usize, &'a str)>,
     backups: &'a [PathBuf],
+    /// Built-in and saved looks, for the night look.
+    look_names: Vec<String>,
     items_len: usize,
     /// The desktop items an auto-sort box would sort now (on the desktop, in no other box).
     rule_items: Vec<&'a DeskItem>,
@@ -606,7 +609,21 @@ fn settings_general(ui: &mut egui::Ui, s: &mut crate::model::Settings, _view: &S
     out.dirty |= dirty;
 }
 
+/// A small heading that splits a long settings page into groups.
+fn sub_heading(ui: &mut egui::Ui, text: &str) {
+    ui.add_space(12.0);
+    ui.label(egui::RichText::new(text).strong().size(14.0).color(crate::theme::strong()));
+}
+
 /// "Desktop": icons, hotkeys, fade, snapping, look and typing.
+/// A look's name as shown: the built-in ones translated, the person's own as typed.
+fn look_label(name: &str) -> String {
+    match crate::model::BUILTIN_LOOK_NAMES.iter().find(|b| **b == name) {
+        Some(b) => t(b).to_string(),
+        None => name.to_string(),
+    }
+}
+
 fn settings_desktop(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &SettingsView, out: &mut SettingsOut) {
     let mut dirty = false;
     let mut icons_changed = false;
@@ -664,6 +681,7 @@ fn settings_desktop(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &Se
             .size(12.0),
         );
     }
+    sub_heading(ui, t("Behaviour"));
     dirty |= ui.checkbox(&mut s.pause_fullscreen, t("Pause while a full-screen app or game is running (no redraws, shortcuts free for the game)")).changed();
     dirty |= ui.checkbox(&mut s.expand_on_hover, t("Open rolled-up boxes while the mouse is over them")).changed();
     ui.horizontal(|ui| {
@@ -675,6 +693,7 @@ fn settings_desktop(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &Se
             dirty |= ui.add(egui::DragValue::new(&mut s.fade_delay).range(1..=60).suffix(" s")).changed();
         }
     });
+    sub_heading(ui, t("Snapping"));
     ui.horizontal(|ui| {
         dirty |= ui.checkbox(&mut s.snap, t("Snap boxes to each other and to the screen edges")).changed();
         ui.label(t("gap"));
@@ -686,6 +705,7 @@ fn settings_desktop(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &Se
         dirty |= ui.add(egui::DragValue::new(&mut s.grid_size).range(4.0..=200.0).speed(1.0).suffix(" pt")).changed();
     });
     ui.label(egui::RichText::new(t("Hold Alt while moving or resizing a box to place it freely.")).color(crate::theme::faint()).size(12.0));
+    sub_heading(ui, t("Appearance"));
     dirty |= ui.checkbox(&mut s.follow_accent, t("Use Windows' accent colour for highlights")).changed();
     dirty |= ui.checkbox(&mut s.auto_ink, t("Darker text on bright wallpapers")).changed();
     ui.horizontal_wrapped(|ui| {
@@ -695,6 +715,26 @@ fn settings_desktop(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &Se
         ui.label(t("to"));
         dirty |= clock_box(ui, &mut s.night_to);
     });
+    // A whole look for the evening hours, instead of only darkening the box.
+    ui.horizontal_wrapped(|ui| {
+        ui.label(t("Look in the evening:"));
+        let shown = s.night_look.as_deref().map(look_label).unwrap_or_else(|| t("Only darker (per box)").to_string());
+        egui::ComboBox::from_id_salt("night-look").selected_text(shown).width(190.0).show_ui(ui, |ui| {
+            if ui.selectable_label(s.night_look.is_none(), t("Only darker (per box)")).clicked() && s.night_look.is_some() {
+                s.night_look = None;
+                dirty = true;
+            }
+            for name in &view.look_names {
+                let on = s.night_look.as_deref() == Some(name.as_str());
+                let label = look_label(name);
+                if ui.selectable_label(on, label).clicked() && !on {
+                    s.night_look = Some(name.clone());
+                    dirty = true;
+                }
+            }
+        });
+    });
+    ui.label(egui::RichText::new(t("Every box wears this look in the evening hours and gets its own back in the morning; changes made to a box's look in the evening are replaced then.")).color(crate::theme::faint()).size(12.0));
     ui.horizontal_wrapped(|ui| {
         ui.label(t("Menus and settings:"));
         for (i, label) in [t("Like Windows"), t("Dark"), t("Light")].into_iter().enumerate() {
@@ -704,6 +744,7 @@ fn settings_desktop(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &Se
             }
         }
     });
+    sub_heading(ui, t("Search and shortcuts"));
     dirty |= ui.checkbox(&mut s.search_apps, t("Quick search also finds programs (from the Start menu)")).changed();
     dirty |= ui.checkbox(&mut s.search_settings, t("Quick search also finds Windows settings")).changed();
     #[cfg(windows)]

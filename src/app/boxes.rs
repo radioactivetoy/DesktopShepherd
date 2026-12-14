@@ -75,7 +75,7 @@ impl DeskApp {
             self.ui.box_pics.retain(|id, _| ids.contains(id));
             let ink_gen_now = crate::backdrop::generation();
             // Acrylic look: the program's blurred wallpaper, only while a shown box uses it.
-            let wall_blur_wanted = !self.boxes_hidden && self.layout.fences.iter().any(|f| f.wall_blur && f.page == self.layout.current_page && !self.away.contains(&f.id));
+            let wall_blur_wanted = !self.boxes_hidden && self.layout.fences.iter().any(|f| f.uses_wall_blur() && f.page == self.layout.current_page && !self.away.contains(&f.id));
             let wall_blur_changed = crate::backdrop::sync_wall_blur(&hosts.ctx, &mut self.ui.wall_blur, wall_blur_wanted);
             // The night look (Settings > Appearance): on between the two times. Nothing polls: when a box
             // uses it, the next switch is asked for (one wake-up), and the boxes redraw then because their
@@ -84,7 +84,8 @@ impl DeskApp {
                 use chrono::Timelike;
                 let s = &self.layout.settings;
                 let secs = chrono::Local::now().num_seconds_from_midnight();
-                let (on, wait) = night_state(s.night_from, s.night_to, secs, self.layout.fences.iter().any(|f| f.night_dim > 0));
+                let uses = s.night_look.is_some() || self.layout.fences.iter().any(|f| f.night_dim > 0 || f.day_look.is_some());
+                let (on, wait) = night_state(s.night_from, s.night_to, secs, uses);
                 if let Some(wait) = wait {
                     crate::runloop::wake_after(Duration::from_secs(wait) + Duration::from_millis(300));
                 }
@@ -154,7 +155,14 @@ impl DeskApp {
                     }
                     dark = self.ink.dark.get(&id).copied().unwrap_or(false);
                 }
+                // The box's own choice of text colour beats the automatic one.
+                match fence.text_mode {
+                    1 => dark = false,
+                    2 => dark = true,
+                    _ => {}
+                }
                 crate::ink::set(dark);
+                crate::ink::set_tint(look.tint);
                 // Widgets in a box whose background is coloured from the wallpaper use the same intense
                 // shade as its highlight (not with only the border from the wallpaper: icons in that
                 // shade on a box tinted the same way were hard to read).
@@ -343,7 +351,11 @@ fn box_look(fence: &Fence, settings: &crate::model::Settings, ink_dark: &HashMap
             let c = match (fence.wallpaper_tint, fence.wall_rgb) {
                 // White text on the box: a deeper shade of the wallpaper's colour keeps it
                 // readable (a light colour under white text washes it out).
-                (true, Some([r, g, b])) if !(settings.auto_ink && ink_dark.get(&fence.id).copied().unwrap_or(false)) => {
+                (true, Some([r, g, b])) if !(match fence.text_mode {
+                    1 => false,
+                    2 => true,
+                    _ => settings.auto_ink && ink_dark.get(&fence.id).copied().unwrap_or(false),
+                }) => {
                     [(r as f32 * 0.5) as u8, (g as f32 * 0.5) as u8, (b as f32 * 0.5) as u8]
                 }
                 (true, Some(rgb)) => rgb,
@@ -354,7 +366,7 @@ fn box_look(fence: &Fence, settings: &crate::model::Settings, ink_dark: &HashMap
         },
         radii: fence.corner_radii(),
         // The program's own blurred wallpaper replaces Windows' backdrop blur.
-        blur: if fence.wall_blur { 0.0 } else { fence.blur as f32 / 40.0 },
+        blur: if fence.uses_wall_blur() { 0.0 } else { fence.blur as f32 / 40.0 },
         no_activate: fence.widget.is_none(),
     }
 }

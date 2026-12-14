@@ -81,7 +81,9 @@ pub fn log_line(msg: &str) {
 }
 
 fn parse(text: &str) -> Option<Layout> {
-    serde_json::from_str::<Layout>(text).ok()
+    let mut l = serde_json::from_str::<Layout>(text).ok()?;
+    l.fold_acrylic();
+    Some(l)
 }
 
 /// Loads the layout; `None` means first run (nothing saved yet and no backup).

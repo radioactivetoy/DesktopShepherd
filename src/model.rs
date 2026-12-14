@@ -166,6 +166,8 @@ pub struct Fence {
     pub gradient: Option<Gradient>,
     /// Faint acrylic noise over the box.
     pub texture: bool,
+    /// How strong the grain is, 0..100 (default 10).
+    pub texture_strength: u8,
     /// While the mouse is over the box: brighter border and stronger drop shadow.
     pub hover_lift: bool,
     /// Border in Windows' accent colour: 0 off, 1 always, 2 only while hovered.
@@ -194,7 +196,8 @@ pub struct Fence {
     pub bg_blur: bool,
     /// A soft glow along the border while the mouse is over the box.
     pub hover_glow: bool,
-    /// The wallpaper behind the box blurred by the program itself (acrylic look), instead of Windows' backdrop.
+    /// Old acrylic switch, no longer used: `Layout::fold_acrylic` turns it into the maximum Blur
+    /// when a saved layout is loaded. Kept only so old layouts still read.
     pub wall_blur: bool,
     /// Tab look: 0 underline (the original), 1 rounded, 2 pill.
     pub tab_style: u8,
@@ -216,6 +219,33 @@ pub struct Fence {
     pub square_corners: u8,
     /// How much darker the box gets between the night times of Settings, 0..100 (0 = off).
     pub night_dim: u8,
+    /// Text colour mode: 0 follows Settings > Adaptive text, 1 always light text, 2 always dark text.
+    pub text_mode: u8,
+    /// How an icon looks while the mouse is over it: 0 soft patch (the original), 1 underline,
+    /// 2 outline, 3 none (a selected icon always shows).
+    pub item_hover: u8,
+    /// Colour of the patch behind selected icons (None = the usual white or black veil).
+    pub sel_color: Option<[u8; 3]>,
+    /// Most lines of an icon's name (1..3).
+    pub caption_lines: u8,
+    /// How opaque the icon names are, 20..100 %.
+    pub name_alpha: u8,
+    /// Acrylic look (Blur at the maximum): -100 darker .. +100 lighter wallpaper behind the tint.
+    pub blur_bright: i8,
+    /// Acrylic look: how much of the wallpaper's colour is taken out, 0..100 % (0 = none).
+    pub blur_gray: u8,
+    /// Second colour of the border: the border fades from `border_color` to this one, left to right
+    /// and top to bottom (None = one colour; solid border style only).
+    pub border_gradient: Option<[u8; 3]>,
+    /// Where an icon's name goes: 0 under the icon, 1 to its right.
+    pub caption_pos: u8,
+    /// Own colour of the icon names (None = the box's text colour).
+    pub name_color: Option<[u8; 3]>,
+    /// Own border colour while the mouse is over the box (None = the usual one).
+    pub border_hover_color: Option<[u8; 4]>,
+    /// The box's look from the day, kept while the night look is on (None = not on).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub day_look: Option<Box<Fence>>,
     /// The box's own place, size and look from before it joined a group (None = not in one);
     /// they come back when it leaves.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -352,11 +382,13 @@ pub struct Gradient {
     pub alpha2: u8,
     /// 0 vertical, 1 horizontal, 2 diagonal.
     pub angle: u8,
+    /// The fade takes the wallpaper's main colour behind the box instead of `color2`.
+    pub wallpaper: bool,
 }
 
 impl Default for Gradient {
     fn default() -> Self {
-        Self { color2: [60, 90, 160], alpha2: 90, angle: 0 }
+        Self { color2: [60, 90, 160], alpha2: 90, angle: 0, wallpaper: false }
     }
 }
 
@@ -419,6 +451,7 @@ impl Default for Fence {
             title_caps: false,
             gradient: None,
             texture: false,
+            texture_strength: 10,
             hover_lift: false,
             accent_border: 0,
             name_backing: false,
@@ -442,12 +475,38 @@ impl Default for Fence {
             border_style: 0,
             square_corners: 0,
             night_dim: 0,
+            text_mode: 0,
+            item_hover: 0,
+            sel_color: None,
+            caption_lines: 2,
+            name_alpha: 100,
+            blur_bright: 0,
+            blur_gray: 0,
+            border_gradient: None,
+            caption_pos: 0,
+            name_color: None,
+            border_hover_color: None,
+            day_look: None,
             before_group: None,
         }
     }
 }
 
+/// The Blur slider's top value: there the box shows the program's own steady blurred wallpaper
+/// (the old "acrylic" look) instead of Windows' live backdrop blur.
+pub const MAX_BLUR: u8 = 40;
+
 impl Fence {
+    /// True when something about the box takes its colour from the wallpaper (box, border or colour fade).
+    pub fn uses_wallpaper_colour(&self) -> bool {
+        self.wallpaper_tint || self.wallpaper_border || self.gradient.as_ref().is_some_and(|g| g.wallpaper)
+    }
+
+    /// True when the box shows the program's blurred wallpaper (Blur at its maximum).
+    pub fn uses_wall_blur(&self) -> bool {
+        self.blur >= MAX_BLUR
+    }
+
     /// Takes over another box's whole look (colours, glass, border, text, icon size and
     /// spacing, title and tab placement) — for "Apply this look to all boxes".
     pub fn copy_look_from(&mut self, o: &Fence) {
@@ -484,6 +543,7 @@ impl Fence {
         self.title_caps = o.title_caps;
         self.gradient = o.gradient.clone();
         self.texture = o.texture;
+        self.texture_strength = o.texture_strength;
         self.hover_lift = o.hover_lift;
         self.accent_border = o.accent_border;
         self.name_backing = o.name_backing;
@@ -503,6 +563,17 @@ impl Fence {
         self.border_style = o.border_style;
         self.square_corners = o.square_corners;
         self.night_dim = o.night_dim;
+        self.text_mode = o.text_mode;
+        self.item_hover = o.item_hover;
+        self.sel_color = o.sel_color;
+        self.caption_lines = o.caption_lines;
+        self.name_alpha = o.name_alpha;
+        self.blur_bright = o.blur_bright;
+        self.blur_gray = o.blur_gray;
+        self.border_gradient = o.border_gradient;
+        self.caption_pos = o.caption_pos;
+        self.name_color = o.name_color;
+        self.border_hover_color = o.border_hover_color;
     }
 
     /// `copy_look_from`, but optionally keeping this box's own title symbol and / or its title
@@ -624,6 +695,15 @@ pub struct Settings {
     pub look_keep_title_icon: bool,
     /// ... and keeps where its title is (top / side / hidden) and "title only on hover".
     pub look_keep_title_pos: bool,
+    /// The look every new box starts with (Personalize > "Use for new boxes"); None = the
+    /// program's own look. A Fence used only for its look fields.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_look: Option<Box<Fence>>,
+    /// Name of a built-in or saved look every box wears between the night times (None = only the
+    /// darkening each box asks for). The day looks come back in the morning (`Fence.day_look`).
+    pub night_look: Option<String>,
+    /// Name of the saved or built-in look `default_look` came from, to mark it in the list.
+    pub default_look_name: Option<String>,
 }
 
 impl Default for Settings {
@@ -670,6 +750,9 @@ impl Default for Settings {
             night_to: 7 * 60,
             look_keep_title_icon: false,
             look_keep_title_pos: false,
+            default_look: None,
+            night_look: None,
+            default_look_name: None,
         }
     }
 }
@@ -833,7 +916,7 @@ pub fn builtin_look_presets() -> Vec<LookPreset> {
         corner: 16.0,
         border_color: [90, 130, 200, 70],
         border_width: 1.0,
-        gradient: Some(Gradient { color2: [26, 48, 96], alpha2: 240, angle: 0 }),
+        gradient: Some(Gradient { color2: [26, 48, 96], alpha2: 240, angle: 0, wallpaper: false }),
         tab_style: 2,
         group_dots: true,
         header_style: 2,
@@ -848,12 +931,11 @@ pub fn builtin_look_presets() -> Vec<LookPreset> {
     let acrylic = Fence {
         color: [22, 24, 32],
         alpha: 130,
-        blur: 0,
+        blur: MAX_BLUR,
         corner: 8.0,
         border_color: [255, 255, 255, 40],
         border_width: 1.0,
         texture: false,
-        wall_blur: true,
         ..base
     };
     [glass, solid_dark, minimal, light_frost, accent, paper, neon, soft_shadow, wallpaper, blueprint, glow_edge, dark_card, acrylic]
@@ -864,6 +946,85 @@ pub fn builtin_look_presets() -> Vec<LookPreset> {
 }
 
 impl Layout {
+    /// Version 4 of the saved layout: the look options that changed meaning since older versions,
+    /// for every box and every saved look. Run once, when a layout older than version 4 is loaded.
+    /// The colour fade used to be drawn at its own strength whatever the box's Opacity; now it follows
+    /// the Opacity, so the strength is raised to give the same fade as before. Blur above the
+    /// slider's maximum (a damaged or hand-made file) is cut to it. The old acrylic switch is
+    /// `fold_acrylic`; the old grain, a plain on/off, keeps its switch and takes the default
+    /// strength; every look option added later starts from its default.
+    pub fn migrate_looks(&mut self) {
+        let fix = |f: &mut Fence| {
+            if let Some(g) = f.gradient.as_mut() {
+                if f.alpha > 0 && f.alpha < 255 {
+                    g.alpha2 = ((g.alpha2 as f32 * 255.0 / f.alpha as f32).round()).min(255.0) as u8;
+                }
+            }
+            f.blur = f.blur.min(MAX_BLUR);
+            f.texture_strength = f.texture_strength.min(100);
+        };
+        self.fences.iter_mut().for_each(fix);
+        for p in &mut self.look_presets {
+            fix(&mut p.look);
+        }
+    }
+
+    /// Old layouts had a separate acrylic switch (`wall_blur`); it is now the Blur slider at its
+    /// maximum. Boxes and saved looks that had it on get the maximum Blur. Run on every load.
+    pub fn fold_acrylic(&mut self) {
+        let fold = |f: &mut Fence| {
+            if f.wall_blur {
+                f.blur = MAX_BLUR;
+                f.wall_blur = false;
+            }
+        };
+        self.fences.iter_mut().for_each(fold);
+        for p in &mut self.look_presets {
+            fold(&mut p.look);
+        }
+    }
+
+    /// The look called `name`: one of the person's own, else a built-in one.
+    pub fn find_look(&self, name: &str) -> Option<Fence> {
+        self.look_presets
+            .iter()
+            .find(|p| p.name == name)
+            .map(|p| p.look.clone())
+            .or_else(|| builtin_look_presets().into_iter().find(|p| p.name == name).map(|p| p.look))
+    }
+
+    /// The night look (Settings): while it is night every box wears the chosen look (keeping its own
+    /// title symbol and placement), and its day look is kept in `day_look` and put back in the
+    /// morning. True when any box changed.
+    pub fn sync_night_look(&mut self, night: bool) -> bool {
+        // Nothing to do (the usual case, every pass): all boxes already are as they should be.
+        let on = night && self.settings.night_look.is_some();
+        if !self.fences.iter().any(|f| f.day_look.is_some() != on) {
+            return false;
+        }
+        let want = if on { self.settings.night_look.clone().and_then(|n| self.find_look(&n)) } else { None };
+        let mut changed = false;
+        for f in &mut self.fences {
+            match (&want, f.day_look.is_some()) {
+                (Some(look), false) => {
+                    let mut day = Fence::default();
+                    day.copy_look_from(f);
+                    f.day_look = Some(Box::new(day));
+                    f.copy_look_keeping(look, true, true);
+                    changed = true;
+                }
+                (None, true) => {
+                    if let Some(day) = f.day_look.take() {
+                        f.copy_look_keeping(&day, true, true);
+                    }
+                    changed = true;
+                }
+                _ => {}
+            }
+        }
+        changed
+    }
+
     /// The index of the group box `id` belongs to.
     pub fn group_index(&self, id: u64) -> Option<usize> {
         self.groups.iter().position(|g| g.members.contains(&id))
@@ -983,6 +1144,15 @@ impl Layout {
             }
         }
         changed
+    }
+
+    /// A new box with the person's default look (if one is set), keeping the title placement
+    /// and symbol the caller chose for it.
+    pub fn with_default_look(&self, mut f: Fence) -> Fence {
+        if let Some(look) = &self.settings.default_look {
+            f.copy_look_keeping(look, true, true);
+        }
+        f
     }
 
     /// "Apply this look to all boxes": every other box gets the look of box `id`, keeping its own
@@ -1534,8 +1704,9 @@ mod move_tests {
         src.show_count = !src.show_count;
         src.title_on_hover = !src.title_on_hover;
         src.title_caps = !src.title_caps;
-        src.gradient = Some(Gradient { color2: [9, 9, 9], alpha2: 99, angle: 2 });
+        src.gradient = Some(Gradient { color2: [9, 9, 9], alpha2: 99, angle: 2, wallpaper: true });
         src.texture = !src.texture;
+        src.texture_strength = 77;
         src.hover_lift = !src.hover_lift;
         src.accent_border = 2;
         src.name_backing = !src.name_backing;
@@ -1558,6 +1729,17 @@ mod move_tests {
         src.border_style = 3;
         src.square_corners = 0b0110;
         src.night_dim = 55;
+        src.text_mode = 2;
+        src.item_hover = 2;
+        src.sel_color = Some([1, 2, 3]);
+        src.caption_lines = 3;
+        src.name_alpha = 60;
+        src.blur_bright = -30;
+        src.blur_gray = 45;
+        src.border_gradient = Some([7, 8, 9]);
+        src.caption_pos = 1;
+        src.name_color = Some([9, 8, 7]);
+        src.border_hover_color = Some([4, 5, 6, 200]);
 
         let saved = serde_json::to_string(&LookPreset::from_fence("Mine", &src)).expect("save");
         let preset: LookPreset = serde_json::from_str(&saved).expect("load");
@@ -1683,6 +1865,40 @@ mod move_tests {
             b.copy_look_keeping(&preset.look, true, true);
             assert_eq!((b.title_icon.as_str(), b.title_pos, b.title_align, b.title_on_hover), ("♪", TitlePos::Top, 1, false), "{}", preset.name);
         }
+    }
+
+    #[test]
+    fn old_acrylic_switch_becomes_max_blur() {
+        let (mut own, _) = own_and_look();
+        own.blur = 10;
+        own.wall_blur = true;
+        let mut preset = LookPreset::from_fence("Old", &own);
+        preset.look.wall_blur = true;
+        let mut l = Layout { fences: vec![own], look_presets: vec![preset], ..Layout::default() };
+        l.fold_acrylic();
+        assert!(l.fences[0].uses_wall_blur() && !l.fences[0].wall_blur);
+        assert!(l.look_presets[0].look.uses_wall_blur());
+        // A box without the old switch keeps its blur.
+        let mut plain = Fence::default();
+        plain.blur = 12;
+        let mut l2 = Layout { fences: vec![plain], ..Layout::default() };
+        l2.fold_acrylic();
+        assert_eq!(l2.fences[0].blur, 12);
+        // The built-in Acrylic look is at the maximum.
+        let acrylic = builtin_look_presets().into_iter().find(|p| p.name == "Acrylic").unwrap();
+        assert!(acrylic.look.uses_wall_blur());
+    }
+
+    #[test]
+    fn new_boxes_get_the_default_look() {
+        let (own, look) = own_and_look();
+        let mut l = Layout::default();
+        let plain = l.with_default_look(own.clone());
+        assert_eq!(plain.color, own.color);
+        l.settings.default_look = Some(Box::new(look.clone()));
+        let b = l.with_default_look(Fence { id: 9, name: "N".into(), ..Fence::default() });
+        assert_eq!((b.color, b.alpha, b.corner), (look.color, look.alpha, look.corner));
+        assert_eq!((b.id, b.name.as_str()), (9, "N"));
     }
 
     fn three_boxes(keep_icon: bool, keep_pos: bool) -> Layout {
@@ -1909,5 +2125,93 @@ mod move_item_tests {
         l.fences = vec![boxed(1, false, &["x"])];
         l.move_item("x", 99, 0);
         assert!(l.fences[0].tabs[0].items.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod old_look_tests {
+    use super::*;
+
+    /// A look saved by an older version: only the fields that existed then.
+    const OLD_PRESET: &str = r#"{"name":"Old","look":{"color":[10,20,30],"alpha":100,"blur":40,"texture":true,
+        "wall_blur":true,"gradient":{"color2":[1,2,3],"alpha2":50,"angle":0},"hover_glow":true,"border_width":2.0}}"#;
+
+    #[test]
+    fn old_saved_look_loads_and_maps_every_changed_option() {
+        let p: LookPreset = serde_json::from_str(OLD_PRESET).expect("old preset reads");
+        let mut l = Layout { version: 3, look_presets: vec![p], ..Layout::default() };
+        l.fold_acrylic();
+        l.migrate_looks();
+        let look = &l.look_presets[0].look;
+        // The acrylic switch became the maximum Blur.
+        assert!(look.uses_wall_blur() && !look.wall_blur);
+        // The plain grain switch stays on and takes the default strength.
+        assert!(look.texture);
+        assert_eq!(look.texture_strength, Fence::default().texture_strength);
+        // The fade followed no Opacity before: its strength is raised so it looks the same (50 at
+        // opacity 100/255 becomes 128).
+        assert_eq!(look.gradient.as_ref().map(|g| g.alpha2), Some(128));
+        // Options that were already there are kept, new ones start from their defaults.
+        assert!(look.hover_glow);
+        assert_eq!((look.color, look.alpha, look.border_width), ([10, 20, 30], 100, 2.0));
+        assert_eq!((look.text_mode, look.item_hover, look.caption_lines, look.name_alpha, look.blur_bright), (0, 0, 2, 100, 0));
+        assert_eq!((look.blur_gray, look.caption_pos), (0, 0));
+        assert!(look.border_gradient.is_none() && look.name_color.is_none());
+        assert!(!look.gradient.as_ref().is_some_and(|g| g.wallpaper));
+        assert!(look.sel_color.is_none() && look.border_hover_color.is_none() && look.day_look.is_none());
+    }
+
+    #[test]
+    fn migration_clamps_odd_values_and_keeps_clear_or_solid_boxes() {
+        let mut clear = Fence { alpha: 0, gradient: Some(Gradient { color2: [0; 3], alpha2: 80, angle: 0, wallpaper: false }), ..Fence::default() };
+        clear.blur = 200;
+        let solid = Fence { alpha: 255, gradient: Some(Gradient { color2: [0; 3], alpha2: 80, angle: 0, wallpaper: false }), ..Fence::default() };
+        let mut l = Layout { fences: vec![clear, solid], ..Layout::default() };
+        l.migrate_looks();
+        assert_eq!(l.fences[0].blur, MAX_BLUR);
+        assert_eq!(l.fences[0].gradient.as_ref().map(|g| g.alpha2), Some(80));
+        assert_eq!(l.fences[1].gradient.as_ref().map(|g| g.alpha2), Some(80));
+    }
+
+    #[test]
+    fn night_look_swaps_in_and_back() {
+        let mut a = Fence { id: 1, name: "A".into(), color: [9, 9, 9], title_icon: "★".into(), ..Fence::default() };
+        a.corner = 3.0;
+        let mut l = Layout { fences: vec![a], ..Layout::default() };
+        l.settings.night_look = Some("Solid dark".into());
+        assert!(!l.sync_night_look(false), "by day nothing happens");
+        assert!(l.sync_night_look(true));
+        assert!(l.fences[0].day_look.is_some());
+        assert_eq!(l.fences[0].title_icon, "★", "keeps its own title symbol");
+        assert!(!l.sync_night_look(true), "already on");
+        let dark = l.find_look("Solid dark").unwrap();
+        assert_eq!(l.fences[0].color, dark.color);
+        assert!(l.sync_night_look(false));
+        assert!(l.fences[0].day_look.is_none());
+        assert_eq!((l.fences[0].color, l.fences[0].corner), ([9, 9, 9], 3.0));
+        assert_eq!(l.fences[0].name, "A");
+        // Without a chosen look nothing is swapped, and an unknown name is ignored.
+        l.settings.night_look = Some("No such look".into());
+        assert!(!l.sync_night_look(true));
+    }
+
+    #[test]
+    fn wallpaper_colour_is_asked_for_by_box_border_or_fade() {
+        let mut f = Fence::default();
+        assert!(!f.uses_wallpaper_colour());
+        f.gradient = Some(Gradient::default());
+        assert!(!f.uses_wallpaper_colour());
+        f.gradient = Some(Gradient { wallpaper: true, ..Gradient::default() });
+        assert!(f.uses_wallpaper_colour());
+        let b = Fence { wallpaper_border: true, ..Fence::default() };
+        assert!(b.uses_wallpaper_colour());
+    }
+
+    /// A fade saved before the fade could take the wallpaper's colour reads with that off.
+    #[test]
+    fn old_fade_has_no_wallpaper_colour() {
+        let g: Gradient = serde_json::from_str(r#"{"color2":[1,2,3],"alpha2":50,"angle":1}"#).expect("old fade");
+        assert!(!g.wallpaper);
+        assert_eq!((g.color2, g.alpha2, g.angle), ([1, 2, 3], 50, 1));
     }
 }

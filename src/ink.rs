@@ -33,6 +33,19 @@ pub fn accent_or(default: Color32) -> Color32 {
     }
 }
 
+/// The glass tint [r, g, b, a] of the box that draws next, as the box pass worked it out (wallpaper
+/// colour, night darkening included). Set per box like `set`; the program's own acrylic layer and
+/// the grain use it so they match what Windows draws under a normal glass box.
+static TINT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn set_tint(t: [u8; 4]) {
+    TINT.store(u32::from_be_bytes(t), Ordering::Relaxed);
+}
+
+pub fn tint() -> [u8; 4] {
+    TINT.load(Ordering::Relaxed).to_be_bytes()
+}
+
 /// How dark the box that draws next is made by the night look, in percent (0 = not at night or
 /// not asked for). Set per box by the box pass, like `set`.
 static NIGHT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
