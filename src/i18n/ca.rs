@@ -826,4 +826,7 @@ pub(super) static CA: &[(&str, &str)] = &[
     ("Smallest first", "Més petits primer"),
     ("A to Z", "De l'A a la Z"),
     ("Z to A", "De la Z a l'A"),
+    ("Gap between boxes", "Espai entre caixes"),
+    ("Grid size", "Mida de la quadrícula"),
+    ("Save the layout now", "Desa la disposició ara"),
 ];
