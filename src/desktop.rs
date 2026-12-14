@@ -758,7 +758,7 @@ fn send_to_bottom_with(desk: Option<windows::Win32::Foundation::HWND>, hwnd: isi
         use windows::Win32::Foundation::HWND;
         use windows::Win32::System::Threading::GetCurrentProcessId;
         use windows::Win32::UI::WindowsAndMessaging::{
-            GetWindow, GetWindowLongW, GetWindowThreadProcessId, SetWindowPos, GWL_EXSTYLE, GW_HWNDPREV, HWND_BOTTOM, HWND_TOP, WS_EX_TOPMOST,
+            GetWindow, GetWindowLongW, GetWindowThreadProcessId, IsWindowVisible, SetWindowPos, GWL_EXSTYLE, GW_HWNDPREV, HWND_BOTTOM, HWND_TOP, WS_EX_TOPMOST,
             SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
         };
         let me = GetCurrentProcessId();
@@ -766,16 +766,18 @@ fn send_to_bottom_with(desk: Option<windows::Win32::Foundation::HWND>, hwnd: isi
             _ if REVEAL.load(std::sync::atomic::Ordering::SeqCst) => windows::Win32::UI::WindowsAndMessaging::HWND_TOPMOST,
             None => HWND_BOTTOM,
             Some(desk) => {
-                // The nearest window above the desktop that isn't ours: the box goes just below it.
+                // The nearest visible window above the desktop that isn't ours: the box goes just below it.
                 let mut w = GetWindow(desk, GW_HWNDPREV).unwrap_or_default();
                 let mut guard = 0;
                 while !w.0.is_null() && guard < 4096 {
                     let mut pid = 0u32;
                     GetWindowThreadProcessId(w, Some(&mut pid));
                     // Skip our own windows and always-on-top ones (the taskbar...): going below a
-                    // topmost window could make a box topmost too.
+                    // topmost window could make a box topmost too. Hidden windows are skipped as well:
+                    // programs leave them anywhere, also between two boxes, and a box put under one
+                    // ended up behind the boxes above it.
                     let topmost = (GetWindowLongW(w, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0) != 0;
-                    if pid != me && !topmost {
+                    if pid != me && !topmost && IsWindowVisible(w).as_bool() {
                         break;
                     }
                     w = GetWindow(w, GW_HWNDPREV).unwrap_or_default();
