@@ -1331,6 +1331,7 @@ pub struct CategoryRule {
 impl CategoryRule {
     /// Whether `item` belongs to this rule's tab (`now`: seconds since 1970). A rule with a
     /// shortcut target never takes an item here: use `matches_with`.
+    #[cfg(test)]
     pub fn matches(&self, item: &DeskItem, now: u64) -> bool {
         self.matches_with(item, now, &|| None)
     }
