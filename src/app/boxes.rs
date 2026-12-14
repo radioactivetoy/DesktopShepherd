@@ -364,7 +364,7 @@ fn desk_revision(items_rev: u64, layout_fp: u64, rules: &[crate::model::Category
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (items_rev, layout_fp).hash(&mut h);
     for r in rules {
-        (&r.name, &r.exts, &r.pattern, r.days, &r.target, r.min_mb, r.max_mb, r.kind).hash(&mut h);
+        (&r.name, &r.exts, &r.pattern, r.days, &r.target, r.min_mb, r.max_mb, r.kind, r.sort, r.sort_reverse).hash(&mut h);
     }
     if let Some(m) = age_minute {
         m.hash(&mut h);
@@ -511,6 +511,9 @@ mod tests {
         assert_ne!(base, desk_revision(1, 3, &rules, None, 0));
         assert_ne!(base, desk_revision(1, 2, &[rule("Docs", 7)], None, 0));
         assert_ne!(base, desk_revision(1, 2, &[rule("Other", 0)], None, 0));
+        // A default tab rule's own order must redraw the boxes too.
+        assert_ne!(base, desk_revision(1, 2, &[CategoryRule { sort: 2, ..rule("Docs", 0) }], None, 0));
+        assert_ne!(base, desk_revision(1, 2, &[CategoryRule { sort_reverse: true, ..rule("Docs", 0) }], None, 0));
         // The minute only counts when an age rule asks for it.
         let aged = desk_revision(1, 2, &rules, Some(100), 0);
         assert_ne!(base, aged);
