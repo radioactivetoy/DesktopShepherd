@@ -473,8 +473,8 @@ fn paint_gradient_border(painter: &egui::Painter, fence: &Fence, rect: Rect, sca
     painter.add(egui::Shape::mesh(mesh));
 }
 
-/// The "glass" edge, drawn like the cut edge of a pane of crystal: a hairline of shadow on the very
-/// outside (so the pane separates from what is behind it), a thin bright specular line just inside
+/// The "glass" edge, drawn like the cut edge of a pane of crystal: a clear hairline on the very
+/// outside (so the line keeps a smooth edge), a thin bright specular line just inside
 /// it, and a short soft glow that fades into the glass. The light comes from the top left, with a
 /// weaker reflection from the bottom right; how bright a point is depends on which way the edge
 /// faces there (so corners catch the light as a curve, not as a straight gradient), and a faint
@@ -510,7 +510,9 @@ fn paint_glass_edge(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f
         }
         first
     };
-    let shadow = Color32::from_black_alpha((150.0 * strength) as u8);
+    // No dark outline: it read as a black border on light wallpapers. The outer hairline band stays
+    // clear, so the bright line starts a little inside the window edge and keeps its smooth edge.
+    let shadow = Color32::TRANSPARENT;
     let spec = |i: usize, k: f32| {
         let l = light(r1[i], r2[i]);
         Color32::from_rgba_unmultiplied(lr, lg, lb, (255.0 * strength * l * k).round().clamp(0.0, 255.0) as u8)
