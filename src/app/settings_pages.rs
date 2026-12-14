@@ -1206,17 +1206,14 @@ pub(super) fn rules_editor(ui: &mut egui::Ui, salt: &str, rules: &mut Vec<crate:
                 dirty = true;
             }
             dirty |= ui.add_sized([140.0, 26.0], egui::TextEdit::singleline(&mut r.pattern).hint_text(t("name: *invoice*"))).changed();
-            ui.label(t("changed in last"));
-            dirty |= ui.add(egui::DragValue::new(&mut r.days).range(0..=3650).suffix(t(" days"))).on_hover_text(t("0 = any age")).changed();
-            if ui.small_button(t("Remove")).clicked() {
-                remove = Some(i);
-            }
         });
-        // Second line: where a shortcut points, size range, files or folders.
+        // Second line: age, size range, files or folders. Kept short enough not to wrap, so a
+        // word never ends up on another line than its value.
         let more = ui.horizontal_wrapped(|ui| {
             ui.add_space(22.0);
-            ui.label(t("shortcut points to"));
-            dirty |= ui.add_sized([150.0, 24.0], egui::TextEdit::singleline(&mut r.target).hint_text(t("e.g. steamapps"))).on_hover_text(t("Part of the path the shortcut opens, or a pattern with * and ?")).changed();
+            ui.label(t("changed in last"));
+            dirty |= ui.add(egui::DragValue::new(&mut r.days).range(0..=3650).suffix(t(" days"))).on_hover_text(t("0 = any age")).changed();
+            ui.add_space(10.0);
             ui.label(t("size from"));
             dirty |= ui.add(egui::DragValue::new(&mut r.min_mb).range(0..=1_000_000).suffix(" MB")).on_hover_text(t("0 = no limit")).changed();
             ui.label(t("to"));
@@ -1232,7 +1229,17 @@ pub(super) fn rules_editor(ui: &mut egui::Ui, salt: &str, rules: &mut Vec<crate:
                 }
             });
         });
-        rects.push(row.response.rect.union(more.response.rect));
+        // Third line: where a shortcut points, and remove.
+        let last = ui.horizontal_wrapped(|ui| {
+            ui.add_space(22.0);
+            ui.label(t("shortcut points to"));
+            dirty |= ui.add_sized([150.0, 24.0], egui::TextEdit::singleline(&mut r.target).hint_text(t("e.g. steamapps"))).on_hover_text(t("Part of the path the shortcut opens, or a pattern with * and ?")).changed();
+            ui.add_space(10.0);
+            if ui.small_button(t("Remove")).clicked() {
+                remove = Some(i);
+            }
+        });
+        rects.push(row.response.rect.union(more.response.rect).union(last.response.rect));
         if let Some(p) = preview.get(i) {
             let text = match p.count {
                 0 => t("Takes nothing now").to_string(),
