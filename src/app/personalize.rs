@@ -122,9 +122,9 @@ pub(super) enum PTab {
     Kinds,
 }
 
-/// Top bar of the Personalize window: pick a built-in or saved look for this box, save the current one under a
+/// The Looks page of the Personalize window: pick a built-in or saved look for this box, save the current one under a
 /// name, delete one of the person's own. Returns true if the box's look changed or presets changed.
-fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::model::LookPreset>, actions: &mut Vec<Act>, settings: &mut crate::model::Settings, page: bool) -> bool {
+fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::model::LookPreset>, actions: &mut Vec<Act>, settings: &mut crate::model::Settings) -> bool {
     use crate::model::{builtin_look_presets, LookPreset, MAX_LOOK_PRESETS};
     let mut dirty = false;
     let builtin = builtin_look_presets();
@@ -142,7 +142,6 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
     let mut saving: bool = ui.data(|d| d.get_temp(save_id)).unwrap_or(false);
     let mut name: String = ui.data(|d| d.get_temp(name_id)).unwrap_or_default();
     let mut confirm_del: bool = ui.data(|d| d.get_temp(del_id)).unwrap_or(false);
-    let custom: bool = ui.data(|d| d.get_temp(custom_id)).unwrap_or(false);
     let mut base: Option<usize> = ui.data(|d| d.get_temp(base_id));
     let mut confirm_over: Option<String> = ui.data(|d| d.get_temp(over_id));
     if base.map(|b| b >= builtin.len() + presets.len()).unwrap_or(false) {
@@ -157,12 +156,6 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
             None => presets.get(i - crate::model::BUILTIN_LOOK_NAMES.len()).map(|p| p.name.clone()).unwrap_or_default(),
         }
     }
-    let page_mode = page;
-        let shown = sel.map(|i| entry_name(presets, i)).unwrap_or_else(|| match (custom, base) {
-            (true, Some(b)) => tf("{} (changed)", &[&entry_name(presets, b)]),
-            (true, None) => t("Custom look").to_string(),
-            _ => t("Choose a look…").to_string(),
-        });
         let mut picked: Option<usize> = None;
         let mut renaming: bool = ui.data(|d| d.get_temp(egui::Id::new("preset-renaming"))).unwrap_or(false);
         let mut new_name: String = ui.data(|d| d.get_temp(egui::Id::new("preset-new-name"))).unwrap_or_default();
@@ -254,18 +247,7 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
                 }
             }
         };
-        if page_mode {
-            cards(ui);
-        } else {
-            ui.horizontal_wrapped(|ui| {
-                ui.add_space(12.0);
-                ui.label(egui::RichText::new(t("Presets")).size(14.0).color(crate::theme::text()));
-                // The looks themselves are on their own page (first entry of the list on the left).
-                if ui.button(format!("{shown}  ›")).on_hover_text(t("Show all looks")).clicked() {
-                    ui.data_mut(|d| d.insert_temp(egui::Id::new("personalize-goto-looks"), true));
-                }
-            });
-        }
+        cards(ui);
     if let Some(i) = picked {
         apply_look_entry(fence, &builtin, presets, i, settings.look_keep_title_icon, settings.look_keep_title_pos);
         sel = Some(i);
@@ -313,9 +295,8 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
         d.insert_temp(egui::Id::new("preset-renaming"), renaming);
         d.insert_temp(egui::Id::new("preset-new-name"), new_name);
     });
-    if !page_mode {
+    {
     ui.horizontal_wrapped(|ui| {
-        ui.add_space(12.0);
         if ui.button(t("Save as preset…")).clicked() {
             saving = true;
             confirm_del = false;
@@ -335,7 +316,7 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
         }
     });
     }
-    if saving && !page_mode {
+    if saving {
         ui.horizontal_wrapped(|ui| {
             ui.add_space(12.0);
             ui.add(egui::TextEdit::singleline(&mut name).desired_width(170.0).min_size(Vec2::new(170.0, button_height(ui))).vertical_align(egui::Align::Center).hint_text(t("Name of the preset")));
@@ -902,8 +883,6 @@ impl DeskApp {
                     if armed {
                         ui.label(egui::RichText::new(t("Press Esc again to undo your changes, or click Done to keep them.")).size(12.5).color(Color32::from_rgb(230, 170, 60)));
                     }
-                    ui.add_space(4.0);
-                    dirty |= presets_row(ui, fence, presets, actions, settings, false);
                 });
                 // The list of categories (only those that apply to this box).
                 let has_widget_settings = widget_kind.map(|k| (k.make)().has_settings()).unwrap_or(false);
@@ -914,10 +893,6 @@ impl DeskApp {
                     PTab::Kinds => kind_tab_ok,
                     _ => true,
                 };
-                // The "Presets" button in the top bar opens the Looks page.
-                if pctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::new("personalize-goto-looks"))).unwrap_or(false) {
-                    tab = PTab::Looks;
-                }
                 if !applies(tab) {
                     tab = PTab::Colour;
                 }
@@ -964,11 +939,7 @@ impl DeskApp {
                             (PTab::Looks, _, _) => {
                                 ui.spacing_mut().item_spacing.y = 8.0;
                                 ui.label(egui::RichText::new(t("Pick a look for this box. Make one the default for new boxes, or give this look to every box.")).color(crate::theme::faint()).size(12.0));
-                                dirty |= presets_row(ui, fence, presets, actions, settings, true);
-                                ui.add_space(6.0);
-                                if ui.button(t("Apply this look to all boxes")).on_hover_text(t("Gives every other box the look of this one")).clicked() {
-                                    actions.push(Act::ApplyLookToAll(fence.id));
-                                }
+                                dirty |= presets_row(ui, fence, presets, actions, settings);
                             }
                             (PTab::Kinds, _, _) if kind_tab_ok => {
                                 ui.spacing_mut().item_spacing.y = 8.0;
