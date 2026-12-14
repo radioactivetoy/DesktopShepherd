@@ -1225,6 +1225,21 @@ fn set_icons_window(visible: bool) {
 }
 
 /// A window's rectangle on screen, in pixels: left, top, right, bottom.
+/// Whether the window is shown (not hidden, not on another page).
+pub fn window_visible(hwnd: isize) -> bool {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+        IsWindowVisible(HWND(hwnd as *mut _)).as_bool()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = hwnd;
+        false
+    }
+}
+
 pub fn window_rect_px(hwnd: isize) -> Option<[i32; 4]> {
     #[cfg(windows)]
     unsafe {

@@ -52,7 +52,7 @@ pub(super) fn fence_window(
         let tab_count = if fence.widget.is_some() { 1 } else { tabs.len() };
         let mut a = fv::areas_x(fence, showing_full, rect, tab_count, 1.0);
 
-        if title_bar(ctx, ui, &painter, fence, st, a.title, tabs, showing_full, pointer_inside, current, ppp) {
+        if title_bar(ctx, ui, &painter, fence, st, a.title, tabs, showing_full, pointer_inside, current, ppp, actions) {
             dirty = true;
         }
         if rename_box_or_tab(ui, fence, st, rect) {
@@ -727,6 +727,7 @@ fn title_bar(
     pointer_inside: bool,
     current: Rect,
     ppp: f32,
+    actions: &mut Vec<Act>,
 ) -> bool {
     let mut dirty = false;
     let screen = current;
@@ -752,6 +753,12 @@ fn title_bar(
     }
     if title.drag_stopped() {
         st.drag = None;
+        // Dropped on another box's title: the two become one group (names in a strip on top).
+        if st.move_group.is_empty() {
+            if let Some(other) = box_under_cursor(st, fence.id) {
+                actions.push(Act::GroupWith { keep: other, join: fence.id });
+            }
+        }
         // Boxes that moved along: their new places are remembered like the dragged box's own.
         for id in std::mem::take(&mut st.move_group) {
             st.moved_by_person.insert(id);
@@ -777,6 +784,22 @@ fn title_bar(
     let item_count = if fence.widget.is_some() { None } else { Some(tabs.iter().map(|t| t.1.len()).sum::<usize>()) };
     fv::paint_title_x(painter, fence, showing_full, title_rect, 1.0, title.hovered(), pointer_inside, item_count, fv::tabs_in_title_row(fence, tabs.len()));
     dirty
+}
+
+/// The other shown box whose title strip the mouse is on (a box was just dropped there).
+fn box_under_cursor(st: &UiState, own: u64) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        let c = desktop::cursor_points(1.0)?;
+        let boxes: Vec<(u64, [i32; 4])> = st.hwnds.iter().filter(|(id, h)| **id != own && desktop::window_visible(**h)).filter_map(|(id, h)| desktop::window_rect_px(*h).map(|r| (*id, r))).collect();
+        let strip = (40.0 * desktop::system_scale()).round() as i32;
+        crate::app::fence_logic::title_drop_target((c.x as i32, c.y as i32), &boxes, own, strip)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (st, own);
+        None
+    }
 }
 
 /// Renaming box or tab (the name field over the title). Returns true when a name changed.
@@ -1022,7 +1045,7 @@ fn group_row(ctx: &egui::Context, ui: &mut egui::Ui, id: u64, (tab_style, dots):
         if r.max.x > row.max.x {
             break; // no room for more names
         }
-        let resp = ui.interact(r, ui.id().with(("group-name", id, *mid)), Sense::click());
+        let resp = ui.interact(r, ui.id().with(("group-name", id, *mid)), Sense::click_and_drag());
         let p = ui.painter();
         let radius = if tab_style == 2 { (r.height() / 2.0) as u8 } else { 5 };
         if tab_style > 0 && is_active {
@@ -1037,6 +1060,15 @@ fn group_row(ctx: &egui::Context, ui: &mut egui::Ui, id: u64, (tab_style, dots):
         }
         if resp.clicked() && !is_active {
             actions.push(Act::GroupSelect(*mid));
+        }
+        // Dragging a name off the strip takes that box out of the group.
+        if resp.drag_stopped() {
+            if let Some(p) = ctx.input(|i| i.pointer.latest_pos()) {
+                let size = ctx.screen_rect().size();
+                if crate::app::fence_logic::dragged_out_of_strip((p.x, p.y), (size.x, size.y), row.min.y) {
+                    actions.push(Act::Ungroup(*mid));
+                }
+            }
         }
         x = r.max.x + 2.0;
     }
