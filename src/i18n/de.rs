@@ -490,6 +490,7 @@ pub(super) static DE: &[(&str, &str)] = &[
     ("{} volume {} %", "{}-Lautstärke {} %"),
     ("Accent border", "Akzentrahmen"),
     ("Accent colour", "Akzentfarbe"),
+    ("Grain texture", "Körnung"),
     ("Align", "Ausrichten"),
     ("Always", "Immer"),
     ("Band", "Band"),

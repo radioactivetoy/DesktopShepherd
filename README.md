@@ -186,7 +186,7 @@ menu under **"Widget settings..."**.
   Wallpaper colours, Dark card, Acrylic...) shown as small pictures at the top of Personalize; one click applies it.
 - **Acrylic look:** the glass shows your wallpaper softly blurred, like Windows' acrylic. It is
   made once per wallpaper and kept, so it costs a few MB and no CPU. Turn it on per box in
-  Effects ("Blurred wallpaper (acrylic)").
+  Effects ("Blurred wallpaper (acrylic)"); the optional "Grain texture" adds a fine grain.
 - **Widget title icons:** a small icon next to a widget's title, chosen in the widget settings.
 - **Picture behind the icons:** Personalize > Background picture. Choose a PNG or JPEG, say how
   dark it should be and whether to soften it; the text turns dark or light to stay readable.

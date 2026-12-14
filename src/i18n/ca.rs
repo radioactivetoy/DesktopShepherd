@@ -490,6 +490,7 @@ pub(super) static CA: &[(&str, &str)] = &[
     ("{} volume {} %", "Volum de {}: {} %"),
     ("Accent border", "Vora d'accent"),
     ("Accent colour", "Color d'accent"),
+    ("Grain texture", "Textura de gra"),
     ("Align", "Alinea"),
     ("Always", "Sempre"),
     ("Band", "Banda"),

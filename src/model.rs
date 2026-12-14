@@ -164,8 +164,10 @@ pub struct Fence {
     pub title_caps: bool,
     /// A colour fade over the box (None = off).
     pub gradient: Option<Gradient>,
-    /// Old "Grain texture" switch: no longer drawn or shown, kept so saved layouts still load.
+    /// Faint acrylic noise over the box.
     pub texture: bool,
+    /// How strong the grain is, 0..100 (default 30).
+    pub texture_strength: u8,
     /// While the mouse is over the box: brighter border and stronger drop shadow.
     pub hover_lift: bool,
     /// Border in Windows' accent colour: 0 off, 1 always, 2 only while hovered.
@@ -419,6 +421,7 @@ impl Default for Fence {
             title_caps: false,
             gradient: None,
             texture: false,
+            texture_strength: 30,
             hover_lift: false,
             accent_border: 0,
             name_backing: false,
@@ -484,6 +487,7 @@ impl Fence {
         self.title_caps = o.title_caps;
         self.gradient = o.gradient.clone();
         self.texture = o.texture;
+        self.texture_strength = o.texture_strength;
         self.hover_lift = o.hover_lift;
         self.accent_border = o.accent_border;
         self.name_backing = o.name_backing;
@@ -843,7 +847,8 @@ pub fn builtin_look_presets() -> Vec<LookPreset> {
         ..base.clone()
     };
     // Like Windows acrylic: the desktop behind blurred as much as Windows' backdrop allows, a dark
-    // smoky tint over it (light enough to let the blurred colours show).
+    // smoky tint over it (light enough to let the blurred colours show). The grain is off by
+    // default: on a smooth blur it reads as speckle; the "Grain texture" switch adds it.
     let acrylic = Fence {
         color: [22, 24, 32],
         alpha: 130,
@@ -1535,6 +1540,7 @@ mod move_tests {
         src.title_caps = !src.title_caps;
         src.gradient = Some(Gradient { color2: [9, 9, 9], alpha2: 99, angle: 2 });
         src.texture = !src.texture;
+        src.texture_strength = 77;
         src.hover_lift = !src.hover_lift;
         src.accent_border = 2;
         src.name_backing = !src.name_backing;
