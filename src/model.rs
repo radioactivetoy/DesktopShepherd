@@ -166,7 +166,7 @@ pub struct Fence {
     pub gradient: Option<Gradient>,
     /// Faint acrylic noise over the box.
     pub texture: bool,
-    /// How strong the grain is, 0..100 (default 30).
+    /// How strong the grain is, 0..100 (default 10).
     pub texture_strength: u8,
     /// While the mouse is over the box: brighter border and stronger drop shadow.
     pub hover_lift: bool,
@@ -421,7 +421,7 @@ impl Default for Fence {
             title_caps: false,
             gradient: None,
             texture: false,
-            texture_strength: 30,
+            texture_strength: 10,
             hover_lift: false,
             accent_border: 0,
             name_backing: false,
