@@ -916,6 +916,10 @@ fn tab_icons(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
         ui.add_space(14.0);
         dirty |= ui.checkbox(&mut fence.show_captions, t("Show names under the icons")).changed();
     });
+    ui.horizontal(|ui| {
+        ui.add_space(14.0);
+        dirty |= ui.checkbox(&mut fence.previews, t("Previews instead of icons")).on_hover_text(t("Pictures, PDFs, videos and documents show a small preview of their content (loaded in the background; uses a little more memory)")).changed();
+    });
     let is = format!("{}", fence.icon_size);
     dirty |= slider_row(ui, t("Size"), is, &mut |ui| ui.add(egui::Slider::new(&mut fence.icon_size, 16..=128).step_by(4.0).show_value(false)).changed());
     let sp = if fence.icon_spacing <= 0.0 { t("auto").to_string() } else { format!("{}", fence.icon_spacing.round()) };

@@ -779,4 +779,6 @@ pub(super) static CA: &[(&str, &str)] = &[
     ("Save snapshot", "Desa la instantània"),
     ("Hide when empty", "Amaga si és buida"),
     ("The box disappears while it holds nothing, and comes back when something arrives", "La caixa desapareix mentre no té res i torna quan arriba alguna cosa"),
+    ("Previews instead of icons", "Previsualitzacions en lloc d'icones"),
+    ("Pictures, PDFs, videos and documents show a small preview of their content (loaded in the background; uses a little more memory)", "Imatges, PDF, vídeos i documents mostren una petita previsualització del contingut (es carrega en segon pla; fa servir una mica més de memòria)"),
 ];

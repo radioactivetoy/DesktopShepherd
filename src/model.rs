@@ -187,6 +187,10 @@ pub struct Fence {
     /// The box hides itself while it holds nothing (and shows again when something arrives).
     #[serde(default)]
     pub hide_when_empty: bool,
+    /// Show Windows' preview picture (picture, PDF, video, document...) instead of the file's icon
+    /// where there is one. Off by default (previews cost a little memory and loading time).
+    #[serde(default)]
+    pub previews: bool,
     /// How the items are laid out: 0 icons, 1 details (a row per item: name, date modified, size).
     pub view: u8,
     /// Group the items under headings: 0 none, 1 type, 2 date modified, 3 name, 4 size.
@@ -463,6 +467,7 @@ impl Default for Fence {
             categories: None,
             kind_tabs: false,
             hide_when_empty: false,
+            previews: false,
             view: 0,
             group_by: 0,
             bg_image: None,

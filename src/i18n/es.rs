@@ -779,4 +779,6 @@ pub(super) static ES: &[(&str, &str)] = &[
     ("Save snapshot", "Guardar instantánea"),
     ("Hide when empty", "Ocultar si está vacía"),
     ("The box disappears while it holds nothing, and comes back when something arrives", "La caja desaparece mientras no tiene nada y vuelve cuando llega algo"),
+    ("Previews instead of icons", "Vistas previas en lugar de iconos"),
+    ("Pictures, PDFs, videos and documents show a small preview of their content (loaded in the background; uses a little more memory)", "Imágenes, PDF, vídeos y documentos muestran una pequeña vista previa de su contenido (se carga en segundo plano; usa algo más de memoria)"),
 ];

@@ -449,7 +449,7 @@ pub fn paint_row(painter: &egui::Painter, icons: &mut IconCache, item: &DeskItem
     let tint = if style.calm && !hot && !selected { Color32::from_rgba_unmultiplied(200, 200, 200, 210) } else { Color32::WHITE };
     let tint = if item.hidden { tint.gamma_multiply(0.5) } else { tint };
     let px = (icon / scale.max(0.01) * painter.ctx().pixels_per_point()).round() as u32;
-    match icons.get(&item.path, px) {
+    match if style.previews { icons.get_preview(&item.path, px) } else { icons.get(&item.path, px) } {
         Some(tex) => {
             painter.image(tex, icon_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tint);
         }

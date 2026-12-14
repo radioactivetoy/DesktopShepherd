@@ -67,6 +67,8 @@ pub struct TextStyle {
     pub name_alpha: f32,
     /// Names go to the right of the icon instead of under it.
     pub name_right: bool,
+    /// Windows' preview pictures instead of icons (`Fence.previews`).
+    pub previews: bool,
 }
 
 pub fn text_style(fence: &Fence) -> TextStyle {
@@ -78,6 +80,7 @@ pub fn text_style(fence: &Fence) -> TextStyle {
         lines: fence.caption_lines.clamp(1, 3) as usize,
         name_alpha: (fence.name_alpha.clamp(20, 100) as f32) / 100.0,
         name_right: fence.caption_pos == 1,
+        previews: fence.previews,
     }
 }
 
@@ -1100,7 +1103,7 @@ pub fn paint_item(painter: &egui::Painter, icons: &mut IconCache, item: &DeskIte
     let tint = if item.hidden { tint.gamma_multiply(0.5) } else { tint };
     // In real pixels at the box's own size (the layout preview reuses the boxes' icons).
     let px = (icon / scale.max(0.01) * painter.ctx().pixels_per_point()).round() as u32;
-    match icons.get(&item.path, px) {
+    match if style.previews { icons.get_preview(&item.path, px) } else { icons.get(&item.path, px) } {
         Some(tex) => {
             painter.image(tex, draw_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tint);
         }
