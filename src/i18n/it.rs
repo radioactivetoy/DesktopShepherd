@@ -779,4 +779,5 @@ pub(super) static IT: &[(&str, &str)] = &[
     ("Colours", "Colori"),
     ("Search and shortcuts", "Ricerca e scorciatoie"),
     ("Fade strength and delay", "Intensità e ritardo della dissolvenza"),
+    ("Bright edge", "Bordo luminoso"),
 ];

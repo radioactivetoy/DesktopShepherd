@@ -822,7 +822,7 @@ impl LookPreset {
 }
 
 /// The looks that come with the program (not saved in the layout, can't be deleted).
-pub const BUILTIN_LOOK_NAMES: [&str; 13] = [
+pub const BUILTIN_LOOK_NAMES: [&str; 14] = [
     "Glass",
     "Solid dark",
     "Minimal",
@@ -836,6 +836,7 @@ pub const BUILTIN_LOOK_NAMES: [&str; 13] = [
     "Glow edge",
     "Dark card",
     "Acrylic",
+    "Bright edge",
 ];
 
 pub fn builtin_look_presets() -> Vec<LookPreset> {
@@ -942,9 +943,22 @@ pub fn builtin_look_presets() -> Vec<LookPreset> {
         border_color: [255, 255, 255, 40],
         border_width: 1.0,
         texture: false,
+        ..base.clone()
+    };
+    // Frosted pale glass with a lit, translucent rim (brightest at the top left) and dark text.
+    let bright_edge = Fence {
+        color: [226, 244, 250],
+        alpha: 85,
+        blur: 30,
+        corner: 16.0,
+        border_color: [255, 255, 255, 255],
+        border_width: 1.5,
+        border_style: 4,
+        text_color: [18, 40, 48],
+        text_shadow: false,
         ..base
     };
-    [glass, solid_dark, minimal, light_frost, accent, paper, neon, soft_shadow, wallpaper, blueprint, glow_edge, dark_card, acrylic]
+    [glass, solid_dark, minimal, light_frost, accent, paper, neon, soft_shadow, wallpaper, blueprint, glow_edge, dark_card, acrylic, bright_edge]
         .into_iter()
         .zip(BUILTIN_LOOK_NAMES)
         .map(|(f, n)| LookPreset::from_fence(n, &f))

@@ -779,4 +779,5 @@ pub(super) static DE: &[(&str, &str)] = &[
     ("Colours", "Farben"),
     ("Search and shortcuts", "Suche und Tastenkürzel"),
     ("Fade strength and delay", "Stärke und Verzögerung des Ausblendens"),
+    ("Bright edge", "Heller Rand"),
 ];

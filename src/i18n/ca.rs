@@ -779,4 +779,5 @@ pub(super) static CA: &[(&str, &str)] = &[
     ("Colours", "Colors"),
     ("Search and shortcuts", "Cerca i dreceres"),
     ("Fade strength and delay", "Intensitat i retard de l'esvaïment"),
+    ("Bright edge", "Vora brillant"),
 ];

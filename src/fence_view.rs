@@ -379,6 +379,7 @@ pub fn paint_border(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f
         }
     }
     match fence.border_style {
+        4 => paint_glass_edge(painter, fence, rect, scale, w, stroke.color),
         1 | 2 => {
             // A closed path along the middle of the line (the stroke sits inside the edge).
             let path_rect = rect.shrink(w / 2.0);
@@ -433,6 +434,50 @@ fn paint_gradient_border(painter: &egui::Painter, fence: &Fence, rect: Rect, sca
         let jn = (j + 1) % n;
         mesh.add_triangle(j, jn, n + j);
         mesh.add_triangle(jn, n + jn, n + j);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// The "glass" edge: a light, translucent rim that is brightest along the top and left (as if lit
+/// from above), with a soft bright band just inside it, like the thick edge of a pane of glass.
+/// It adds light over whatever the box shows there; the frosted glass itself comes from the box.
+fn paint_glass_edge(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f32, width: f32, base: Color32) {
+    const N: usize = 10;
+    let radii = scaled_radii(fence, scale);
+    let rim = width.max(1.5 * scale);
+    let band = rim + 7.0 * scale;
+    let limit = rect.width().min(rect.height()) / 2.0;
+    let rings = [glow_ring(rect, radii, 0.0, N), glow_ring(rect, radii, rim.min(limit), N), glow_ring(rect, radii, band.min(limit), N)];
+    // Light colours only: the border colour pushed towards white.
+    let [r0, g0, b0, a0] = base.to_srgba_unmultiplied();
+    let mix = |c: u8| (c as f32 + (255.0 - c as f32) * 0.6).round() as u8;
+    let (lr, lg, lb) = (mix(r0), mix(g0), mix(b0));
+    let strength = (a0 as f32 / 255.0).clamp(0.55, 1.0);
+    // How lit a point is: 1 at the top left, fading towards the bottom right.
+    let lit = |p: Pos2| {
+        let ty = ((p.y - rect.min.y) / rect.height().max(1.0)).clamp(0.0, 1.0);
+        let tx = ((p.x - rect.min.x) / rect.width().max(1.0)).clamp(0.0, 1.0);
+        (1.0 - 0.65 * ty - 0.2 * tx).clamp(0.2, 1.0)
+    };
+    let colour = |p: Pos2, peak: f32| Color32::from_rgba_unmultiplied(lr, lg, lb, (peak * strength * lit(p)).round().clamp(0.0, 255.0) as u8);
+    let n = rings[0].len() as u32;
+    let mut mesh = egui::Mesh::default();
+    for p in &rings[0] {
+        mesh.colored_vertex(*p, colour(*p, 235.0));
+    }
+    for p in &rings[1] {
+        mesh.colored_vertex(*p, colour(*p, 150.0));
+    }
+    for p in &rings[2] {
+        mesh.colored_vertex(*p, Color32::TRANSPARENT);
+    }
+    for ring in 0..2u32 {
+        let (a, b) = (ring * n, (ring + 1) * n);
+        for j in 0..n {
+            let jn = (j + 1) % n;
+            mesh.add_triangle(a + j, a + jn, b + j);
+            mesh.add_triangle(a + jn, b + jn, b + j);
+        }
     }
     painter.add(egui::Shape::mesh(mesh));
 }
