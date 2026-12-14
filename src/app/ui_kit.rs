@@ -330,12 +330,16 @@ pub(super) fn look_card(ui: &mut egui::Ui, look: &Fence, name: &str, selected: b
     crate::ink::set_night(0);
     crate::ink::set_accent(None);
     // Adaptive text: dark ink when the box, as it lies over the wallpaper, is bright.
+    let (title_ink, body_ink);
     {
         let a = f.alpha as f32 / 255.0;
         let t0 = if f.wallpaper_tint { [avg[0] / 2, avg[1] / 2, avg[2] / 2] } else { f.color };
         let lum = (0..3).map(|c| (t0[c] as f32 * a + avg[c] as f32 * (1.0 - a)) * [0.2126, 0.7152, 0.0722][c]).sum::<f32>() / 255.0;
-        // A raised look adds light (bevel and sheen) along the top, where the title is.
-        crate::ink::set(lum + if f.raised { 0.2 } else { 0.0 } > 0.5);
+        // A raised look adds light (bevel and sheen) along the top, where the title is; the icon names
+        // lower down see the plain backdrop.
+        title_ink = lum + if f.raised { 0.2 } else { 0.0 } > 0.5;
+        body_ink = lum > 0.5;
+        crate::ink::set(title_ink);
     }
     let cr = fv::corner_cr(&f, scale, 0.0);
     let uv_of = |q: Pos2| Pos2::new(crop.min.x + (q.x - pic.min.x) / pic.width() * crop.width(), crop.min.y + (q.y - pic.min.y) / pic.height() * crop.height());
@@ -369,6 +373,7 @@ pub(super) fn look_card(ui: &mut egui::Ui, look: &Fence, name: &str, selected: b
     // Title and three icons with names.
     let a = fv::areas(&f, bx, 1, scale);
     fv::paint_title_x(&p, &f, true, a.title, scale, false, false, None, false);
+    crate::ink::set(body_ink);
     let style = fv::text_style(&f);
     let cell_w = (a.content.width() / 3.0).max(1.0);
     let icon = (f.icon_size as f32 * scale).min(cell_w * 0.62).min(a.content.height() * 0.5).max(10.0);

@@ -815,4 +815,7 @@ pub(super) static CA: &[(&str, &str)] = &[
     ("Add search", "Afegeix cerca"),
     ("Smart box", "Caixa intel·ligent"),
     ("Takes 1 item now", "Ara pren 1 element"),
+    ("Show all looks", "Mostra tots els aspectes"),
+    ("Pick a look for this box. Make one the default for new boxes, or give this look to every box.", "Tria un aspecte per a aquesta caixa. Pots fer-ne un el predeterminat per a les caixes noves, o donar aquest aspecte a totes les caixes."),
+    ("Looks", "Aspectes"),
 ];

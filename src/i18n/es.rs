@@ -815,4 +815,7 @@ pub(super) static ES: &[(&str, &str)] = &[
     ("Add search", "Añadir búsqueda"),
     ("Smart box", "Caja inteligente"),
     ("Takes 1 item now", "Ahora recoge 1 elemento"),
+    ("Show all looks", "Ver todos los aspectos"),
+    ("Pick a look for this box. Make one the default for new boxes, or give this look to every box.", "Elige un aspecto para esta caja. Puedes hacer uno el predeterminado para las cajas nuevas, o dar este aspecto a todas las cajas."),
+    ("Looks", "Aspectos"),
 ];

@@ -446,6 +446,10 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             DefWindowProcW(h, m, wp, lp)
         }
         WM_MOUSEACTIVATE => {
+            // A click on a box brings it in front of the other boxes (never in front of programs).
+            if shared.lock().map(|s| s.is_box).unwrap_or(false) {
+                crate::desktop::raise_above_boxes(h.0 as isize);
+            }
             // Part of the desktop: clicking a box does not bring it in front of apps.
             if shared.lock().map(|s| s.no_activate).unwrap_or(true) {
                 LRESULT(MA_NOACTIVATE as isize)
