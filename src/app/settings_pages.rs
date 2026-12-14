@@ -1175,6 +1175,12 @@ struct RuleDrag(usize, egui::Id);
 /// file types, name pattern, age and Remove. Returns true when anything changed.
 /// `items`: the desktop items these rules would sort now, to show under each rule how many it
 /// takes (with the first names on hover).
+/// One height for every control of a rule: fields, numbers, drop-downs and buttons.
+fn same_height(ui: &mut egui::Ui) {
+    ui.spacing_mut().interact_size.y = 26.0;
+    ui.spacing_mut().button_padding.y = 2.0; // the app's usual padding makes buttons taller than the fields
+}
+
 pub(super) fn rules_editor(ui: &mut egui::Ui, salt: &str, rules: &mut Vec<crate::model::CategoryRule>, items: &[&DeskItem], each: bool) -> bool {
     let mut dirty = false;
     let mut remove = None;
@@ -1184,7 +1190,7 @@ pub(super) fn rules_editor(ui: &mut egui::Ui, salt: &str, rules: &mut Vec<crate:
     let mut rects: Vec<egui::Rect> = Vec::with_capacity(rules.len());
     for (i, r) in rules.iter_mut().enumerate() {
         let row = ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().interact_size.y = 26.0; // fields, drop-downs and buttons all the same height
+            same_height(ui);
             let id = editor_id.with(i);
             ui.dnd_drag_source(id, RuleDrag(i, editor_id), |ui| {
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(18.0, 26.0), egui::Sense::hover());
@@ -1196,9 +1202,9 @@ pub(super) fn rules_editor(ui: &mut egui::Ui, salt: &str, rules: &mut Vec<crate:
             })
             .response
             .on_hover_text(t("Drag to change the order"));
-            dirty |= ui.add_sized([180.0, 26.0], egui::TextEdit::singleline(&mut r.name)).changed();
+            dirty |= ui.add_sized([180.0, 26.0], egui::TextEdit::singleline(&mut r.name).vertical_align(egui::Align::Center)).changed();
             let mut exts = r.exts.join(", ");
-            if ui.add_sized([240.0, 26.0], egui::TextEdit::singleline(&mut exts).hint_text(t("types: zip, rar, 7z"))).changed() {
+            if ui.add_sized([240.0, 26.0], egui::TextEdit::singleline(&mut exts).vertical_align(egui::Align::Center).hint_text(t("types: zip, rar, 7z"))).changed() {
                 r.exts = exts
                     .split([',', ' ', ';'])
                     .map(|e| e.trim().trim_start_matches('.').to_lowercase())
@@ -1206,12 +1212,12 @@ pub(super) fn rules_editor(ui: &mut egui::Ui, salt: &str, rules: &mut Vec<crate:
                     .collect();
                 dirty = true;
             }
-            dirty |= ui.add_sized([140.0, 26.0], egui::TextEdit::singleline(&mut r.pattern).hint_text(t("name: *invoice*"))).changed();
+            dirty |= ui.add_sized([140.0, 26.0], egui::TextEdit::singleline(&mut r.pattern).vertical_align(egui::Align::Center).hint_text(t("name: *invoice*"))).changed();
         });
         // Second line: age, size range, files or folders. Kept short enough not to wrap, so a
         // word never ends up on another line than its value.
         let more = ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().interact_size.y = 26.0;
+            same_height(ui);
             ui.add_space(22.0);
             ui.label(t("changed in last"));
             dirty |= ui.add(egui::DragValue::new(&mut r.days).range(0..=3650).suffix(t(" days"))).on_hover_text(t("0 = any age")).changed();
@@ -1233,10 +1239,10 @@ pub(super) fn rules_editor(ui: &mut egui::Ui, salt: &str, rules: &mut Vec<crate:
         });
         // Third line: where a shortcut points, and remove.
         let last = ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().interact_size.y = 26.0;
+            same_height(ui);
             ui.add_space(22.0);
             ui.label(t("shortcut points to"));
-            dirty |= ui.add_sized([150.0, 26.0], egui::TextEdit::singleline(&mut r.target).hint_text(t("e.g. steamapps"))).on_hover_text(t("Part of the path the shortcut opens, or a pattern with * and ?")).changed();
+            dirty |= ui.add_sized([150.0, 26.0], egui::TextEdit::singleline(&mut r.target).vertical_align(egui::Align::Center).hint_text(t("e.g. steamapps"))).on_hover_text(t("Part of the path the shortcut opens, or a pattern with * and ?")).changed();
             ui.add_space(10.0);
             if ui.add_sized([76.0, 26.0], egui::Button::new(t("Remove"))).clicked() {
                 remove = Some(i);
@@ -1244,7 +1250,7 @@ pub(super) fn rules_editor(ui: &mut egui::Ui, salt: &str, rules: &mut Vec<crate:
         });
         // Fourth line: the order of this search's tab.
         let order = ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().interact_size.y = 26.0;
+            same_height(ui);
             ui.add_space(22.0);
             ui.label(t("sort by"));
             let sorts = [t("like the box"), t("Name"), t("Date modified"), t("Size"), t("Type")];
