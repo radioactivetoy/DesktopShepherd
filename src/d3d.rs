@@ -51,6 +51,33 @@ pub struct Renderer {
     textures: HashMap<TextureId, Tex>,
     vbuf: Option<(ID3D11Buffer, usize)>,
     ibuf: Option<(ID3D11Buffer, usize)>,
+    /// How much of the vertex / index buffers the last frames used, so a buffer that one huge
+    /// frame made big is given back (see `Fit`).
+    vfit: Fit,
+    ifit: Fit,
+}
+
+/// Looks at the biggest need over a window of frames: when the buffer is more than 4 times that
+/// (and over 256 KB), it is dropped and made again at the size really needed.
+#[derive(Default)]
+struct Fit {
+    frames: u32,
+    peak: usize,
+}
+
+impl Fit {
+    const WINDOW: u32 = 600;
+    /// Called once per frame with the bytes needed; true when the buffer should be made smaller.
+    fn too_big(&mut self, need: usize, cap: usize) -> bool {
+        self.peak = self.peak.max(need);
+        self.frames += 1;
+        if self.frames < Self::WINDOW {
+            return false;
+        }
+        let shrink = cap > 256 * 1024 && cap > self.peak.saturating_mul(4);
+        *self = Fit::default();
+        shrink
+    }
 }
 
 fn compile(entry: PCSTR, target: PCSTR) -> Result<Vec<u8>> {
@@ -196,6 +223,8 @@ impl Renderer {
                 textures: HashMap::new(),
                 vbuf: None,
                 ibuf: None,
+                vfit: Fit::default(),
+                ifit: Fit::default(),
             })
         }
     }
@@ -432,6 +461,12 @@ impl Renderer {
             if !draws.is_empty() {
                 let mut vslot = self.vbuf.take();
                 let mut islot = self.ibuf.take();
+                if vslot.as_ref().is_some_and(|(_, cap)| self.vfit.too_big(verts.len(), *cap)) {
+                    vslot = None;
+                }
+                if islot.as_ref().is_some_and(|(_, cap)| self.ifit.too_big(idx.len() * 4, *cap)) {
+                    islot = None;
+                }
                 let vb = self.ensure_buffer(&mut vslot, verts.len(), D3D11_BIND_VERTEX_BUFFER);
                 let ib = self.ensure_buffer(&mut islot, idx.len() * 4, D3D11_BIND_INDEX_BUFFER);
                 self.vbuf = vslot;
@@ -474,5 +509,34 @@ impl Renderer {
 
     pub fn resize(&self, swapchain: &IDXGISwapChain1, w: u32, h: u32) -> Result<()> {
         unsafe { swapchain.ResizeBuffers(2, w.max(1), h.max(1), DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SWAP_CHAIN_FLAG(0)) }
+    }
+}
+
+#[cfg(test)]
+mod fit_tests {
+    use super::Fit;
+
+    #[test]
+    fn a_buffer_made_big_by_one_frame_is_given_back() {
+        let mut f = Fit::default();
+        // 599 small frames in a 2 MB buffer: not yet.
+        for _ in 0..Fit::WINDOW - 1 {
+            assert!(!f.too_big(10_000, 2 << 20));
+        }
+        assert!(f.too_big(10_000, 2 << 20));
+    }
+
+    #[test]
+    fn a_buffer_that_is_used_stays() {
+        let mut f = Fit::default();
+        for i in 0..Fit::WINDOW {
+            let need = if i == 5 { 1 << 20 } else { 1000 };
+            assert!(!f.too_big(need, 2 << 20));
+        }
+        // Small buffers are never worth remaking.
+        let mut f = Fit::default();
+        for _ in 0..Fit::WINDOW {
+            assert!(!f.too_big(10, 64 * 1024));
+        }
     }
 }

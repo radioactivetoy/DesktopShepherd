@@ -123,35 +123,65 @@ mod disk {
         Some((path, size, ColorImage { size: [w, h], pixels }))
     }
 
-    /// The whole file: every record in order (a broken tail, e.g. after a crash, is ignored).
-    fn read_records() -> Vec<(String, u32, ColorImage)> {
-        let Ok(b) = std::fs::read(file()) else { return Vec::new() };
-        let mut out = Vec::new();
-        let mut at = 0usize;
-        while at + 4 <= b.len() {
-            let len = u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]) as usize;
-            let Some(rec) = b.get(at + 4..at + 4 + len) else { break };
-            match parse(rec) {
-                Some(r) => out.push(r),
-                None => break,
+    /// Walks the file record by record, reading one at a time (the whole file is never in memory
+    /// at once: it can hold thousands of pictures). `each` gets the record's offset (of its length
+    /// prefix) and bytes, and returns false to stop. A broken tail, e.g. after a crash, ends the walk.
+    fn scan(mut each: impl FnMut(u64, &[u8]) -> bool) {
+        use std::io::Read;
+        let Ok(f) = std::fs::File::open(file()) else { return };
+        let mut r = std::io::BufReader::with_capacity(64 * 1024, f);
+        let (mut at, mut buf) = (0u64, Vec::new());
+        loop {
+            let mut l = [0u8; 4];
+            if r.read_exact(&mut l).is_err() {
+                break;
             }
-            at += 4 + len;
+            let len = u32::from_le_bytes(l) as usize;
+            if len > 1 << 24 {
+                break;
+            }
+            buf.resize(len, 0);
+            if r.read_exact(&mut buf).is_err() || !each(at, &buf) {
+                break;
+            }
+            at += 4 + len as u64;
         }
-        out
     }
 
-    /// Every saved picture, read in one go (at start, before the boxes are first drawn).
-    pub fn read_all() -> HashMap<(String, u32), ColorImage> {
+    /// Where every saved picture lies in the file (later records replace earlier ones), read at
+    /// start. Only this small index stays in memory; `read_at` fetches a picture when a box asks.
+    pub fn read_all() -> HashMap<(String, u32), (u64, u32)> {
         let mut map = HashMap::new();
         let mut pr = HashMap::new();
-        for (p, s, img) in read_records() {
-            pr.insert((p.clone(), s), fingerprint(&img));
-            map.insert((p, s), img);
-        }
+        scan(|at, rec| match parse(rec) {
+            Some((p, s, img)) => {
+                pr.insert((p.clone(), s), fingerprint(&img));
+                map.insert((p, s), (at, rec.len() as u32));
+                true
+            }
+            None => false,
+        });
         if let Ok(mut g) = prints().lock() {
             *g = pr;
         }
         map
+    }
+
+    /// One picture from its place in the file. None when the file changed meanwhile (the start-up
+    /// tidy rewrites it) and the record there is a different one: the icon then comes from Windows.
+    pub fn read_at(path: &str, size: u32, at: u64, len: u32) -> Option<ColorImage> {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut f = std::fs::File::open(file()).ok()?;
+        f.seek(SeekFrom::Start(at)).ok()?;
+        let mut l = [0u8; 4];
+        f.read_exact(&mut l).ok()?;
+        if u32::from_le_bytes(l) != len {
+            return None;
+        }
+        let mut rec = vec![0u8; len as usize];
+        f.read_exact(&mut rec).ok()?;
+        let (p, s, img) = parse(&rec)?;
+        (p == path && s == size).then_some(img)
     }
 
     /// True when this picture is the one already saved.
@@ -181,28 +211,42 @@ mod disk {
     /// Once per start, on the loader thread: drop superseded records (the file only grows by
     /// appending), and start over when too many pictures piled up.
     pub fn tidy() {
-        let recs = read_records();
-        let mut last: HashMap<(String, u32), usize> = HashMap::new();
-        for (i, (p, s, _)) in recs.iter().enumerate() {
-            last.insert((p.clone(), *s), i);
-        }
+        // Pass 1: which record is the last for each picture (no pictures kept).
+        let mut last: HashMap<(String, u32), u64> = HashMap::new();
+        let mut total = 0usize;
+        scan(|at, rec| match parse(rec) {
+            Some((p, s, _)) => {
+                last.insert((p, s), at);
+                total += 1;
+                true
+            }
+            None => false,
+        });
         if last.len() > MAX_PICTURES {
             let _ = std::fs::remove_file(file());
             return;
         }
-        if recs.len() <= last.len() + 20 {
+        if total <= last.len() + 20 {
             return;
         }
-        let mut out = Vec::new();
-        for (i, (p, s, img)) in recs.iter().enumerate() {
-            if last.get(&(p.clone(), *s)) == Some(&i) {
-                let rec = record(p, *s, img);
-                out.extend_from_slice(&(rec.len() as u32).to_le_bytes());
-                out.extend_from_slice(&rec);
-            }
-        }
+        // Pass 2: copy the records that stay, one at a time.
         let tmp = file().with_extension("tmp");
-        if std::fs::write(&tmp, out).is_ok() && std::fs::rename(&tmp, file()).is_err() {
+        let Ok(out) = std::fs::File::create(&tmp) else { return };
+        let mut out = std::io::BufWriter::new(out);
+        let keep: std::collections::HashSet<u64> = last.values().copied().collect();
+        let mut ok = true;
+        scan(|at, rec| {
+            if keep.contains(&at) {
+                ok = ok && out.write_all(&(rec.len() as u32).to_le_bytes()).is_ok() && out.write_all(rec).is_ok();
+            }
+            ok
+        });
+        if !ok || out.flush().is_err() {
+            let _ = std::fs::remove_file(&tmp);
+            return;
+        }
+        drop(out);
+        if std::fs::rename(&tmp, file()).is_err() {
             let _ = std::fs::remove_file(file());
             let _ = std::fs::rename(&tmp, file());
         }
@@ -265,8 +309,9 @@ struct Slot {
 pub struct IconCache {
     tx: Sender<Req>,
     ctx: egui::Context,
-    /// Pictures read from disk at start, handed out as the boxes ask (dropped after a while).
-    preloaded: HashMap<Key, ColorImage>,
+    /// Where the pictures saved by an earlier run lie in the cache file (only this index is kept; each
+    /// picture is read when a box asks for it; dropped after a while).
+    preloaded: HashMap<Key, (u64, u32)>,
     /// Pictures from `preloaded` asked for by `get`, turned into textures in `poll` (textures
     /// must be made with the egui context that draws them, which only `poll` is given).
     incoming: Vec<(Key, ColorImage)>,
@@ -488,7 +533,8 @@ impl IconCache {
         }
         let key = (path.to_string(), size);
         // Saved from an earlier run: show it right now, and let the loader check it later.
-        if let Some(img) = self.preloaded.remove(&(path.to_lowercase(), size)) {
+        let lower = path.to_lowercase();
+        if let Some(img) = self.preloaded.remove(&(lower.clone(), size)).and_then(|(at, len)| disk::read_at(&lower, size, at, len)) {
             // The slot stays "not loaded" until `poll` has made the texture (next frame).
             self.pending.insert(key.clone()); // so the next frame's `get` doesn't ask Windows
             self.incoming.push((key.clone(), img));
