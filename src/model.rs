@@ -160,6 +160,10 @@ pub struct Fence {
     pub show_count: bool,
     /// The title only shows while the mouse is over the box.
     pub title_on_hover: bool,
+    /// While the mouse is over the title: a rounded pill with a thin outline behind it, and a small
+    /// arrow at the right that shows the box rolls up (like PecoFence).
+    #[serde(default)]
+    pub title_hover_pill: bool,
     /// UPPERCASE title with a little letter spacing.
     pub title_caps: bool,
     /// A colour fade over the box (None = off).
@@ -448,6 +452,7 @@ impl Default for Fence {
             title_weight: 0,
             show_count: false,
             title_on_hover: false,
+            title_hover_pill: false,
             title_caps: false,
             gradient: None,
             texture: false,
@@ -540,6 +545,7 @@ impl Fence {
         self.title_weight = o.title_weight;
         self.show_count = o.show_count;
         self.title_on_hover = o.title_on_hover;
+        self.title_hover_pill = o.title_hover_pill;
         self.title_caps = o.title_caps;
         self.gradient = o.gradient.clone();
         self.texture = o.texture;
@@ -1703,6 +1709,7 @@ mod move_tests {
         src.title_weight = 1;
         src.show_count = !src.show_count;
         src.title_on_hover = !src.title_on_hover;
+        src.title_hover_pill = !src.title_hover_pill;
         src.title_caps = !src.title_caps;
         src.gradient = Some(Gradient { color2: [9, 9, 9], alpha2: 99, angle: 2, wallpaper: true });
         src.texture = !src.texture;

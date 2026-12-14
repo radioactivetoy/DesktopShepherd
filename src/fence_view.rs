@@ -880,6 +880,18 @@ pub fn paint_title_x(painter: &egui::Painter, fence: &Fence, expanded: bool, tit
     if expanded {
         paint_header(painter, fence, title, scale);
     }
+    // Optional hover style: a rounded pill with a thin outline, and an arrow showing "roll up".
+    if hovered && fence.title_hover_pill && matches!(fence.title_pos, TitlePos::Top | TitlePos::Bottom) {
+        let r = title.shrink2(Vec2::new(4.0 * scale, 2.0 * scale));
+        let radius = r.height() / 2.0;
+        painter.rect_filled(r, radius, color.linear_multiply(0.11));
+        painter.rect_stroke(r, radius, egui::Stroke::new(scale.max(1.0), color.linear_multiply(0.35)), egui::StrokeKind::Inside);
+        let (cx, cy, h) = (r.max.x - 16.0 * scale, r.center().y, 2.5 * scale);
+        let (low, high) = if fence.expanded { (h, -h) } else { (-h, h) }; // ^ when it can roll up, v when it can open
+        let stroke = egui::Stroke::new(1.6 * scale, color);
+        painter.line_segment([Pos2::new(cx - 5.0 * scale, cy + low), Pos2::new(cx, cy + high)], stroke);
+        painter.line_segment([Pos2::new(cx, cy + high), Pos2::new(cx + 5.0 * scale, cy + low)], stroke);
+    }
     let show_text = !hide_text && !(fence.title_on_hover && expanded && !box_hover);
     if show_text {
         let font = FontId::new(fence.title_size * scale, family(fence));

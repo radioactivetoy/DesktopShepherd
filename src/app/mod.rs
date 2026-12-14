@@ -39,6 +39,7 @@ mod search_ui;
 mod settings_pages;
 mod style;
 mod toasts;
+mod ui_kit;
 
 /// Ids of the program's own panel windows (box ids are small numbers, so these count down from the top).
 #[allow(dead_code)]
