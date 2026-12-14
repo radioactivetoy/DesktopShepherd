@@ -80,6 +80,14 @@ pub(super) fn color_row(ui: &mut egui::Ui, id: &str, label: &str, color: &mut Co
     changed
 }
 
+/// A small grey line of explanation under a control.
+pub(super) fn hint(ui: &mut egui::Ui, text: &str) {
+    ui.horizontal(|ui| {
+        ui.add_space(14.0);
+        ui.label(egui::RichText::new(text).size(11.5).color(crate::theme::faint()));
+    });
+}
+
 pub(super) fn heading(ui: &mut egui::Ui, text: &str) {
     ui.add_space(4.0);
     ui.horizontal(|ui| {
@@ -102,7 +110,7 @@ pub(super) fn slider_row(ui: &mut egui::Ui, label: &str, value: String, slider: 
         ui.painter().text(Pos2::new(lr.min.x, lr.center().y), egui::Align2::LEFT_CENTER, label, FontId::proportional(14.0), crate::theme::text());
         ui.spacing_mut().slider_width = slider_w;
         changed = slider(ui);
-        ui.add_sized([40.0, 30.0], egui::Label::new(egui::RichText::new(value).size(13.0).color(crate::theme::soft())).halign(Align::Max));
+        ui.add_sized([54.0, 30.0], egui::Label::new(egui::RichText::new(value).size(13.0).color(crate::theme::soft())).halign(Align::Max));
     });
     changed
 }
@@ -258,7 +266,10 @@ pub(super) fn effect_options(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
             dirty = true;
         }
         let pct = format!("{}%", (g.alpha2 as f32 / 2.55).round());
-        dirty |= slider_row(ui, t("Strength"), pct, &mut |ui| ui.add(egui::Slider::new(&mut g.alpha2, 0..=255).show_value(false)).changed());
+        dirty |= slider_row(ui, t("Fade strength"), pct, &mut |ui| ui.add(egui::Slider::new(&mut g.alpha2, 0..=255).show_value(false)).changed());
+        if fence.alpha == 0 {
+            hint(ui, t("The fade follows the box's Opacity: at 0 % it is not seen."));
+        }
         if let Some(i) = pick_row(ui, t("Direction"), &[t("Vertical"), t("Horizontal"), t("Diagonal")], g.angle as usize, 66.0) {
             g.angle = i as u8;
             dirty = true;
@@ -267,20 +278,25 @@ pub(super) fn effect_options(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
     dirty |= check_row(ui, &mut fence.texture, t("Grain texture"));
     if fence.texture {
         let pct = format!("{}%", fence.texture_strength);
-        dirty |= slider_row(ui, t("Strength"), pct, &mut |ui| ui.add(egui::Slider::new(&mut fence.texture_strength, 0..=100).show_value(false)).changed());
+        dirty |= slider_row(ui, t("Grain strength"), pct, &mut |ui| ui.add(egui::Slider::new(&mut fence.texture_strength, 0..=100).show_value(false)).changed());
     }
+    sep(ui);
+    // The three hover effects together.
+    heading(ui, t("When the mouse is over the box"));
     if let Some(i) = pick_row(ui, t("Accent border"), &[t("Off"), t("Always"), t("On hover")], fence.accent_border as usize, 60.0) {
         fence.accent_border = i as u8;
         dirty = true;
     }
     dirty |= check_row(ui, &mut fence.hover_lift, t("Lift on hover (border and drop shadow)"));
+    dirty |= check_row(ui, &mut fence.hover_glow, t("Glow on hover"));
+    sep(ui);
     // Night look: how much darker this box gets in the evening hours chosen in Settings.
     ui.horizontal(|ui| {
         ui.add_space(14.0);
         ui.label(egui::RichText::new(t("Darker in the evening")).size(14.0).color(crate::theme::text()));
     });
-    let night = format!("{}", fence.night_dim);
-    dirty |= slider_row(ui, t("Strength"), night, &mut |ui| ui.add(egui::Slider::new(&mut fence.night_dim, 0..=100).show_value(false)).changed());
+    let night = format!("{}%", fence.night_dim);
+    dirty |= slider_row(ui, t("Evening darkening"), night, &mut |ui| ui.add(egui::Slider::new(&mut fence.night_dim, 0..=100).show_value(false)).changed());
     if fence.night_dim > 0 {
         ui.horizontal(|ui| {
             ui.add_space(14.0);
@@ -328,6 +344,33 @@ pub(super) fn icon_options(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
         fence.caption_size = cs;
         dirty = true;
     }
+    if let Some(i) = pick_row(ui, t("Icon under the mouse"), &[t("Soft"), t("Underline"), t("Outline"), t("None")], fence.item_hover as usize, 66.0) {
+        fence.item_hover = i as u8;
+        dirty = true;
+    }
+    // The patch behind selected icons: the usual veil, or a colour of the person's own.
+    let [sr, sg, sb] = fence.sel_color.unwrap_or([76, 194, 255]);
+    let mut sel = Color32::from_rgb(sr, sg, sb);
+    if color_row(ui, "sel-colour", t("Selected icon colour…"), &mut sel, false) {
+        let [r, g, b, _] = sel.to_srgba_unmultiplied();
+        fence.sel_color = Some([r, g, b]);
+        dirty = true;
+    }
+    if fence.sel_color.is_some() {
+        ui.horizontal(|ui| {
+            ui.add_space(14.0);
+            if ui.button(t("Usual selection colour")).clicked() {
+                fence.sel_color = None;
+                dirty = true;
+            }
+        });
+    }
+    if let Some(i) = pick_row(ui, t("Name lines"), &["1", "2", "3"], fence.caption_lines.clamp(1, 3) as usize - 1, 40.0) {
+        fence.caption_lines = i as u8 + 1;
+        dirty = true;
+    }
+    let na = format!("{}%", fence.name_alpha);
+    dirty |= slider_row(ui, t("Name opacity"), na, &mut |ui| ui.add(egui::Slider::new(&mut fence.name_alpha, 20..=100).show_value(false)).changed());
     dirty |= check_row(ui, &mut fence.name_backing, t("Soft backing behind the names"));
     dirty |= check_row(ui, &mut fence.hover_zoom, t("Enlarge the icon under the mouse"));
     dirty |= check_row(ui, &mut fence.calm_icons, t("Calm icons (full colour on hover)"));

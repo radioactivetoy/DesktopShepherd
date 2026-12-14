@@ -24,6 +24,76 @@ fn apply_look_entry(fence: &mut Fence, builtin: &[crate::model::LookPreset], sav
     }
 }
 
+/// The look new boxes start with: the one chosen in the presets pop-up, else the program's own.
+/// The box keeps its picture, and (per the "keep" options) its title symbol and placement.
+fn reset_to_default_look(fence: &mut Fence, settings: &crate::model::Settings) {
+    let base = settings.default_look.as_deref().cloned().unwrap_or_default();
+    let keep = (fence.bg_image.clone(), fence.bg_dim, fence.bg_blur);
+    fence.copy_look_keeping(&base, settings.look_keep_title_icon, settings.look_keep_title_pos);
+    if settings.default_look.is_none() {
+        (fence.bg_image, fence.bg_dim, fence.bg_blur) = keep;
+    }
+}
+
+/// Relative luminance of an sRGB colour (the WCAG formula), 0..1.
+fn luminance([r, g, b]: [u8; 3]) -> f32 {
+    let lin = |v: u8| {
+        let c = v as f32 / 255.0;
+        if c <= 0.03928 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+}
+
+/// Contrast between two colours, 1 (none) to 21 (black on white).
+fn contrast_ratio(a: [u8; 3], b: [u8; 3]) -> f32 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// What the box's text most likely sits on: the box colour (or the wallpaper's, when it takes that)
+/// over the wallpaper's main colour behind the box (a dim blue-grey when it isn't known yet).
+fn box_backdrop(f: &Fence) -> [u8; 3] {
+    let wall = f.wall_rgb.unwrap_or([70, 74, 86]);
+    let tint = match (f.wallpaper_tint, f.wall_rgb) {
+        (true, Some([r, g, b])) => [r / 2, g / 2, b / 2],
+        _ => f.color,
+    };
+    let a = f.alpha as f32 / 255.0;
+    let mix = |t: u8, w: u8| (t as f32 * a + w as f32 * (1.0 - a)).round() as u8;
+    [mix(tint[0], wall[0]), mix(tint[1], wall[1]), mix(tint[2], wall[2])]
+}
+
+/// The colour the box's text will really have.
+fn effective_text(f: &Fence) -> [u8; 3] {
+    // Dark ink turns a light text colour dark (see `fence_view::ink_rgb`); light ink leaves it.
+    if f.text_mode == 2 && f.text_color.iter().all(|v| *v > 170) {
+        [20, 20, 20]
+    } else {
+        f.text_color
+    }
+}
+
+/// True when the text would be hard to read on this box (contrast under 3:1, the usual limit for large text).
+fn text_hard_to_read(f: &Fence) -> bool {
+    contrast_ratio(effective_text(f), box_backdrop(f)) < 3.0
+}
+
+/// Gives the text the better of light and dark for this box.
+fn make_text_readable(f: &mut Fence) {
+    let back = box_backdrop(f);
+    let (light, dark) = ([240u8, 240, 240], [20u8, 20, 20]);
+    let pick_light = contrast_ratio(light, back) >= contrast_ratio(dark, back);
+    f.text_color = if pick_light { light } else { dark };
+    // Dark ink would turn the light colour dark again.
+    if f.text_mode == 2 && pick_light {
+        f.text_mode = 1;
+    }
+}
+
 /// A small picture of a box with this look (colour, border, title line, icons, shadow) and its
 /// name under it; click to use it. Painted with the look's own colours on a neutral backdrop.
 fn look_swatch(ui: &mut egui::Ui, look: &Fence, name: &str, selected: bool, is_default: bool) -> egui::Response {
@@ -43,11 +113,47 @@ fn look_swatch(ui: &mut egui::Ui, look: &Fence, name: &str, selected: bool, is_d
         let grow = (look.shadow_size as f32 / 100.0).clamp(0.5, 2.0) * 2.5;
         p.rect_filled(bx.translate(Vec2::new(0.0, 2.5)).expand(grow), corner, Color32::from_black_alpha((60.0 * k).min(160.0) as u8));
     }
-    // Frosted glass reads as a pale veil; solid colours as they are.
+    // Frosted glass reads as a pale veil; solid colours as they are. The acrylic look (steady blurred
+    // wallpaper) shows a few soft light patches under the veil, like a blurred picture.
     if look.blur > 0 {
         p.rect_filled(bx, corner, Color32::from_white_alpha(28));
     }
+    if look.uses_wall_blur() {
+        p.rect_filled(bx, corner, Color32::from_white_alpha(22));
+        let h = bx.height();
+        for (fx, fy, fr, a) in [(0.28, 0.62, 0.33, 40u8), (0.7, 0.4, 0.26, 28), (0.5, 0.8, 0.2, 22)] {
+            p.circle_filled(Pos2::new(bx.min.x + bx.width() * fx, bx.min.y + h * fy), h * fr, Color32::from_white_alpha(a));
+        }
+    }
     p.rect_filled(bx, corner, Color32::from_rgba_unmultiplied(rgb[0], rgb[1], rgb[2], look.alpha.max(30)));
+    // The colour fade (to the bottom, or to the right) and the grain.
+    if let Some(g) = &look.gradient {
+        let k = look.alpha.max(30) as f32 / 255.0;
+        let c0 = Color32::TRANSPARENT;
+        let c1 = Color32::from_rgba_unmultiplied(g.color2[0], g.color2[1], g.color2[2], (g.alpha2 as f32 * k).round() as u8);
+        let inner = bx.shrink(1.0);
+        let (tl, tr, bl, br) = if g.angle == 0 { (c0, c0, c1, c1) } else { (c0, c1, c0, c1) };
+        let mut mesh = egui::Mesh::default();
+        mesh.colored_vertex(inner.left_top(), tl);
+        mesh.colored_vertex(inner.right_top(), tr);
+        mesh.colored_vertex(inner.right_bottom(), br);
+        mesh.colored_vertex(inner.left_bottom(), bl);
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(0, 2, 3);
+        p.add(egui::Shape::mesh(mesh));
+    }
+    if look.texture {
+        let mut seed = 12345u32;
+        for _ in 0..26 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let (fx, fy) = ((seed >> 8 & 0xFF) as f32 / 255.0, (seed >> 16 & 0xFF) as f32 / 255.0);
+            let v = if seed & 1 == 0 { 255 } else { 0 };
+            p.circle_filled(Pos2::new(bx.min.x + 3.0 + (bx.width() - 6.0) * fx, bx.min.y + 3.0 + (bx.height() - 6.0) * fy), 0.6, Color32::from_rgba_unmultiplied(v, v, v, 40 + look.texture_strength.min(100)));
+        }
+    }
+    if look.hover_glow {
+        p.rect_stroke(bx.shrink(2.0), corner, egui::Stroke::new(1.0_f32, Color32::from_white_alpha(45)), egui::StrokeKind::Inside);
+    }
     let text = Color32::from_rgb(look.text_color[0], look.text_color[1], look.text_color[2]);
     if look.raised {
         p.line_segment([bx.left_top() + Vec2::new(3.0, 1.5), bx.right_top() + Vec2::new(-3.0, 1.5)], egui::Stroke::new(1.0_f32, Color32::from_white_alpha(150)));
@@ -92,6 +198,16 @@ fn look_swatch(ui: &mut egui::Ui, look: &Fence, name: &str, selected: bool, is_d
     resp.on_hover_text(name)
 }
 
+/// Where the look picked in the presets list is remembered, per box, while Personalize is open.
+fn sel_key(box_id: u64) -> egui::Id {
+    egui::Id::new(("preset-sel", box_id))
+}
+
+/// Set once the look was changed by hand after picking one.
+fn custom_key(box_id: u64) -> egui::Id {
+    egui::Id::new(("preset-custom", box_id))
+}
+
 /// The categories of the Personalize window (the list on its left). Not saved.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum PTab {
@@ -112,7 +228,9 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
     use crate::model::{builtin_look_presets, LookPreset, MAX_LOOK_PRESETS};
     let mut dirty = false;
     let builtin = builtin_look_presets();
-    let sel_id = egui::Id::new("preset-sel");
+    // Per box: the look picked in the list (None once the person changes something by hand).
+    let sel_id = sel_key(fence.id);
+    let custom_id = custom_key(fence.id);
     let save_id = egui::Id::new("preset-saving");
     let name_id = egui::Id::new("preset-name");
     let del_id = egui::Id::new("preset-confirm-del");
@@ -121,6 +239,7 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
     let mut saving: bool = ui.data(|d| d.get_temp(save_id)).unwrap_or(false);
     let mut name: String = ui.data(|d| d.get_temp(name_id)).unwrap_or_default();
     let mut confirm_del: bool = ui.data(|d| d.get_temp(del_id)).unwrap_or(false);
+    let custom: bool = ui.data(|d| d.get_temp(custom_id)).unwrap_or(false);
     if sel.map(|s| s >= builtin.len() + presets.len()).unwrap_or(false) {
         sel = None;
     }
@@ -130,10 +249,10 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
             None => presets.get(i - crate::model::BUILTIN_LOOK_NAMES.len()).map(|p| p.name.clone()).unwrap_or_default(),
         }
     }
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.add_space(12.0);
         ui.label(egui::RichText::new(t("Presets")).size(14.0).color(crate::theme::text()));
-        let shown = sel.map(|i| entry_name(presets, i)).unwrap_or_else(|| t("Choose a look…").to_string());
+        let shown = sel.map(|i| entry_name(presets, i)).unwrap_or_else(|| if custom { t("Custom look").to_string() } else { t("Choose a look…").to_string() });
         let mut picked: Option<usize> = None;
         // One button; the looks (built-in, then the person's own) open in a pop-up of small
         // pictures, which stays open to try several and closes on a click outside it.
@@ -246,6 +365,7 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
         if let Some(i) = picked {
             apply_look_entry(fence, &builtin, presets, i, settings.look_keep_title_icon, settings.look_keep_title_pos);
             sel = Some(i);
+            ui.data_mut(|d| d.insert_temp(custom_id, false));
             dirty = true;
         }
         if let Some(k) = set_default {
@@ -291,6 +411,12 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
         if ui.button(t("Save as preset…")).clicked() {
             saving = true;
             confirm_del = false;
+        }
+        if ui.button(t("Reset to default look")).on_hover_text(t("Gives this box the look new boxes start with")).clicked() {
+            reset_to_default_look(fence, settings);
+            sel = None;
+            ui.data_mut(|d| d.insert_temp(custom_id, false));
+            dirty = true;
         }
         ui.add_space(8.0);
         if ui.button(t("Apply this look to all boxes")).on_hover_text(t("Gives every other box the look of this one")).clicked() {
@@ -386,20 +512,27 @@ fn tab_colour(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
             }
         }
     });
-    // Any colour (with its opacity), picked by hand; greyed out while the colour comes from the wallpaper.
-    let mut tint = Color32::from_rgba_unmultiplied(fence.color[0], fence.color[1], fence.color[2], fence.alpha);
-    let picked = ui.add_enabled_ui(!from_wallpaper, |ui| color_row(ui, "box-colour", t("Any colour…"), &mut tint, true)).inner;
+    // Any colour, picked by hand (the opacity has its own slider below); greyed out while the colour
+    // comes from the wallpaper.
+    let mut tint = Color32::from_rgb(fence.color[0], fence.color[1], fence.color[2]);
+    let picked = ui.add_enabled_ui(!from_wallpaper, |ui| color_row(ui, "box-colour", t("Any colour…"), &mut tint, false)).inner;
     if picked {
-        let [r, g, b, a] = tint.to_srgba_unmultiplied();
+        let [r, g, b, _] = tint.to_srgba_unmultiplied();
         fence.color = [r, g, b];
-        fence.alpha = a;
         dirty = true;
     }
     sep(ui);
     let alpha_pct = format!("{}%", (fence.alpha as f32 / 2.55).round());
     dirty |= slider_row(ui, t("Opacity"), alpha_pct, &mut |ui| ui.add(egui::Slider::new(&mut fence.alpha, 0..=255).show_value(false)).changed());
-    let blur_txt = format!("{}", fence.blur);
+    // Blur in percent; the last notch is the acrylic look (a steady blurred copy of the wallpaper).
+    let blur_txt = if fence.uses_wall_blur() { t("Acrylic").to_string() } else { format!("{}%", fence.blur as u32 * 100 / crate::model::MAX_BLUR as u32) };
     dirty |= slider_row(ui, t("Blur"), blur_txt, &mut |ui| ui.add(egui::Slider::new(&mut fence.blur, 0..=crate::model::MAX_BLUR).show_value(false)).on_hover_text(t("At the maximum, the box shows a steady frosted copy of the wallpaper (acrylic)")).changed());
+    hint(ui, t("Below 100 %: Windows blurs what is behind the box. At 100 %: a steady blurred copy of the wallpaper (acrylic)."));
+    if fence.uses_wall_blur() {
+        // Acrylic: lighter or darker wallpaper behind the tint, like Windows' own luminosity.
+        let bright = format!("{:+}", fence.blur_bright);
+        dirty |= slider_row(ui, t("Acrylic brightness"), bright, &mut |ui| ui.add(egui::Slider::new(&mut fence.blur_bright, -100..=100).show_value(false)).changed());
+    }
     // The picture behind the icons is part of the same "Background" category.
     sep(ui);
     dirty |= picture_options(ui, fence);
@@ -410,7 +543,7 @@ fn tab_colour(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
 fn tab_shape(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
     let mut dirty = false;
     let corner_txt = format!("{}", fence.corner.round());
-    dirty |= slider_row(ui, t("Corners"), corner_txt, &mut |ui| ui.add(egui::Slider::new(&mut fence.corner, 0.0..=16.0).step_by(1.0).show_value(false)).changed());
+    dirty |= slider_row(ui, t("Corners"), corner_txt, &mut |ui| ui.add(egui::Slider::new(&mut fence.corner, 0.0..=32.0).step_by(1.0).show_value(false)).changed());
     dirty |= corner_toggles(ui, fence);
     sep(ui);
     heading(ui, t("Border"));
@@ -429,6 +562,22 @@ fn tab_shape(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
         fence.border_color = border.to_srgba_unmultiplied();
         dirty = true;
     }
+    // How see-through the border is (its colour picker has the same value; this is the quick way).
+    let ba = format!("{}%", (fence.border_color[3] as f32 / 2.55).round());
+    dirty |= slider_row(ui, t("Border opacity"), ba, &mut |ui| ui.add(egui::Slider::new(&mut fence.border_color[3], 0..=255).show_value(false)).changed());
+    // A different colour while the mouse is over the box.
+    let mut own_hover = fence.border_hover_color.is_some();
+    if check_row(ui, &mut own_hover, t("Own border colour on hover")) {
+        fence.border_hover_color = if own_hover { Some(fence.border_color) } else { None };
+        dirty = true;
+    }
+    if let Some([r, g, b, a]) = fence.border_hover_color {
+        let mut c = Color32::from_rgba_unmultiplied(r, g, b, a);
+        if color_row(ui, "border-hover-colour", t("Border colour on hover…"), &mut c, true) {
+            fence.border_hover_color = Some(c.to_srgba_unmultiplied());
+            dirty = true;
+        }
+    }
     dirty
 }
 
@@ -442,14 +591,13 @@ fn tab_depth(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
         // shadow (size 50..400 %, intensity 25..300 %).
         for (label, value, lo, hi) in [(t("Size"), &mut fence.shadow_size, 50.0f32, 400.0f32), (t("Intensity"), &mut fence.shadow_strength, 25.0, 300.0)] {
             let mut v = ((*value as f32 - lo) / (hi - lo) * 100.0).round().clamp(0.0, 100.0);
-            if slider_row(ui, label, format!("{v}"), &mut |ui| ui.add(egui::Slider::new(&mut v, 0.0..=100.0).step_by(1.0).show_value(false)).changed()) {
+            if slider_row(ui, label, format!("{v}%"), &mut |ui| ui.add(egui::Slider::new(&mut v, 0.0..=100.0).step_by(1.0).show_value(false)).changed()) {
                 *value = (lo + v / 100.0 * (hi - lo)).round() as u16;
                 dirty = true;
             }
         }
     }
     dirty |= check_row(ui, &mut fence.raised, t("Raised look"));
-    dirty |= check_row(ui, &mut fence.hover_glow, t("Glow on hover"));
     sep(ui);
     heading(ui, t("Effects"));
     dirty |= effect_options(ui, fence);
@@ -486,9 +634,60 @@ fn picture_options(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
     dirty
 }
 
+/// Ready-made title and tab arrangements (the "Quick styles" row of Title and tabs): 0 classic,
+/// 1 compact (small capitals, tabs in the title row), 2 centred with a line, 3 side tabs as small
+/// icons. Only title, tab and header options change, not colours or the box's size.
+fn apply_header_style(f: &mut Fence, style: usize) {
+    let own = Fence::default();
+    f.title_pos = own.title_pos;
+    f.tab_pos = own.tab_pos;
+    f.title_size = own.title_size;
+    f.header_style = 0;
+    f.title_align = 0;
+    f.title_weight = 0;
+    f.title_caps = false;
+    f.tab_style = 0;
+    f.tab_align = 0;
+    f.side_tabs = 0;
+    f.tabs_in_title = false;
+    match style {
+        1 => {
+            f.title_pos = TitlePos::Top;
+            f.tab_pos = TabPos::Top;
+            f.title_size = 11.0;
+            f.title_weight = 1;
+            f.title_caps = true;
+            f.tab_style = 2;
+            f.tabs_in_title = true;
+        }
+        2 => {
+            f.title_pos = TitlePos::Top;
+            f.tab_pos = TabPos::Top;
+            f.header_style = 2;
+            f.title_weight = 1;
+            f.tab_style = 1;
+        }
+        3 => {
+            f.title_pos = TitlePos::Top;
+            f.tab_pos = TabPos::Right;
+            f.side_tabs = 2;
+        }
+        _ => {}
+    }
+}
+
 /// Personalize > Title and tabs: where the title and the tabs go, title size, header options.
 fn tab_title(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
     let mut dirty = false;
+    heading(ui, t("Quick styles"));
+    if let Some(i) = pick_row(ui, t("Arrangement"), &[t("Classic"), t("Compact"), t("Centred line"), t("Side tabs")], usize::MAX, 86.0) {
+        apply_header_style(fence, i);
+        dirty = true;
+    }
+    sep(ui);
+    let title_on = fence.title_pos != TitlePos::Hidden;
+    let tabs_right = fence.tab_pos == TabPos::Right;
+    let tabs_top = fence.tab_pos == TabPos::Top;
     // Two-way switches for where the title and the tabs go.
     let switch = |ui: &mut egui::Ui, label: &str, first: &str, second: &str, is_first: bool| -> Option<bool> {
         let mut pick = None;
@@ -531,7 +730,7 @@ fn tab_title(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
         }
     });
     let ts = format!("{}", fence.title_size.round());
-    dirty |= slider_row(ui, t("Title size"), ts, &mut |ui| ui.add(egui::Slider::new(&mut fence.title_size, 8.0..=32.0).step_by(1.0).show_value(false)).changed());
+    dirty |= ui.add_enabled_ui(title_on, |ui| slider_row(ui, t("Title size"), ts, &mut |ui| ui.add(egui::Slider::new(&mut fence.title_size, 8.0..=32.0).step_by(1.0).show_value(false)).changed())).inner;
     if let Some(right) = switch(ui, t("Tabs"), t("Right side"), t("Top"), fence.tab_pos == TabPos::Right) {
         fence.tab_pos = if right { TabPos::Right } else { TabPos::Top };
         dirty = true;
@@ -540,20 +739,22 @@ fn tab_title(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
         fence.tab_style = i as u8;
         dirty = true;
     }
-    if let Some(i) = pick_row(ui, t("Side tab text"), &[t("Sideways"), t("Upright short"), t("Icon only")], fence.side_tabs as usize, 90.0) {
+    // Options that only matter for the chosen arrangement are greyed out otherwise.
+    if let Some(i) = ui.add_enabled_ui(tabs_right, |ui| pick_row(ui, t("Side tab text"), &[t("Sideways"), t("Upright short"), t("Icon only")], fence.side_tabs as usize, 90.0)).inner {
         fence.side_tabs = i as u8;
         dirty = true;
     }
-    if let Some(i) = pick_row(ui, t("Tab alignment"), &[t("Left"), t("Right")], fence.tab_align as usize, 74.0) {
+    if let Some(i) = ui.add_enabled_ui(tabs_top, |ui| pick_row(ui, t("Tab alignment"), &[t("Left"), t("Right")], fence.tab_align as usize, 74.0)).inner {
         fence.tab_align = i as u8;
         dirty = true;
     }
     dirty |= check_row(ui, &mut fence.tab_icons, t("Icon before each tab name"));
-    dirty |= check_row(ui, &mut fence.tabs_in_title, t("Tabs in the title row (top title, tabs on top)"));
+    let in_row = fence.title_pos == TitlePos::Top && tabs_top;
+    dirty |= ui.add_enabled_ui(in_row, |ui| check_row(ui, &mut fence.tabs_in_title, t("Tabs in the title row (top title, tabs on top)"))).inner;
     dirty |= check_row(ui, &mut fence.group_dots, t("Dots and counter in groups"));
     sep(ui);
     heading(ui, t("Title appearance"));
-    dirty |= header_options(ui, fence);
+    dirty |= ui.add_enabled_ui(title_on, |ui| header_options(ui, fence)).inner;
     dirty
 }
 
@@ -568,6 +769,23 @@ fn tab_text(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
         fence.text_color = [r, g, b];
         dirty = true;
     }
+    // Light or dark ink for this box; Auto follows Settings > Adaptive text.
+    if let Some(i) = pick_row(ui, t("Text ink"), &[t("Auto"), t("Light"), t("Dark")], fence.text_mode.min(2) as usize, 60.0) {
+        fence.text_mode = i as u8;
+        dirty = true;
+    }
+    hint(ui, t("Auto: dark ink on bright wallpapers, as chosen in Settings > Appearance."));
+    // A warning when the text colour and the box colour are too close to read.
+    if text_hard_to_read(fence) {
+        ui.horizontal(|ui| {
+            ui.add_space(14.0);
+            ui.label(egui::RichText::new(t("This text may be hard to read on this box.")).size(12.0).color(Color32::from_rgb(230, 170, 60)));
+            if ui.button(t("Make it readable")).clicked() {
+                make_text_readable(fence);
+                dirty = true;
+            }
+        });
+    }
     ui.horizontal(|ui| {
         ui.add_space(14.0);
         dirty |= ui.checkbox(&mut fence.text_shadow, t("Shadow behind the text")).changed();
@@ -581,7 +799,13 @@ fn tab_text(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
         ui.painter().text(Pos2::new(lr.min.x, lr.center().y), egui::Align2::LEFT_CENTER, t("Font"), FontId::proportional(14.0), crate::theme::text());
         let shown = if fence.font.is_empty() { "Segoe UI".to_string() } else { fence.font.clone() };
         egui::ComboBox::from_id_salt("font-list").selected_text(shown.clone()).width(190.0).height(320.0).show_ui(ui, |ui| {
-            for name in fv::installed_fonts() {
+            // A filter for the long list: type a few letters.
+            let fid = egui::Id::new("font-filter");
+            let mut filter: String = ui.data(|d| d.get_temp(fid)).unwrap_or_default();
+            ui.add(egui::TextEdit::singleline(&mut filter).hint_text(t("Filter fonts…")).desired_width(170.0));
+            ui.data_mut(|d| d.insert_temp(fid, filter.clone()));
+            let needle = filter.trim().to_lowercase();
+            for name in fv::installed_fonts().iter().filter(|n| needle.is_empty() || n.to_lowercase().contains(&needle)) {
                 if ui.selectable_label(shown == *name, *name).clicked() && shown != *name {
                     fence.font = if *name == "Segoe UI" { String::new() } else { name.to_string() };
                     dirty = true;
@@ -636,6 +860,7 @@ impl DeskApp {
         if !self.layout.fences.iter().any(|f| f.id == id) {
             self.personalize = None; // the box was deleted
             self.personalize_before = None;
+            self.personalize_before_looks = None;
             return;
         }
         #[cfg(windows)]
@@ -649,6 +874,7 @@ impl DeskApp {
             // Remember the box as it is when the window opens (or switches to another box).
             if self.personalize_before.as_ref().map(|f| f.id != id).unwrap_or(true) {
                 self.personalize_before = self.layout.fences.iter().find(|f| f.id == id).cloned();
+                self.personalize_before_looks = Some((self.layout.look_presets.clone(), self.layout.settings.default_look.clone(), self.layout.settings.default_look_name.clone()));
                 self.personalize_touched.clear();
             }
             let mut close = false;
@@ -792,7 +1018,7 @@ impl DeskApp {
                                 }
                             }
                             _ => {
-                                dirty |= match tab {
+                                let edited = match tab {
                                     PTab::Colour => tab_colour(ui, fence),
                                     PTab::Shape => tab_shape(ui, fence),
                                     PTab::Depth => tab_depth(ui, fence),
@@ -800,6 +1026,15 @@ impl DeskApp {
                                     PTab::Text => tab_text(ui, fence),
                                     _ => tab_icons(ui, fence),
                                 };
+                                if edited {
+                                    // The look is no longer the one picked in the list.
+                                    let id = fence.id;
+                                    ui.data_mut(|d| {
+                                        d.remove::<usize>(sel_key(id));
+                                        d.insert_temp(custom_key(id), true);
+                                    });
+                                }
+                                dirty |= edited;
                             }
                         }
                     });
@@ -844,12 +1079,21 @@ impl DeskApp {
                     resize |= size_changed;
                     dirty = true;
                 }
+                // The saved looks and the default look go back too (a look saved, deleted, renamed or made
+                // the default in this window).
+                if let Some((presets, default_look, default_name)) = self.personalize_before_looks.clone() {
+                    self.layout.look_presets = presets;
+                    self.layout.settings.default_look = default_look;
+                    self.layout.settings.default_look_name = default_name;
+                    dirty = true;
+                }
                 close = true;
             }
             if close {
                 hosts.close_panel(PERSONALIZE_PANEL);
                 self.personalize = None;
                 self.personalize_before = None;
+                self.personalize_before_looks = None;
             }
             self.hosts = Some(hosts);
             if resize {
@@ -870,8 +1114,8 @@ fn button_height(ui: &egui::Ui) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use super::apply_look_entry;
-    use crate::model::{builtin_look_presets, Fence, LookPreset, TitlePos};
+    use super::{apply_header_style, apply_look_entry, contrast_ratio, make_text_readable, reset_to_default_look, text_hard_to_read};
+    use crate::model::{builtin_look_presets, Fence, LookPreset, TabPos, TitlePos};
 
     fn own_box() -> Fence {
         Fence { title_icon: "♪".into(), title_pos: TitlePos::Top, title_align: 1, bg_image: Some("C:\\pics\\own.jpg".into()), bg_dim: 40, ..Fence::default() }
@@ -922,6 +1166,56 @@ mod tests {
         let mut b = own_box();
         apply_look_entry(&mut b, &builtin, &saved, i, false, true);
         assert_eq!((b.title_icon.as_str(), b.title_pos, b.title_align, b.title_on_hover), ("★", TitlePos::Top, 1, false));
+    }
+
+    #[test]
+    fn contrast_flags_text_that_blends_into_the_box() {
+        assert!((contrast_ratio([0, 0, 0], [255, 255, 255]) - 21.0).abs() < 0.01);
+        let mut f = Fence { color: [10, 10, 14], alpha: 255, text_color: [30, 30, 30], ..Fence::default() };
+        assert!(text_hard_to_read(&f));
+        make_text_readable(&mut f);
+        assert!(!text_hard_to_read(&f));
+        assert_eq!(f.text_color, [240, 240, 240]);
+        // A pale box wants dark text.
+        let mut pale = Fence { color: [235, 235, 240], alpha: 255, text_color: [240, 240, 240], ..Fence::default() };
+        assert!(text_hard_to_read(&pale));
+        make_text_readable(&mut pale);
+        assert_eq!(pale.text_color, [20, 20, 20]);
+        // Always-dark ink turns a light colour dark, so a light choice also switches the mode.
+        let mut forced = Fence { color: [10, 10, 14], alpha: 255, text_mode: 2, ..Fence::default() };
+        assert!(text_hard_to_read(&forced));
+        make_text_readable(&mut forced);
+        assert_eq!(forced.text_mode, 1);
+        assert!(!text_hard_to_read(&forced));
+    }
+
+    #[test]
+    fn reset_gives_the_program_look_or_the_chosen_default() {
+        let mut f = own_box();
+        f.corner = 3.0;
+        f.blur_bright = 40;
+        let s = crate::model::Settings { look_keep_title_icon: true, look_keep_title_pos: true, ..Default::default() };
+        reset_to_default_look(&mut f, &s);
+        assert_eq!((f.corner, f.blur_bright), (Fence::default().corner, 0));
+        // The picture and the title symbol stay.
+        assert_eq!(f.bg_image.as_deref(), Some("C:\\pics\\own.jpg"));
+        assert_eq!(f.title_icon, "♪");
+        let s2 = crate::model::Settings { default_look: Some(Box::new(saved_look().look)), ..Default::default() };
+        reset_to_default_look(&mut f, &s2);
+        assert_eq!(f.corner, 2.0);
+    }
+
+    #[test]
+    fn quick_header_styles_set_title_and_tabs_only() {
+        let mut f = own_box();
+        f.color = [1, 2, 3];
+        apply_header_style(&mut f, 1);
+        assert!(f.tabs_in_title && f.title_caps && f.title_pos == TitlePos::Top && f.tab_pos == TabPos::Top);
+        apply_header_style(&mut f, 3);
+        assert!(!f.tabs_in_title && !f.title_caps && f.tab_pos == TabPos::Right && f.side_tabs == 2);
+        apply_header_style(&mut f, 0);
+        assert_eq!((f.tab_pos, f.title_pos, f.side_tabs, f.header_style), (Fence::default().tab_pos, Fence::default().title_pos, 0, 0));
+        assert_eq!(f.color, [1, 2, 3]);
     }
 
     /// An entry past the end of both lists (e.g. a look deleted meanwhile) changes nothing.

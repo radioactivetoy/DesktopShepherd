@@ -490,6 +490,7 @@ impl DeskApp {
                 monitors: &self.monitors,
                 fence_monitors: self.layout.fences.iter().map(|f| (f.monitor_role, f.monitor_name.as_str())).collect(),
                 backups: &self.backups,
+                look_names: crate::model::BUILTIN_LOOK_NAMES.iter().map(|n| n.to_string()).chain(self.layout.look_presets.iter().map(|p| p.name.clone())).collect(),
                 items_len: self.items.len(),
                 rule_items,
             };
@@ -557,6 +558,8 @@ struct SettingsView<'a> {
     /// (monitor_role, monitor_name) of every box, to count the boxes on each monitor.
     fence_monitors: Vec<(usize, &'a str)>,
     backups: &'a [PathBuf],
+    /// Built-in and saved looks, for the night look.
+    look_names: Vec<String>,
     items_len: usize,
     /// The desktop items an auto-sort box would sort now (on the desktop, in no other box).
     rule_items: Vec<&'a DeskItem>,
@@ -613,6 +616,14 @@ fn sub_heading(ui: &mut egui::Ui, text: &str) {
 }
 
 /// "Desktop": icons, hotkeys, fade, snapping, look and typing.
+/// A look's name as shown: the built-in ones translated, the person's own as typed.
+fn look_label(name: &str) -> String {
+    match crate::model::BUILTIN_LOOK_NAMES.iter().find(|b| **b == name) {
+        Some(b) => t(b).to_string(),
+        None => name.to_string(),
+    }
+}
+
 fn settings_desktop(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &SettingsView, out: &mut SettingsOut) {
     let mut dirty = false;
     let mut icons_changed = false;
@@ -704,6 +715,26 @@ fn settings_desktop(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &Se
         ui.label(t("to"));
         dirty |= clock_box(ui, &mut s.night_to);
     });
+    // A whole look for the evening hours, instead of only darkening the box.
+    ui.horizontal_wrapped(|ui| {
+        ui.label(t("Look in the evening:"));
+        let shown = s.night_look.as_deref().map(look_label).unwrap_or_else(|| t("Only darker (per box)").to_string());
+        egui::ComboBox::from_id_salt("night-look").selected_text(shown).width(190.0).show_ui(ui, |ui| {
+            if ui.selectable_label(s.night_look.is_none(), t("Only darker (per box)")).clicked() && s.night_look.is_some() {
+                s.night_look = None;
+                dirty = true;
+            }
+            for name in &view.look_names {
+                let on = s.night_look.as_deref() == Some(name.as_str());
+                let label = look_label(name);
+                if ui.selectable_label(on, label).clicked() && !on {
+                    s.night_look = Some(name.clone());
+                    dirty = true;
+                }
+            }
+        });
+    });
+    ui.label(egui::RichText::new(t("Every box wears this look in the evening hours and gets its own back in the morning; changes made to a box's look in the evening are replaced then.")).color(crate::theme::faint()).size(12.0));
     ui.horizontal_wrapped(|ui| {
         ui.label(t("Menus and settings:"));
         for (i, label) in [t("Like Windows"), t("Dark"), t("Light")].into_iter().enumerate() {
