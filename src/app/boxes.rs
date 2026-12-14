@@ -55,7 +55,7 @@ impl DeskApp {
         }
         // Every box draws when shared data changed, and during an icon drag (the box under the
         // mouse shows where the icons will land).
-        let force_all = std::mem::take(&mut self.redraw_all) || self.ui.item_drag.is_some();
+        let force_all = std::mem::take(&mut self.redraw_all) || self.ui.item_drag.is_some() || std::mem::take(&mut self.ui.hint_redraw);
         self.panel_force = force_all;
         let fingerprint = shared_ui_fingerprint(&self.ui);
         #[cfg(windows)]

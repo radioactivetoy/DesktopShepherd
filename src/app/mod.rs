@@ -236,6 +236,10 @@ struct UiState {
     box_names: Vec<(u64, String)>,
     groups: Vec<(Vec<(u64, String)>, u64)>,
     move_group: Vec<u64>,
+    /// The box whose title the dragged box is over right now (it shows a highlight: drop to group).
+    drop_hint: Option<u64>,
+    /// The highlight changed: every box draws once more.
+    hint_redraw: bool,
     group_moved: bool,
     snap_gap: f32,
     /// Grid size in points (0 = grid snapping off).

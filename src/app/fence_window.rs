@@ -747,15 +747,33 @@ fn title_bar(
                 st.move_group = if ctx.input(|i| i.modifiers.ctrl) { st.movable.iter().map(|(id, _)| *id).filter(|id| *id != fence.id).collect() } else { Vec::new() };
                 let followers: Vec<isize> = st.movable.iter().filter(|(id, _)| st.move_group.contains(id)).map(|(_, h)| *h).collect();
                 let snap = snap_targets(st, fence.id, 1.0);
+                // The box being moved goes to the top of the box stack (still behind every program's
+                // window), so it never slides under the other boxes while it is carried.
+                desktop::send_to_bottom(bh);
                 crate::host::move_with_mouse(bh, (grab.0.round() as i32, grab.1.round() as i32), snap, followers);
             }
         }
     }
+    // While carried over another box's title, that title lights up: let go there to group them.
+    if title.dragged() && !fence.locked && st.move_group.is_empty() {
+        let over = box_under_cursor(st, fence.id);
+        if over != st.drop_hint {
+            st.drop_hint = over;
+            st.hint_redraw = true;
+            #[cfg(windows)]
+            crate::runloop::wake_after(Duration::ZERO);
+        }
+    }
     if title.drag_stopped() {
         st.drag = None;
+        if st.drop_hint.take().is_some() {
+            st.hint_redraw = true;
+        }
         // Dropped on another box's title: the two become one group (names in a strip on top).
         if st.move_group.is_empty() {
-            if let Some(other) = box_under_cursor(st, fence.id) {
+            let other = box_under_cursor(st, fence.id);
+            crate::storage::log_line(&format!("box {} dropped; box under the pointer: {other:?}", fence.id));
+            if let Some(other) = other {
                 actions.push(Act::GroupWith { keep: other, join: fence.id });
             }
         }
@@ -783,6 +801,12 @@ fn title_bar(
     }
     let item_count = if fence.widget.is_some() { None } else { Some(tabs.iter().map(|t| t.1.len()).sum::<usize>()) };
     fv::paint_title_x(painter, fence, showing_full, title_rect, 1.0, title.hovered(), pointer_inside, item_count, fv::tabs_in_title_row(fence, tabs.len()));
+    if st.drop_hint == Some(fence.id) {
+        let r = title_rect.shrink2(Vec2::new(3.0, 1.0));
+        let c = crate::app::style::accent();
+        painter.rect_filled(r, r.height() / 2.0, c.gamma_multiply(0.30));
+        painter.rect_stroke(r, r.height() / 2.0, egui::Stroke::new(2.0_f32, c), egui::StrokeKind::Inside);
+    }
     dirty
 }
 
