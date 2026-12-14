@@ -164,7 +164,7 @@ pub struct Fence {
     pub title_caps: bool,
     /// A colour fade over the box (None = off).
     pub gradient: Option<Gradient>,
-    /// Faint acrylic noise over the box.
+    /// Old "Grain texture" switch: no longer drawn or shown, kept so saved layouts still load.
     pub texture: bool,
     /// While the mouse is over the box: brighter border and stronger drop shadow.
     pub hover_lift: bool,
@@ -843,8 +843,7 @@ pub fn builtin_look_presets() -> Vec<LookPreset> {
         ..base.clone()
     };
     // Like Windows acrylic: the desktop behind blurred as much as Windows' backdrop allows, a dark
-    // smoky tint over it (light enough to let the blurred colours show). The grain is off by
-    // default: on a smooth blur it reads as speckle; the "Grain texture" switch adds it.
+    // smoky tint over it (light enough to let the blurred colours show).
     let acrylic = Fence {
         color: [22, 24, 32],
         alpha: 130,
