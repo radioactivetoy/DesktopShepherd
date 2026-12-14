@@ -693,8 +693,9 @@ impl DeskApp {
                 if self.restack_at.iter().any(|t| *t <= now) {
                     self.restack_at.retain(|t| *t > now);
                     storage::log_line(&format!("re-stacking {} boxes", self.ui.hwnds.len()));
-                    for h in self.ui.hwnds.values() {
-                        desktop::send_to_bottom(*h);
+                    let all: Vec<isize> = self.ui.hwnds.values().copied().collect();
+                    for h in desktop::bottom_first(&all) {
+                        desktop::send_to_bottom(h);
                     }
                 }
                 if let Some(next) = self.restack_at.iter().min() {

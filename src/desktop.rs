@@ -799,6 +799,32 @@ fn send_to_bottom_with(desk: Option<windows::Win32::Foundation::HWND>, hwnd: isi
     }
 }
 
+/// `boxes` sorted by their place in the window stack, the one lowest down first. Putting boxes back
+/// "just above the desktop" in this order keeps the boxes in the same order among themselves (the one
+/// last put back ends up in front), so a box the person brought forward stays in front.
+pub fn bottom_first(boxes: &[isize]) -> Vec<isize> {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetTopWindow, GetWindow, GW_HWNDNEXT};
+        let mut pos: std::collections::HashMap<isize, usize> = std::collections::HashMap::new();
+        let mut w = GetTopWindow(None).unwrap_or_default();
+        let mut i = 0usize;
+        while !w.0.is_null() && i < 8192 {
+            if boxes.contains(&(w.0 as isize)) {
+                pos.insert(w.0 as isize, i);
+            }
+            w = GetWindow(w, GW_HWNDNEXT).unwrap_or_default();
+            i += 1;
+        }
+        let mut v = boxes.to_vec();
+        // A larger index is lower down; boxes not found keep their place at the end of the list (front).
+        v.sort_by_key(|h| std::cmp::Reverse(pos.get(h).copied().unwrap_or(0)));
+        return v;
+    }
+    #[cfg(not(windows))]
+    boxes.to_vec()
+}
+
 /// The box about to be carried goes to the front of the boxes and no further: just above the
 /// front-most other box, so still behind whatever is in front of that one. `send_to_bottom` is
 /// not enough for this: hidden windows of other programs can sit between the boxes, and it then
@@ -952,7 +978,7 @@ pub fn watch_show_desktop() {
                 }
                 Err(_) => return,
             };
-            for h in &boxes {
+            for h in &bottom_first(&boxes) {
                 send_to_bottom(*h);
             }
             // Show desktop lifts the desktop 70-100 ms after it takes the focus (measured with
@@ -993,7 +1019,7 @@ pub fn watch_show_desktop() {
                             _ => false,
                         };
                         if covered {
-                            for h in &boxes {
+                            for h in &bottom_first(&boxes) {
                                 send_to_bottom_with(desk, *h);
                             }
                             fine_since = None;
