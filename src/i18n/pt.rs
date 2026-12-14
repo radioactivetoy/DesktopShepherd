@@ -761,4 +761,8 @@ pub(super) static PT: &[(&str, &str)] = &[
     ("Right of the icon", "À direita do ícone"),
     ("Name colour…", "Cor do nome…"),
     ("Press Esc again to undo your changes, or click Done to keep them.", "Prima Esc outra vez para anular as alterações, ou clique em Concluído para as manter."),
+    ("{} (changed)", "{} (alterado)"),
+    ("Replace one of mine…", "Substituir um dos meus…"),
+    ("Replace…", "Substituir…"),
+    ("Replace “{}” for sure?", "Substituir mesmo «{}»?"),
 ];

@@ -761,4 +761,8 @@ pub(super) static CA: &[(&str, &str)] = &[
     ("Right of the icon", "A la dreta de la icona"),
     ("Name colour…", "Color del nom…"),
     ("Press Esc again to undo your changes, or click Done to keep them.", "Prem Esc un altre cop per desfer els canvis, o fes clic a Fet per conservar-los."),
+    ("{} (changed)", "{} (modificat)"),
+    ("Replace one of mine…", "Substitueix un dels meus…"),
+    ("Replace…", "Substitueix…"),
+    ("Replace “{}” for sure?", "Segur que vols substituir «{}»?"),
 ];

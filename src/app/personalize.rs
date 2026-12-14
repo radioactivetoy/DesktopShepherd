@@ -237,12 +237,20 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
     let save_id = egui::Id::new("preset-saving");
     let name_id = egui::Id::new("preset-name");
     let del_id = egui::Id::new("preset-confirm-del");
+    // The look last picked in the list, kept after hand edits so "Custom look" can say what it began as.
+    let base_id = egui::Id::new(("preset-base", fence.id));
+    let over_id = egui::Id::new("preset-confirm-over");
     // Selected entry: 0.. built-in, then the person's own.
     let mut sel: Option<usize> = ui.data(|d| d.get_temp(sel_id));
     let mut saving: bool = ui.data(|d| d.get_temp(save_id)).unwrap_or(false);
     let mut name: String = ui.data(|d| d.get_temp(name_id)).unwrap_or_default();
     let mut confirm_del: bool = ui.data(|d| d.get_temp(del_id)).unwrap_or(false);
     let custom: bool = ui.data(|d| d.get_temp(custom_id)).unwrap_or(false);
+    let mut base: Option<usize> = ui.data(|d| d.get_temp(base_id));
+    let mut confirm_over: Option<String> = ui.data(|d| d.get_temp(over_id));
+    if base.map(|b| b >= builtin.len() + presets.len()).unwrap_or(false) {
+        base = None;
+    }
     if sel.map(|s| s >= builtin.len() + presets.len()).unwrap_or(false) {
         sel = None;
     }
@@ -255,7 +263,11 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
     ui.horizontal_wrapped(|ui| {
         ui.add_space(12.0);
         ui.label(egui::RichText::new(t("Presets")).size(14.0).color(crate::theme::text()));
-        let shown = sel.map(|i| entry_name(presets, i)).unwrap_or_else(|| if custom { t("Custom look").to_string() } else { t("Choose a look…").to_string() });
+        let shown = sel.map(|i| entry_name(presets, i)).unwrap_or_else(|| match (custom, base) {
+            (true, Some(b)) => tf("{} (changed)", &[&entry_name(presets, b)]),
+            (true, None) => t("Custom look").to_string(),
+            _ => t("Choose a look…").to_string(),
+        });
         let mut picked: Option<usize> = None;
         // One button; the looks (built-in, then the person's own) open in a pop-up of small
         // pictures, which stays open to try several and closes on a click outside it.
@@ -368,6 +380,7 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
         if let Some(i) = picked {
             apply_look_entry(fence, &builtin, presets, i, settings.look_keep_title_icon, settings.look_keep_title_pos);
             sel = Some(i);
+            base = Some(i);
             ui.data_mut(|d| d.insert_temp(custom_id, false));
             dirty = true;
         }
@@ -414,6 +427,9 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
         if ui.button(t("Save as preset…")).clicked() {
             saving = true;
             confirm_del = false;
+            confirm_over = None;
+            // Starts with the name of the saved look this one began as (so saving updates it), else empty.
+            name = base.filter(|b| *b >= builtin.len()).map(|b| entry_name(presets, b)).unwrap_or_default();
         }
         if ui.button(t("Reset to default look")).on_hover_text(t("Gives this box the look new boxes start with")).clicked() {
             reset_to_default_look(fence, settings);
@@ -427,35 +443,57 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
         }
     });
     if saving {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.add_space(12.0);
             ui.add(egui::TextEdit::singleline(&mut name).desired_width(170.0).min_size(Vec2::new(170.0, button_height(ui))).vertical_align(egui::Align::Center).hint_text(t("Name of the preset")));
+            // Or pick one of the saved looks to put this look in.
+            if !presets.is_empty() {
+                egui::ComboBox::from_id_salt("save-over").selected_text(t("Replace one of mine…")).width(150.0).show_ui(ui, |ui| {
+                    for p in presets.iter() {
+                        if ui.selectable_label(p.name.eq_ignore_ascii_case(name.trim()), &p.name).clicked() {
+                            name = p.name.clone();
+                        }
+                    }
+                });
+            }
             let clean = name.trim().to_string();
             let known = presets.iter().any(|p| p.name.eq_ignore_ascii_case(&clean));
             let room = known || presets.len() < MAX_LOOK_PRESETS;
-            // Typing the name of one of the person's looks replaces it with this box's look.
-            if ui.add_enabled(!clean.is_empty() && room, egui::Button::new(if known { t("Replace") } else { t("Save") })).clicked() {
-                let p = LookPreset::from_fence(&clean, fence);
-                let at = match presets.iter().position(|q| q.name.eq_ignore_ascii_case(&clean)) {
-                    Some(i) => {
-                        if settings.default_look_name.as_deref() == Some(clean.as_str()) {
-                            settings.default_look = Some(Box::new(p.look.clone()));
+            // The name of one of the person's looks replaces it with this box's look, after asking.
+            let asked = known && confirm_over.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(&clean));
+            let label = if asked { tf("Replace “{}” for sure?", &[&clean]) } else if known { t("Replace…").to_string() } else { t("Save").to_string() };
+            if ui.add_enabled(!clean.is_empty() && room, egui::Button::new(label)).clicked() {
+                if known && !asked {
+                    confirm_over = Some(clean.clone());
+                } else {
+                    let p = LookPreset::from_fence(&clean, fence);
+                    let at = match presets.iter().position(|q| q.name.eq_ignore_ascii_case(&clean)) {
+                        Some(i) => {
+                            if settings.default_look_name.as_deref() == Some(presets[i].name.as_str()) {
+                                settings.default_look = Some(Box::new(p.look.clone()));
+                            }
+                            // Keeps the name as it was spelt.
+                            let kept = presets[i].name.clone();
+                            presets[i] = LookPreset { name: kept, ..p };
+                            i
                         }
-                        presets[i] = p;
-                        i
-                    }
-                    None => {
-                        presets.push(p);
-                        presets.len() - 1
-                    }
-                };
-                sel = Some(builtin.len() + at);
-                saving = false;
-                name.clear();
-                dirty = true;
+                        None => {
+                            presets.push(p);
+                            presets.len() - 1
+                        }
+                    };
+                    sel = Some(builtin.len() + at);
+                    base = sel;
+                    ui.data_mut(|d| d.insert_temp(custom_id, false));
+                    saving = false;
+                    confirm_over = None;
+                    name.clear();
+                    dirty = true;
+                }
             }
             if ui.button(t("Cancel")).clicked() {
                 saving = false;
+                confirm_over = None;
                 name.clear();
             }
         });
@@ -465,6 +503,18 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
             Some(s) => d.insert_temp(sel_id, s),
             None => {
                 d.remove::<usize>(sel_id);
+            }
+        }
+        match base {
+            Some(b) => d.insert_temp(base_id, b),
+            None => {
+                d.remove::<usize>(base_id);
+            }
+        }
+        match confirm_over {
+            Some(c) => d.insert_temp(over_id, c),
+            None => {
+                d.remove::<String>(over_id);
             }
         }
         d.insert_temp(save_id, saving);
