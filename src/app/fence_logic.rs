@@ -285,7 +285,7 @@ mod tests {
         let boxes = [(1, [0, 0, 300, 200]), (2, [400, 100, 700, 400])];
         assert_eq!(title_drop_target((450, 120), &boxes, 1, 40), Some(2));
         assert_eq!(title_drop_target((450, 200), &boxes, 1, 40), None, "below the title strip");
-        assert_eq!(title_drop_target((50, 10), &boxes, 1, 40), Some(1));
+        assert_eq!(title_drop_target((50, 10), &boxes, 2, 40), Some(1));
         assert_eq!(title_drop_target((50, 10), &boxes[..1], 1, 40), None, "never the box itself");
     }
 
