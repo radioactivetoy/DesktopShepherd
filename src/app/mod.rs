@@ -1297,6 +1297,25 @@ impl DeskApp {
             .map(|f| f.id)
     }
 
+    /// Ctrl+Tab / Ctrl+Shift+Tab: the box under the mouse shows its next / previous tab; a box
+    /// with one tab that is in a group shows the group's next / previous box.
+    fn cycle_tab(&mut self, step: i32) {
+        let Some(id) = self.box_under_mouse() else { return };
+        let n = self.ui.tabs_cache.get(&id).map(|(_, d)| d.tabs.len()).unwrap_or(0) as i32;
+        if n > 1 {
+            if let Some(f) = self.layout.fences.iter_mut().find(|f| f.id == id) {
+                f.sel_tab = (f.sel_tab.min(n as usize - 1) as i32 + step).rem_euclid(n) as usize;
+                self.redraw_all = true;
+                self.mark_dirty();
+            }
+        } else if let Some(g) = self.layout.group_index(id).map(|i| &self.layout.groups[i]) {
+            let m = g.members.len() as i32;
+            let at = g.members.iter().position(|x| *x == g.active).unwrap_or(0) as i32;
+            let next = g.members[(at + step).rem_euclid(m) as usize];
+            self.act_group_select(next);
+        }
+    }
+
     /// Alt+Enter: Windows' Properties window for the selected item.
     fn show_properties(&mut self) {
         #[cfg(windows)]

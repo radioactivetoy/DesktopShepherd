@@ -53,6 +53,8 @@ pub(super) enum TypedCmd {
     /// Shift+F10 / the menu key: the right-click menu of the selected icon.
     ItemMenu,
     NewFolder,
+    /// Ctrl+Tab / Ctrl+Shift+Tab: the next / previous tab (or box of a group) under the mouse.
+    CycleTab(i32),
     /// Enter: open what is selected.
     OpenSelected,
     ClearSelection,
@@ -80,6 +82,8 @@ pub(super) fn typed_command(mods: u32, vk: u32, mode: u8) -> TypedCmd {
         (4, 0x2E) => TypedCmd::DeletePermanently,
         (4, 0x79) | (0, 0x5D) => TypedCmd::ItemMenu,
         (6, 0x4E) => TypedCmd::NewFolder,
+        (2, 0x09) => TypedCmd::CycleTab(1),
+        (6, 0x09) => TypedCmd::CycleTab(-1),
         (0, 0x0D) => TypedCmd::OpenSelected,
         (0, 0x1B) => TypedCmd::ClearSelection,
         (0, 0x25..=0x28) => TypedCmd::Arrow,
@@ -445,6 +449,9 @@ mod tests {
         assert_eq!(t(4, 0x79), ItemMenu);
         assert_eq!(t(0, 0x5D), ItemMenu);
         assert_eq!(t(6, 0x4E), NewFolder);
+        assert_eq!(t(2, 0x09), CycleTab(1));
+        assert_eq!(t(6, 0x09), CycleTab(-1));
+        assert_eq!(t(0, 0x09), Nothing);
         assert_eq!(t(0, 0x0D), OpenSelected);
         assert_eq!(t(0, 0x1B), ClearSelection);
         for vk in 0x25..=0x28 {

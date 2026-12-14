@@ -773,4 +773,8 @@ pub(super) static DE: &[(&str, &str)] = &[
     ("files and folders", "Dateien und Ordner"),
     ("files only", "nur Dateien"),
     ("folders only", "nur Ordner"),
+    ("Named snapshots", "Benannte Schnappschüsse"),
+    ("Save the layout under a name (for example \"Work\") and come back to it any time.", "Speichere das Layout unter einem Namen (zum Beispiel „Arbeit“) und kehre jederzeit dazu zurück."),
+    ("snapshot name", "Name des Schnappschusses"),
+    ("Save snapshot", "Schnappschuss speichern"),
 ];

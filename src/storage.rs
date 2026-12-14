@@ -118,6 +118,42 @@ pub fn list_backups() -> Vec<PathBuf> {
     v
 }
 
+/// A snapshot the person named: `snapshot-<name>.json` (never trimmed; saving the same name again
+/// replaces it).
+pub fn is_snapshot(p: &std::path::Path) -> bool {
+    p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("snapshot-") && n.ends_with(".json"))
+}
+
+/// The name of a snapshot file, for showing.
+pub fn snapshot_name(p: &std::path::Path) -> String {
+    p.file_stem().and_then(|n| n.to_str()).and_then(|n| n.strip_prefix("snapshot-")).unwrap_or_default().to_string()
+}
+
+/// Most snapshots kept; a new name beyond this is refused (saving an existing name still works).
+pub const MAX_SNAPSHOTS: usize = 30;
+
+/// Saves the layout under a name the person typed. Only letters, digits, spaces, `-` and `_` are
+/// kept in the file name. False when nothing could be written or there are too many.
+pub fn save_snapshot(layout: &Layout, name: &str) -> bool {
+    let clean: String = name.chars().filter(|c| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_')).collect();
+    let clean = clean.trim();
+    if clean.is_empty() {
+        return false;
+    }
+    let dir = backup_dir();
+    let file = dir.join(format!("snapshot-{}.json", &clean.chars().take(40).collect::<String>()));
+    if !file.exists() && list_backups().iter().filter(|p| is_snapshot(p)).count() >= MAX_SNAPSHOTS {
+        return false;
+    }
+    let Ok(text) = serde_json::to_string_pretty(layout) else { return false };
+    fs::create_dir_all(&dir).is_ok() && fs::write(file, text).is_ok()
+}
+
+/// Deletes a named snapshot (only files that are snapshots).
+pub fn delete_snapshot(p: &std::path::Path) -> bool {
+    is_snapshot(p) && fs::remove_file(p).is_ok()
+}
+
 /// A backup the program made itself: `layout-YYYYMMDDHHMMSS.json`. Files the person named by
 /// hand (they sort after these) are never counted, compared or trimmed.
 fn is_auto_backup(p: &std::path::Path) -> bool {

@@ -773,4 +773,8 @@ pub(super) static ES: &[(&str, &str)] = &[
     ("files and folders", "archivos y carpetas"),
     ("files only", "solo archivos"),
     ("folders only", "solo carpetas"),
+    ("Named snapshots", "Instantáneas con nombre"),
+    ("Save the layout under a name (for example \"Work\") and come back to it any time.", "Guarda la disposición con un nombre (por ejemplo «Trabajo») y vuelve a ella cuando quieras."),
+    ("snapshot name", "nombre de la instantánea"),
+    ("Save snapshot", "Guardar instantánea"),
 ];

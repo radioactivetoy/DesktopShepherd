@@ -773,4 +773,8 @@ pub(super) static CA: &[(&str, &str)] = &[
     ("files and folders", "fitxers i carpetes"),
     ("files only", "només fitxers"),
     ("folders only", "només carpetes"),
+    ("Named snapshots", "Instantànies amb nom"),
+    ("Save the layout under a name (for example \"Work\") and come back to it any time.", "Desa la disposició amb un nom (per exemple «Feina») i torna-hi quan vulguis."),
+    ("snapshot name", "nom de la instantània"),
+    ("Save snapshot", "Desa la instantània"),
 ];

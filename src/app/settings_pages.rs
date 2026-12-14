@@ -521,6 +521,16 @@ impl DeskApp {
         if let Some(p) = out.restore {
             self.actions.push(Act::RestoreBackup(p));
         }
+        if let Some(name) = out.save_snapshot {
+            if !storage::save_snapshot(&self.layout, &name) {
+                storage::log_line("named snapshot not saved (empty name, too many, or no write access)");
+            }
+            self.backups = storage::list_backups();
+        }
+        if let Some(p) = out.delete_snapshot {
+            storage::delete_snapshot(&p);
+            self.backups = storage::list_backups();
+        }
         if out.dirty {
             self.mark_dirty();
         }
@@ -576,6 +586,9 @@ struct SettingsOut {
     reset_sync_seen: bool,
     quit: bool,
     restore: Option<PathBuf>,
+    /// Save the layout now under this name / delete this named snapshot.
+    save_snapshot: Option<String>,
+    delete_snapshot: Option<PathBuf>,
 }
 
 /// Language, and what applying a look keeps.
@@ -985,13 +998,40 @@ fn settings_backups(ui: &mut egui::Ui, _s: &mut crate::model::Settings, view: &S
     ui.heading(t("Saved layouts"));
     ui.label(egui::RichText::new(t("A copy of your layout is kept each time DesktopShepherd starts (the last 10).")).color(crate::theme::faint()).size(12.0));
     let mut restore = None;
-    for b in view.backups.iter().rev().take(10) {
+    for b in view.backups.iter().rev().filter(|b| !storage::is_snapshot(b)).take(10) {
         ui.horizontal(|ui| {
             ui.label(b.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default());
             if view.persist && ui.small_button(t("Restore")).clicked() {
                 restore = Some(b.clone());
             }
         });
+    }
+    if view.persist {
+        ui.add_space(10.0);
+        ui.heading(t("Named snapshots"));
+        ui.label(egui::RichText::new(t("Save the layout under a name (for example \"Work\") and come back to it any time.")).color(crate::theme::faint()).size(12.0));
+        let mut delete = None;
+        for b in view.backups.iter().filter(|b| storage::is_snapshot(b)) {
+            ui.horizontal(|ui| {
+                ui.label(storage::snapshot_name(b));
+                if ui.small_button(t("Restore")).clicked() {
+                    restore = Some(b.clone());
+                }
+                if ui.small_button(t("Remove")).clicked() {
+                    delete = Some(b.clone());
+                }
+            });
+        }
+        let id = egui::Id::new("snapshot-name");
+        let mut name: String = ui.data_mut(|d| d.get_temp(id).unwrap_or_default());
+        ui.horizontal(|ui| {
+            ui.add_sized([180.0, 24.0], egui::TextEdit::singleline(&mut name).hint_text(t("snapshot name")));
+            if ui.add_enabled(!name.trim().is_empty(), egui::Button::new(t("Save snapshot"))).clicked() {
+                out.save_snapshot = Some(std::mem::take(&mut name));
+            }
+        });
+        ui.data_mut(|d| d.insert_temp(id, name));
+        out.delete_snapshot = delete;
     }
     ui.add_space(10.0);
     ui.horizontal(|ui| {

@@ -91,6 +91,7 @@ impl DeskApp {
                         }
                     }
                     TypedCmd::NewFolder => self.create_new(true, 0),
+                    TypedCmd::CycleTab(step) => self.cycle_tab(step),
                     TypedCmd::OpenSelected => {
                         // Enter opens what is selected.
                         if let Some(p) = self.ui.selected.clone() {
