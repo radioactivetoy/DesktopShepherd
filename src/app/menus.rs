@@ -91,7 +91,7 @@ pub(super) fn heading(ui: &mut egui::Ui, text: &str) {
 
 /// One aligned row of the Personalize window: name, slider, value.
 /// Width of the label column of every option row in Personalize, so all controls line up.
-pub(super) const LABEL_W: f32 = 118.0;
+pub(super) const LABEL_W: f32 = 156.0;
 
 pub(super) fn slider_row(ui: &mut egui::Ui, label: &str, value: String, slider: &mut dyn FnMut(&mut egui::Ui) -> bool) -> bool {
     let (label_w, slider_w) = (LABEL_W, 130.0);
