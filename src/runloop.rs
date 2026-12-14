@@ -707,7 +707,7 @@ fn run_screenshot(path: PathBuf) -> i32 {
         let raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(W as f32, H as f32))),
             time: Some(start.elapsed().as_secs_f64()),
-            max_texture_side: Some(8192),
+            max_texture_side: Some(2048),
             ..Default::default()
         };
         let out = root.run(raw, |ctx| app.update(ctx));

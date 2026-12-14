@@ -15,6 +15,11 @@
 
 #![cfg(windows)]
 
+/// Largest side of egui's textures. The text atlas is this many pixels wide, so a wide one wastes
+/// memory: rows are filled only partly and cost 4 bytes per pixel here and again in DirectX.
+/// 2048 packs glyphs tighter (the atlas is rebuilt by egui if it ever fills up).
+const TEXT_ATLAS_SIDE: usize = 2048;
+
 use crate::d3d::Renderer;
 use egui::{self, Pos2, Rect, Vec2, ViewportCommand, ViewportId};
 use std::collections::HashMap;
@@ -1175,7 +1180,7 @@ impl HostSystem {
                 viewport_id: vid,
                 viewports,
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, inner.size())),
-                max_texture_side: Some(8192),
+                max_texture_side: Some(TEXT_ATLAS_SIDE),
                 time: Some(time),
                 modifiers: modifiers(),
                 events,
@@ -1348,7 +1353,7 @@ impl HostSystem {
                 viewport_id: vid,
                 viewports,
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, outer.size())),
-                max_texture_side: Some(8192),
+                max_texture_side: Some(TEXT_ATLAS_SIDE),
                 time: Some(time),
                 modifiers: modifiers(),
                 events,
