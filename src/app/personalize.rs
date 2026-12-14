@@ -491,7 +491,7 @@ fn tab_title(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
         let mut pick = None;
         ui.horizontal(|ui| {
             ui.add_space(14.0);
-            let (lr, _) = ui.allocate_exact_size(Vec2::new(70.0, 30.0), Sense::hover());
+            let (lr, _) = ui.allocate_exact_size(Vec2::new(LABEL_W, 30.0), Sense::hover());
             ui.painter().text(Pos2::new(lr.min.x, lr.center().y), egui::Align2::LEFT_CENTER, label, FontId::proportional(14.0), crate::theme::text());
             ui.spacing_mut().item_spacing.x = 4.0;
             for (i, text) in [first, second].into_iter().enumerate() {
@@ -511,7 +511,7 @@ fn tab_title(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
     // Title: off, left side, top or bottom.
     ui.horizontal(|ui| {
         ui.add_space(14.0);
-        let (lr, _) = ui.allocate_exact_size(Vec2::new(70.0, 30.0), Sense::hover());
+        let (lr, _) = ui.allocate_exact_size(Vec2::new(LABEL_W, 30.0), Sense::hover());
         ui.painter().text(Pos2::new(lr.min.x, lr.center().y), egui::Align2::LEFT_CENTER, t("Title"), FontId::proportional(14.0), crate::theme::text());
         ui.spacing_mut().item_spacing.x = 4.0;
         for (pos, text) in [(TitlePos::Hidden, t("Off")), (TitlePos::Left, t("Left")), (TitlePos::Top, t("Top")), (TitlePos::Bottom, t("Bottom"))] {
@@ -548,6 +548,8 @@ fn tab_title(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
     dirty |= check_row(ui, &mut fence.tab_icons, t("Icon before each tab name"));
     dirty |= check_row(ui, &mut fence.tabs_in_title, t("Tabs in the title row (top title, tabs on top)"));
     dirty |= check_row(ui, &mut fence.group_dots, t("Dots and counter in groups"));
+    sep(ui);
+    heading(ui, t("Title appearance"));
     dirty |= header_options(ui, fence);
     dirty
 }
@@ -572,7 +574,7 @@ fn tab_text(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
     // Font: a drop-down list of the fonts installed on this PC.
     ui.horizontal(|ui| {
         ui.add_space(14.0);
-        let (lr, _) = ui.allocate_exact_size(Vec2::new(70.0, 30.0), Sense::hover());
+        let (lr, _) = ui.allocate_exact_size(Vec2::new(LABEL_W, 30.0), Sense::hover());
         ui.painter().text(Pos2::new(lr.min.x, lr.center().y), egui::Align2::LEFT_CENTER, t("Font"), FontId::proportional(14.0), crate::theme::text());
         let shown = if fence.font.is_empty() { "Segoe UI".to_string() } else { fence.font.clone() };
         egui::ComboBox::from_id_salt("font-list").selected_text(shown.clone()).width(190.0).height(320.0).show_ui(ui, |ui| {
@@ -597,7 +599,7 @@ fn tab_icons(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
     }
     ui.horizontal(|ui| {
         ui.add_space(14.0);
-        let (lr, _) = ui.allocate_exact_size(Vec2::new(70.0, 30.0), Sense::hover());
+        let (lr, _) = ui.allocate_exact_size(Vec2::new(LABEL_W, 30.0), Sense::hover());
         ui.painter().text(Pos2::new(lr.min.x, lr.center().y), egui::Align2::LEFT_CENTER, t("Group by"), FontId::proportional(14.0), crate::theme::text());
         let choices = group_choices();
         let shown = choices.iter().find(|(g, _)| *g == fence.group_by).map(|(_, l)| *l).unwrap_or(choices[0].1);

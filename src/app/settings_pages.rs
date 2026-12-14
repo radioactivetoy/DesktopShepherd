@@ -606,6 +606,12 @@ fn settings_general(ui: &mut egui::Ui, s: &mut crate::model::Settings, _view: &S
     out.dirty |= dirty;
 }
 
+/// A small heading that splits a long settings page into groups.
+fn sub_heading(ui: &mut egui::Ui, text: &str) {
+    ui.add_space(12.0);
+    ui.label(egui::RichText::new(text).strong().size(14.0).color(crate::theme::strong()));
+}
+
 /// "Desktop": icons, hotkeys, fade, snapping, look and typing.
 fn settings_desktop(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &SettingsView, out: &mut SettingsOut) {
     let mut dirty = false;
@@ -664,6 +670,7 @@ fn settings_desktop(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &Se
             .size(12.0),
         );
     }
+    sub_heading(ui, t("Behaviour"));
     dirty |= ui.checkbox(&mut s.pause_fullscreen, t("Pause while a full-screen app or game is running (no redraws, shortcuts free for the game)")).changed();
     dirty |= ui.checkbox(&mut s.expand_on_hover, t("Open rolled-up boxes while the mouse is over them")).changed();
     ui.horizontal(|ui| {
@@ -675,6 +682,7 @@ fn settings_desktop(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &Se
             dirty |= ui.add(egui::DragValue::new(&mut s.fade_delay).range(1..=60).suffix(" s")).changed();
         }
     });
+    sub_heading(ui, t("Snapping"));
     ui.horizontal(|ui| {
         dirty |= ui.checkbox(&mut s.snap, t("Snap boxes to each other and to the screen edges")).changed();
         ui.label(t("gap"));
@@ -686,6 +694,7 @@ fn settings_desktop(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &Se
         dirty |= ui.add(egui::DragValue::new(&mut s.grid_size).range(4.0..=200.0).speed(1.0).suffix(" pt")).changed();
     });
     ui.label(egui::RichText::new(t("Hold Alt while moving or resizing a box to place it freely.")).color(crate::theme::faint()).size(12.0));
+    sub_heading(ui, t("Appearance"));
     dirty |= ui.checkbox(&mut s.follow_accent, t("Use Windows' accent colour for highlights")).changed();
     dirty |= ui.checkbox(&mut s.auto_ink, t("Darker text on bright wallpapers")).changed();
     ui.horizontal_wrapped(|ui| {
@@ -704,6 +713,7 @@ fn settings_desktop(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &Se
             }
         }
     });
+    sub_heading(ui, t("Search and shortcuts"));
     dirty |= ui.checkbox(&mut s.search_apps, t("Quick search also finds programs (from the Start menu)")).changed();
     dirty |= ui.checkbox(&mut s.search_settings, t("Quick search also finds Windows settings")).changed();
     #[cfg(windows)]

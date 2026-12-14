@@ -76,7 +76,7 @@ pub(crate) mod panel_ids {
 
 use layout_plan::{bind_to_monitor, dedupe_items, default_layout, sanitize};
 use nav::nav_list;
-use menus::{check_row, color_row, corner_toggles, effect_options, header_options, heading, icon_options, pick_row, sep, slider_row};
+use menus::{check_row, color_row, corner_toggles, effect_options, header_options, heading, icon_options, pick_row, LABEL_W, sep, slider_row};
 pub(crate) use panel_ids::*;
 pub use style::{accent, TrayCmd};
 use style::{icon, make_tray, refresh_accent, setup_style};

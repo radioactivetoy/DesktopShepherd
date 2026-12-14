@@ -90,8 +90,11 @@ pub(super) fn heading(ui: &mut egui::Ui, text: &str) {
 
 
 /// One aligned row of the Personalize window: name, slider, value.
+/// Width of the label column of every option row in Personalize, so all controls line up.
+pub(super) const LABEL_W: f32 = 118.0;
+
 pub(super) fn slider_row(ui: &mut egui::Ui, label: &str, value: String, slider: &mut dyn FnMut(&mut egui::Ui) -> bool) -> bool {
-    let (label_w, slider_w) = (70.0, 130.0);
+    let (label_w, slider_w) = (LABEL_W, 130.0);
     let mut changed = false;
     ui.horizontal(|ui| {
         ui.add_space(14.0);
@@ -117,9 +120,9 @@ pub(super) fn pick_row(ui: &mut egui::Ui, label: &str, options: &[&str], current
     let mut pick = None;
     ui.horizontal(|ui| {
         ui.add_space(14.0);
-        // The label gets the room it needs (at least 70 px), so long labels never touch the buttons.
+        // The label gets the room it needs (at least LABEL_W), so long labels never touch the buttons.
         let g = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(14.0), crate::theme::text());
-        let (lr, _) = ui.allocate_exact_size(Vec2::new((g.size().x + 12.0).max(70.0), 30.0), Sense::hover());
+        let (lr, _) = ui.allocate_exact_size(Vec2::new((g.size().x + 12.0).max(LABEL_W), 30.0), Sense::hover());
         ui.painter().galley(Pos2::new(lr.min.x, lr.center().y - g.size().y / 2.0), g, crate::theme::text());
         ui.spacing_mut().item_spacing.x = 4.0;
         for (i, text) in options.iter().enumerate() {
