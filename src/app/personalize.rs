@@ -938,7 +938,6 @@ impl DeskApp {
                             }
                             (PTab::Looks, _, _) => {
                                 ui.spacing_mut().item_spacing.y = 8.0;
-                                ui.label(egui::RichText::new(t("Pick a look for this box. Make one the default for new boxes, or give this look to every box.")).color(crate::theme::faint()).size(12.0));
                                 dirty |= presets_row(ui, fence, presets, actions, settings);
                             }
                             (PTab::Kinds, _, _) if kind_tab_ok => {

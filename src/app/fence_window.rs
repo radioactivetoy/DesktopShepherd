@@ -1058,7 +1058,7 @@ fn grid_metrics(fence: &Fence, spacing: (f32, f32), content_w: f32) -> GridMetri
 
 /// Boxes in a group: a row of their names on top of the content; the shown one is underlined, a
 /// click on another shows that one (`Act::GroupSelect`). Takes its height off the top of `content`.
-fn group_row(ctx: &egui::Context, ui: &mut egui::Ui, id: u64, (tab_style, dots): (u8, bool), st: &UiState, actions: &mut Vec<Act>, content: &mut Rect) {
+fn group_row(ctx: &egui::Context, ui: &mut egui::Ui, id: u64, (tab_style, dots): (u8, bool), st: &mut UiState, actions: &mut Vec<Act>, content: &mut Rect) {
     let Some((members, active)) = st.groups.iter().find(|(m, _)| m.iter().any(|(mid, _)| *mid == id)) else { return };
     let row = Rect::from_min_size(content.min, Vec2::new(content.width(), 24.0));
     content.min.y += 28.0;
@@ -1088,8 +1088,20 @@ fn group_row(ctx: &egui::Context, ui: &mut egui::Ui, id: u64, (tab_style, dots):
             actions.push(Act::GroupSelect(*mid));
         }
         // Dragging a name off the strip takes that box out of the group.
-        if resp.drag_stopped() {
+        // Pulled off while the button is still down: the box comes out at once and the mouse carries it.
+        if resp.dragged() && st.tear_sent != Some(*mid) {
             if let Some(p) = ctx.input(|i| i.pointer.latest_pos()) {
+                let size = ctx.screen_rect().size();
+                if crate::app::fence_logic::dragged_out_of_strip((p.x, p.y), (size.x, size.y), row.min.y) {
+                    st.tear_sent = Some(*mid);
+                    actions.push(Act::TearOut(*mid));
+                }
+            }
+        }
+        if resp.drag_stopped() {
+            if st.tear_sent == Some(*mid) {
+                st.tear_sent = None;
+            } else if let Some(p) = ctx.input(|i| i.pointer.latest_pos()) {
                 let size = ctx.screen_rect().size();
                 if crate::app::fence_logic::dragged_out_of_strip((p.x, p.y), (size.x, size.y), row.min.y) {
                     actions.push(Act::Ungroup(*mid));

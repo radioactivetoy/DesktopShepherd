@@ -141,6 +141,8 @@ enum Act {
     GroupWith { keep: u64, join: u64 },
     /// Box menu > Remove from group.
     Ungroup(u64),
+    /// A name was dragged off a group's strip: the box leaves the group and comes under the mouse, which keeps carrying it.
+    TearOut(u64),
     /// A name in a group's strip was clicked: show that box.
     GroupSelect(u64),
     OpenManager,
@@ -242,6 +244,8 @@ struct UiState {
     move_group: Vec<u64>,
     /// The box whose title the dragged box is over right now (it shows a highlight: drop to group).
     drop_hint: Option<u64>,
+    /// The name on a group's strip that is being dragged out (so the box is only pulled out once).
+    tear_sent: Option<u64>,
     /// The highlight changed: every box draws once more.
     hint_redraw: bool,
     group_moved: bool,
@@ -402,6 +406,9 @@ pub struct DeskApp {
     search: Option<SearchState>,
     /// A folder chosen in the folder picker (New > Folder box…), waiting to become a box.
     picked_folder: Arc<Mutex<Option<String>>>,
+    /// A box just pulled out of a group by dragging its name: (box, where on the box the mouse holds it in
+    /// pixels, since when, already carried by the mouse). It follows the mouse until the button is let go.
+    tear: Option<(u64, (i32, i32), Instant, bool)>,
     /// The rename window (F2), while open: the item and the new name being typed.
     rename: Option<RenameState>,
     /// Files pasted with Ctrl+V that landed on the desktop, to put in the box worked in:
@@ -768,6 +775,7 @@ impl DeskApp {
             menu_fallback: None,
             rename: None,
             picked_folder: Arc::new(Mutex::new(None)),
+            tear: None,
             pasted: Arc::new(Mutex::new(Vec::new())),
             hotkey_applied: usize::MAX,
             hotkey_ok: true,
@@ -963,6 +971,7 @@ impl DeskApp {
                 Act::DeleteFence(id) => self.act_delete_box(id),
                 Act::GroupWith { keep, join } => self.act_group_with(keep, join),
                 Act::Ungroup(id) => self.act_ungroup(id),
+                Act::TearOut(id) => self.act_tear_out(id),
                 Act::GroupSelect(id) => self.act_group_select(id),
                 Act::RestoreDeleted(id) => self.act_restore_deleted(id),
                 Act::ExportLayout => self.act_export_layout(),

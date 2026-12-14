@@ -73,6 +73,25 @@ impl DeskApp {
                     .collect()
             };
             self.ui.movable = movable;
+            // A box just pulled out of a group follows the mouse as soon as its window is there.
+            if let Some((id, grab, since, moving)) = self.tear {
+                if !crate::ghost::primary_button_down() || since.elapsed() > Duration::from_secs(3) {
+                    self.tear = None;
+                    self.ui.moved_by_person.insert(id);
+                    self.ui.rebind.insert(id);
+                    self.redraw_all = true;
+                } else if !moving {
+                    match self.ui.hwnds.get(&id) {
+                        Some(&h) if desktop::window_visible(h) => {
+                            let snap = snap_targets(&self.ui, id, 1.0);
+                            crate::host::move_with_mouse(h, grab, snap, Vec::new());
+                            desktop::raise_above_boxes(h);
+                            self.tear = Some((id, grab, since, true));
+                        }
+                        _ => crate::runloop::wake_after(Duration::from_millis(30)),
+                    }
+                }
+            }
             // For the "Group with..." list and the strip of names on grouped boxes.
             let name_of = |f: &Fence| if f.name.trim().is_empty() { t("(no name)").to_string() } else { f.name.clone() };
             let box_names: Vec<(u64, String)> = self.layout.fences.iter().map(|f| (f.id, name_of(f))).collect();
