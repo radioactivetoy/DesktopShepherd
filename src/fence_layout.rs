@@ -270,9 +270,7 @@ pub fn paint_group_heading(painter: &egui::Painter, rect: Rect, text: &str, styl
     let y = rect.max.y - 7.0 * scale - g.size().y;
     let clip = painter.with_clip_rect(rect);
     let at = Pos2::new(x, y);
-    if style.shadow {
-        clip.galley_with_override_text_color(at + Vec2::splat(scale.max(0.6)), g.clone(), crate::ink::halo());
-    }
+    let at = if style.shadow { crate::ink::text_shadow(&clip, at, &g, scale) } else { at };
     let end = x + g.size().x;
     let h = g.size().y;
     clip.galley_with_override_text_color(at, g, crate::ink::text());
@@ -365,11 +363,9 @@ pub fn paint_details_header(painter: &egui::Painter, fence: &Fence, rect: Rect, 
         let tx = rect.min.x + x0;
         let ty = rect.center().y - g.size().y / 2.0;
         let clip = painter.with_clip_rect(hit);
-        if style.shadow {
-            clip.galley_with_override_text_color(Pos2::new(tx, ty) + Vec2::splat(scale.max(0.6)), g.clone(), crate::ink::halo());
-        }
+        let tp = if style.shadow { crate::ink::text_shadow(&clip, Pos2::new(tx, ty), &g, scale) } else { Pos2::new(tx, ty) };
         let w = g.size().x;
-        clip.galley_with_override_text_color(Pos2::new(tx, ty), g, color);
+        clip.galley_with_override_text_color(tp, g, color);
         if strong {
             // A small triangle: up = A to Z / smallest first, down = newest first.
             let down = fence.sort == SortKind::Modified;
@@ -466,9 +462,7 @@ pub fn paint_row(painter: &egui::Painter, icons: &mut IconCache, item: &DeskItem
         }
         let g = one_line(painter, text, x1 - x0, font.clone());
         let pos = Pos2::new(row.min.x + x0, row.center().y - g.size().y / 2.0);
-        if style.shadow {
-            clip.galley_with_override_text_color(pos + Vec2::splat(scale.max(0.6)), g.clone(), crate::ink::halo());
-        }
+        let pos = if style.shadow { crate::ink::text_shadow(&clip, pos, &g, scale) } else { pos };
         clip.galley_with_override_text_color(pos, g, color);
     };
     if with_name {

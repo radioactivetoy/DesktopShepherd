@@ -99,6 +99,19 @@ pub fn line() -> Color32 {
     pick(Color32::from_white_alpha(28), Color32::from_black_alpha(40))
 }
 
+/// Draws the shadow of a text one whole physical pixel (at least) down and right of `pos`, and
+/// returns `pos` snapped to the pixel grid: draw the text itself there. egui rounds every text
+/// position to a pixel, so a fractional offset (1 pt = 1.25 px at 125 %) came out as 1 or 2 px
+/// depending on where the label sat, and some labels got a detached, blurry shadow.
+pub fn text_shadow(painter: &egui::Painter, pos: egui::Pos2, galley: &std::sync::Arc<egui::Galley>, scale: f32) -> egui::Pos2 {
+    let ppp = painter.ctx().pixels_per_point().max(0.5);
+    let snap = |v: f32| (v * ppp).round() / ppp;
+    let at = egui::Pos2::new(snap(pos.x), snap(pos.y));
+    let off = (scale.max(0.6) * ppp).round().max(1.0) / ppp;
+    painter.galley_with_override_text_color(at + egui::Vec2::splat(off), galley.clone(), halo());
+    at
+}
+
 /// The halo / shadow drawn 1 px behind text.
 pub fn halo() -> Color32 {
     pick(Color32::from_black_alpha(200), Color32::from_white_alpha(150))

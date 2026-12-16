@@ -1279,9 +1279,7 @@ pub fn paint_item(painter: &egui::Painter, icons: &mut IconCache, item: &DeskIte
         let r = galley.rect.translate(pos.to_vec2()).expand2(Vec2::new(4.0 * scale, 1.0 * scale));
         clip.rect_filled(r, CornerRadius::same((5.0 * scale) as u8), if crate::ink::is_dark() { Color32::from_white_alpha(110) } else { Color32::from_black_alpha(110) });
     }
-    if style.shadow {
-        clip.galley_with_override_text_color(pos + Vec2::splat(1.0 * scale.max(0.6)), galley.clone(), crate::ink::halo());
-    }
+    let pos = if style.shadow { crate::ink::text_shadow(&clip, pos, &galley, scale) } else { pos };
     // The galley is laid out white: the colour is given here (the box's text colour, or dark ink).
     clip.galley_with_override_text_color(pos, galley, style.color.gamma_multiply(style.name_alpha));
 }
