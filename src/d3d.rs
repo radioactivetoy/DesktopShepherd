@@ -7,29 +7,19 @@
 
 use egui::{self, epaint::Primitive, ClippedPrimitive, TextureId, TexturesDelta};
 use std::collections::HashMap;
-use windows::core::{s, Result, PCSTR};
+use windows::core::{s, Result};
 use windows::Win32::Foundation::{HMODULE, RECT};
-use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
-use windows::Win32::Graphics::Direct3D::{ID3DBlob, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
+use windows::Win32::Graphics::Direct3D::{D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
 
-const SHADER: &str = r#"
-cbuffer C : register(b0) { float2 screen; float2 pad; };
-struct VSIn { float2 pos : POSITION; float2 uv : TEXCOORD; float4 col : COLOR; };
-struct PSIn { float4 pos : SV_POSITION; float2 uv : TEXCOORD; float4 col : COLOR; };
-PSIn vs(VSIn i) {
-    PSIn o;
-    o.pos = float4(2.0 * i.pos.x / screen.x - 1.0, 1.0 - 2.0 * i.pos.y / screen.y, 0.0, 1.0);
-    o.uv = i.uv;
-    o.col = i.col;
-    return o;
-}
-Texture2D t : register(t0);
-SamplerState smp : register(s0);
-float4 ps(PSIn i) : SV_TARGET { return i.col * t.Sample(smp, i.uv); }
-"#;
+/// The shaders, compiled ahead of time from `shaders/egui.hlsl` by `scripts\compile-shaders.ps1`
+/// (shader model 4.0 bytecode: any graphics card or WARP turns it into its own code, so one
+/// file serves every PC). Nothing is compiled at run time, so the shader compiler library
+/// (`d3dcompiler_47.dll`, about 4 MB) is never loaded.
+const VS_BYTECODE: &[u8] = include_bytes!("shaders/egui_vs.cso");
+const PS_BYTECODE: &[u8] = include_bytes!("shaders/egui_ps.cso");
 
 struct Tex {
     tex: ID3D11Texture2D,
@@ -98,16 +88,6 @@ impl Fit {
     }
 }
 
-fn compile(entry: PCSTR, target: PCSTR) -> Result<Vec<u8>> {
-    unsafe {
-        let mut code: Option<ID3DBlob> = None;
-        let mut err: Option<ID3DBlob> = None;
-        D3DCompile(SHADER.as_ptr() as *const _, SHADER.len(), s!("egui"), None, None, entry, target, 0, 0, &mut code, Some(&mut err))?;
-        let blob = code.ok_or_else(|| windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL))?;
-        Ok(std::slice::from_raw_parts(blob.GetBufferPointer() as *const u8, blob.GetBufferSize()).to_vec())
-    }
-}
-
 impl Renderer {
     pub fn new() -> Result<Self> {
         unsafe {
@@ -141,12 +121,11 @@ impl Renderer {
             let ctx = ctx.ok_or_else(fail)?;
             let factory: IDXGIFactory2 = CreateDXGIFactory2(DXGI_CREATE_FACTORY_FLAGS(0))?;
 
-            let vs_code = compile(s!("vs"), s!("vs_4_0"))?;
-            let ps_code = compile(s!("ps"), s!("ps_4_0"))?;
+            let (vs_code, ps_code) = (VS_BYTECODE, PS_BYTECODE);
             let mut vs = None;
-            device.CreateVertexShader(&vs_code, None, Some(&mut vs))?;
+            device.CreateVertexShader(vs_code, None, Some(&mut vs))?;
             let mut ps = None;
-            device.CreatePixelShader(&ps_code, None, Some(&mut ps))?;
+            device.CreatePixelShader(ps_code, None, Some(&mut ps))?;
             let elems = [
                 D3D11_INPUT_ELEMENT_DESC {
                     SemanticName: s!("POSITION"),
@@ -177,7 +156,7 @@ impl Renderer {
                 },
             ];
             let mut layout = None;
-            device.CreateInputLayout(&elems, &vs_code, Some(&mut layout))?;
+            device.CreateInputLayout(&elems, vs_code, Some(&mut layout))?;
             let mut cbuf = None;
             device.CreateBuffer(
                 &D3D11_BUFFER_DESC {
@@ -551,6 +530,16 @@ impl Renderer {
 
     pub fn resize(&self, swapchain: &IDXGISwapChain1, w: u32, h: u32) -> Result<()> {
         unsafe { swapchain.ResizeBuffers(2, w.max(1), h.max(1), DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SWAP_CHAIN_FLAG(0)) }
+    }
+}
+
+#[cfg(test)]
+mod shader_tests {
+    #[test]
+    fn the_embedded_shaders_are_compiled_bytecode() {
+        // Compiled Direct3D shaders start with "DXBC".
+        assert!(super::VS_BYTECODE.starts_with(b"DXBC") && super::VS_BYTECODE.len() > 100);
+        assert!(super::PS_BYTECODE.starts_with(b"DXBC") && super::PS_BYTECODE.len() > 100);
     }
 }
 
