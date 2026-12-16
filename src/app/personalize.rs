@@ -921,6 +921,7 @@ impl DeskApp {
                             (PTab::Widget, Some(kind), Some(wc)) => {
                                 ui.spacing_mut().item_spacing.y = 8.0;
                                 let was = wc.data.clone();
+                                crate::widgets::set_current_box(ui.ctx(), fence.id);
                                 dirty |= (kind.make)().settings(ui, &mut wc.data);
                                 if wc.data != was {
                                     if let (Some(a), Some(b)) = (was.as_object(), wc.data.as_object()) {

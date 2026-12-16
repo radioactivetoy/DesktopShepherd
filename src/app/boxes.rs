@@ -129,6 +129,13 @@ impl DeskApp {
             self.ui.snap_grid = if self.layout.settings.snap_grid { self.layout.settings.grid_size.clamp(4.0, 200.0) } else { 0.0 };
             let ids: Vec<u64> = self.layout.fences.iter().map(|f| f.id).collect();
             hosts.retain(&ids);
+            // A deleted box's Picture / Now playing textures go too (they are kept under the box id).
+            for id in std::mem::take(&mut self.ui.widget_boxes) {
+                if !ids.contains(&id) {
+                    crate::widgets::release_textures(&hosts.ctx, id);
+                }
+            }
+            self.ui.widget_boxes = self.layout.fences.iter().filter(|f| f.widget.is_some()).map(|f| f.id).collect();
             self.ui.box_pics.retain(|id, _| ids.contains(id));
             let ink_gen_now = crate::backdrop::generation();
             // Acrylic look: the program's blurred wallpaper, only while a shown box uses it.

@@ -805,6 +805,9 @@ impl Default for Settings {
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Layout {
+    /// The night look the boxes wear right now (not saved), to notice a change of the chosen one.
+    #[serde(skip)]
+    pub night_applied: Option<String>,
     pub version: u32,
     pub next_id: u64,
     pub settings: Settings,
@@ -1056,9 +1059,13 @@ impl Layout {
     pub fn sync_night_look(&mut self, night: bool) -> bool {
         // Nothing to do (the usual case, every pass): all boxes already are as they should be.
         let on = night && self.settings.night_look.is_some();
-        if !self.fences.iter().any(|f| f.day_look.is_some() != on) {
+        let look_changed = on && self.night_applied != self.settings.night_look;
+        if !look_changed && !self.fences.iter().any(|f| f.day_look.is_some() != on) {
             return false;
         }
+        // The night look was swapped for another while it is night: the boxes take the new one
+        // (their day looks stay). Right after start-up nothing is known yet: just note it.
+        let reapply = look_changed && self.night_applied.is_some();
         let want = if on { self.settings.night_look.clone().and_then(|n| self.find_look(&n)) } else { None };
         if on && want.is_none() {
             return false; // the chosen look is gone: leave the boxes alone (and don't look again every pass)
@@ -1089,9 +1096,14 @@ impl Layout {
                     }
                     changed = true;
                 }
+                (Some(look), true) if reapply => {
+                    f.copy_look_keeping(look, true, true);
+                    changed = true;
+                }
                 _ => {}
             }
         }
+        self.night_applied = if on { self.settings.night_look.clone() } else { None };
         changed
     }
 
@@ -2381,6 +2393,21 @@ mod old_look_tests {
         assert!(l.sync_night_look(false));
         assert!(l.fences[0].day_look.is_none());
         assert_eq!(l.fences[0].icon_size, 77, "the evening edit survives the morning");
+    }
+
+    #[test]
+    fn night_look_changed_in_the_evening_is_applied() {
+        let a = Fence { id: 1, color: [9, 9, 9], ..Fence::default() };
+        let mut l = Layout { fences: vec![a], ..Layout::default() };
+        l.settings.night_look = Some("Solid dark".into());
+        assert!(l.sync_night_look(true));
+        l.settings.night_look = Some("Paper".into());
+        let light = l.find_look("Paper");
+        assert!(l.sync_night_look(true), "the new night look is put on");
+        assert_eq!(l.fences[0].color, light.map(|p| p.color).unwrap_or_default());
+        assert!(!l.sync_night_look(true), "and then nothing more");
+        assert!(l.sync_night_look(false));
+        assert_eq!(l.fences[0].color, [9, 9, 9], "the day look is still the original");
     }
 
     #[test]

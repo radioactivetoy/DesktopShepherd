@@ -6,7 +6,7 @@ use super::*;
 /// the boxes), made at most 1280 px wide or tall, then turned into a texture once and dropped.
 static PICTURES: std::sync::Mutex<Option<std::collections::HashMap<String, Result<Option<egui::ColorImage>, String>>>> = std::sync::Mutex::new(None);
 /// A picture chosen in Windows' file picker (opened from the settings window), not yet used.
-static PICKED_PICTURE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static PICKED_PICTURE: std::sync::Mutex<Option<(u64, String)>> = std::sync::Mutex::new(None);
 static PICKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn start_picture_load(path: String) {
@@ -50,7 +50,7 @@ fn start_picture_load(path: String) {
 }
 
 /// A folder chosen in Windows' folder picker (from the settings window), not yet used.
-static PICKED_FOLDER: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static PICKED_FOLDER: std::sync::Mutex<Option<(u64, String)>> = std::sync::Mutex::new(None);
 
 /// The slideshow of one picture frame (kept in the box's temporary memory, not saved).
 #[derive(Clone)]
@@ -173,6 +173,16 @@ fn slide_ok(ui: &mut Ui) {
     }
 }
 
+/// The picker's answer, if it was asked for by box `bid`.
+fn take_picked(slot: &std::sync::Mutex<Option<(u64, String)>>, bid: u64) -> Option<String> {
+    let mut g = slot.lock().ok()?;
+    if g.as_ref().is_some_and(|(b, _)| *b == bid) {
+        g.take().map(|(_, p)| p)
+    } else {
+        None
+    }
+}
+
 pub(super) struct Picture;
 
 impl DeskWidget for Picture {
@@ -271,11 +281,13 @@ impl DeskWidget for Picture {
 
     fn settings(&self, ui: &mut Ui, data: &mut Value) -> bool {
         let mut changed = false;
-        if let Some(p) = PICKED_PICTURE.lock().ok().and_then(|mut p| p.take()) {
+        // The answer of the file picker belongs to the box it was opened from.
+        let bid = super::current_box(ui.ctx());
+        if let Some(p) = take_picked(&PICKED_PICTURE, bid) {
             data["path"] = json!(p);
             changed = true;
         }
-        if let Some(f) = PICKED_FOLDER.lock().ok().and_then(|mut p| p.take()) {
+        if let Some(f) = take_picked(&PICKED_FOLDER, bid) {
             data["folder"] = json!(f);
             changed = true;
         }
@@ -305,10 +317,10 @@ impl DeskWidget for Picture {
                 let picking = PICKING.load(std::sync::atomic::Ordering::SeqCst);
                 if ui.add_enabled(!picking, egui::Button::new(t("Choose…"))).clicked() {
                     PICKING.store(true, std::sync::atomic::Ordering::SeqCst);
-                    let _ = std::thread::Builder::new().name("picture-picker".into()).spawn(|| {
+                    let _ = std::thread::Builder::new().name("picture-picker".into()).spawn(move || {
                         let picked = crate::desktop::pick_folder("Choose a folder of pictures");
                         if let (Some(p), Ok(mut slot)) = (picked, PICKED_FOLDER.lock()) {
-                            *slot = Some(p);
+                            *slot = Some((bid, p));
                         }
                         PICKING.store(false, std::sync::atomic::Ordering::SeqCst);
                         #[cfg(windows)]
@@ -345,10 +357,10 @@ impl DeskWidget for Picture {
             if ui.add_enabled(!picking, egui::Button::new(t("Choose…"))).clicked() {
                 PICKING.store(true, std::sync::atomic::Ordering::SeqCst);
                 // Windows' file picker waits for the person: on its own thread, never the boxes'.
-                let _ = std::thread::Builder::new().name("picture-picker".into()).spawn(|| {
+                let _ = std::thread::Builder::new().name("picture-picker".into()).spawn(move || {
                     let picked = crate::desktop::pick_picture();
                     if let (Some(p), Ok(mut slot)) = (picked, PICKED_PICTURE.lock()) {
-                        *slot = Some(p);
+                        *slot = Some((bid, p));
                     }
                     PICKING.store(false, std::sync::atomic::Ordering::SeqCst);
                     #[cfg(windows)]
