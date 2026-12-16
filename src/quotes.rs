@@ -32,6 +32,8 @@ struct State {
     /// The symbols the last round asked for, and the ones the widgets want now.
     fetched_for: Vec<String>,
     wanted: Vec<String>,
+    /// When each symbol was last asked for by a widget on show (several widgets share the reader).
+    asked: HashMap<String, Instant>,
     interval: Duration,
     next_due: Option<Instant>,
     fails: u32,
@@ -180,6 +182,7 @@ impl DeskWidget for Quotes {
         let rect = ui.max_rect();
         let mut out = WidgetOutput { changed: false, repaint_after: Some(Duration::from_secs(60)) };
         if syms.is_empty() {
+            out.repaint_after = None; // only the hint shows: nothing to redraw until the settings change
             ui.add_space(6.0);
             ui.label(egui::RichText::new(t("Right-click here and choose \"Widget settings…\" to add symbols.")).size(13.0 * sc).color(crate::ink::gray(220)));
             return out;
@@ -188,7 +191,15 @@ impl DeskWidget for Quotes {
         let (quotes, unavailable, updated) = {
             let Ok(mut g) = STATE.lock() else { return out };
             let s = g.get_or_insert_with(Default::default);
-            s.wanted = syms.iter().map(|x| x.0.clone()).collect();
+            let now = Instant::now();
+            for x in &syms {
+                s.asked.insert(x.0.clone(), now);
+            }
+            // Every widget on show keeps its symbols; one not drawn for 3 minutes lets go of them.
+            s.asked.retain(|_, t| now.duration_since(*t) < Duration::from_secs(180));
+            let mut wanted: Vec<String> = s.asked.keys().cloned().collect();
+            wanted.sort();
+            s.wanted = wanted;
             s.interval = Duration::from_secs(interval_minutes(data) * 60);
             (s.quotes.clone(), s.unavailable, s.updated)
         };

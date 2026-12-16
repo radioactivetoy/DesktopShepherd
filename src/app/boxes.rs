@@ -49,6 +49,10 @@ impl DeskApp {
                 self.icons.clear();
                 self.ui.hwnds.clear();
                 self.ui.rounded.clear();
+                // Textures of the old device: pictures behind the icons and the blurred wallpaper.
+                self.ui.box_pics.clear();
+                self.ui.wall_blur = Default::default();
+                self.redraw_all = true;
             } else {
                 ctx.request_repaint_after(Duration::from_secs(2));
             }
@@ -125,6 +129,13 @@ impl DeskApp {
             self.ui.snap_grid = if self.layout.settings.snap_grid { self.layout.settings.grid_size.clamp(4.0, 200.0) } else { 0.0 };
             let ids: Vec<u64> = self.layout.fences.iter().map(|f| f.id).collect();
             hosts.retain(&ids);
+            // A deleted box's Picture / Now playing textures go too (they are kept under the box id).
+            for id in std::mem::take(&mut self.ui.widget_boxes) {
+                if !ids.contains(&id) {
+                    crate::widgets::release_textures(&hosts.ctx, id);
+                }
+            }
+            self.ui.widget_boxes = self.layout.fences.iter().filter(|f| f.widget.is_some()).map(|f| f.id).collect();
             self.ui.box_pics.retain(|id, _| ids.contains(id));
             let ink_gen_now = crate::backdrop::generation();
             // Acrylic look: the program's blurred wallpaper, only while a shown box uses it.
@@ -148,6 +159,9 @@ impl DeskApp {
             for fence in self.layout.fences.iter_mut() {
                 if self.boxes_hidden || fence.page != self.layout.current_page || self.away.contains(&fence.id) {
                     crate::boxpic::release(&mut self.ui.box_pics, fence.id); // its picture's memory goes too
+                    if fence.widget.is_some() {
+                        crate::widgets::release_textures(&hosts.ctx, fence.id);
+                    }
                     continue; // on another page, its monitor not connected, or all hidden: nothing to draw
                 }
                 // Under a full-screen / maximized window, wholly under other windows, or screen off /
@@ -157,6 +171,9 @@ impl DeskApp {
                 // (Quick Reveal: the boxes are above the windows, so they are seen and drawn.)
                 if self.revealed.is_none() && (under_windows || box_is_hidden_from_view(fence, self.asleep, self.occ_rect)) {
                     crate::boxpic::release(&mut self.ui.box_pics, fence.id);
+                    if fence.widget.is_some() {
+                        crate::widgets::release_textures(&hosts.ctx, fence.id);
+                    }
                     if self.occluded.insert(fence.id) {
                         hosts.set_occluded(fence.id);
                     }
@@ -270,7 +287,7 @@ impl DeskApp {
             }
             // A covered box: look at the windows again now and then, as a window can move away
             // without Windows saying so (e.g. Win+arrow).
-            if covered > 0 {
+            if covered > 0 && !self.asleep {
                 desktop::recheck_windows_after(Duration::from_secs(2));
             }
             // Wake up again when the earliest box timer is due (see HostSystem::next_due).

@@ -133,13 +133,20 @@ fn media_helper() {
             if last_media.map(|t| t.elapsed() >= every.mul_f32(0.9)).unwrap_or(true) {
                 let prev = MEDIA.lock().ok().and_then(|g| g.clone()).map(|(_, m)| m).unwrap_or_default();
                 let info = std::panic::catch_unwind(|| read_media(&prev)).unwrap_or_default();
+                let sig = |v: &[MediaInfo]| v.iter().map(|m| (m.app.clone(), m.title.clone(), m.artist.clone(), m.playing)).collect::<Vec<_>>();
+                let changed = sig(&prev) != sig(&info);
+                let playing = info.iter().any(|m| m.playing);
                 if let Ok(mut g) = MEDIA.lock() {
                     *g = Some((std::time::Instant::now(), info));
                 }
                 last_media = Some(std::time::Instant::now());
                 let _ = std::panic::catch_unwind(crate::audio::tick);
+                // The boxes need drawing again when something plays (the bar moves) or what is
+                // there changed; an unchanged "nothing playing" wakes nobody.
                 #[cfg(windows)]
-                crate::runloop::wake_after(Duration::ZERO);
+                if changed || playing || crate::leak_test("media") {
+                    crate::runloop::wake_after(Duration::ZERO);
+                }
             } else if std::panic::catch_unwind(crate::audio::tick).unwrap_or(false) {
                 #[cfg(windows)]
                 crate::runloop::wake_after(Duration::ZERO);
@@ -272,7 +279,8 @@ impl DeskWidget for Media {
         let all: Vec<MediaInfo> = MEDIA.lock().ok().and_then(|g| g.as_ref().map(|(_, m)| m.clone())).unwrap_or_default();
         // Nothing playing: an empty box (it fills again when music starts).
         if all.is_empty() {
-            return WidgetOutput { changed: false, repaint_after: Some(if crate::leak_test("media") { Duration::from_millis(100) } else { Duration::from_secs(3) }) };
+            // (the helper wakes the boxes itself when music starts)
+            return WidgetOutput { changed: false, repaint_after: if crate::leak_test("media") { Some(Duration::from_millis(100)) } else { None } };
         }
         // Several players: the one chosen with the dots (by its app), else Windows' current one.
         let sid = ui.make_persistent_id("media-player");
@@ -297,7 +305,7 @@ impl DeskWidget for Media {
         let side = (full.height() - 8.0).min(full.width() * 0.42).max(32.0);
         let art_rect = egui::Rect::from_min_size(Pos2::new(full.min.x, full.center().y - side / 2.0), egui::vec2(side, side));
         // The cover with rounded corners: one texture per widget, replaced when the song changes.
-        let tid = ui.make_persistent_id("media-art");
+        let tid = super::texture_id(ui.ctx(), "media-art");
         match &m.art {
             Some((key, img)) => {
                 let held: Option<(u64, egui::TextureHandle)> = ui.ctx().data(|d| d.get_temp(tid));

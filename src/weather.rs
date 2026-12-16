@@ -257,9 +257,10 @@ impl DeskWidget for Weather {
     fn ui(&self, ui: &mut Ui, data: &mut Value) -> WidgetOutput {
         let sc = crate::widgets::text_scale(data);
         let bar_col = crate::widgets::widget_accent(data, Color32::from_rgb(255, 196, 90));
-        let out = WidgetOutput { changed: false, repaint_after: Some(Duration::from_secs(if crate::leak_test("weather") { 60 } else { 600 })) };
+        let mut out = WidgetOutput { changed: false, repaint_after: Some(Duration::from_secs(if crate::leak_test("weather") { 60 } else { 600 })) };
         let list = places(data);
         if list.is_empty() {
+            out.repaint_after = None; // only the hint shows
             ui.add_space(6.0);
             ui.label(egui::RichText::new(t("Right-click here and choose \"Widget settings…\" to pick a place.")).size(13.0 * sc).color(crate::ink::gray(220)));
             return out;

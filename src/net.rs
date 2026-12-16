@@ -136,6 +136,9 @@ pub fn fetch(url: &str, max: usize, budget: std::time::Duration, allow_http: boo
                 break;
             }
             let start = body.len();
+            // Never grow past the limit (plus one byte, to notice it) whatever the server announces.
+            let room = max.saturating_sub(start).saturating_add(1);
+            let avail = avail.min(room.min(u32::MAX as usize) as u32);
             body.resize(start + avail as usize, 0);
             let mut read: u32 = 0;
             if WinHttpReadData(request.0, body[start..].as_mut_ptr() as *mut _, avail, &mut read).is_err() {

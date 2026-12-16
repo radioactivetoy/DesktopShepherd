@@ -6,7 +6,7 @@ use super::*;
 /// the boxes), made at most 1280 px wide or tall, then turned into a texture once and dropped.
 static PICTURES: std::sync::Mutex<Option<std::collections::HashMap<String, Result<Option<egui::ColorImage>, String>>>> = std::sync::Mutex::new(None);
 /// A picture chosen in Windows' file picker (opened from the settings window), not yet used.
-static PICKED_PICTURE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static PICKED_PICTURE: std::sync::Mutex<Option<(u64, String)>> = std::sync::Mutex::new(None);
 static PICKING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn start_picture_load(path: String) {
@@ -50,7 +50,7 @@ fn start_picture_load(path: String) {
 }
 
 /// A folder chosen in Windows' folder picker (from the settings window), not yet used.
-static PICKED_FOLDER: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static PICKED_FOLDER: std::sync::Mutex<Option<(u64, String)>> = std::sync::Mutex::new(None);
 
 /// The slideshow of one picture frame (kept in the box's temporary memory, not saved).
 #[derive(Clone)]
@@ -62,7 +62,11 @@ struct Slide {
     since: std::time::Instant,
     /// Move on at the next draw (the picture could not be read).
     due: bool,
+    /// Pictures in a row that could not be read: after a few, wait the usual time instead of 1 s.
+    fails: u8,
 }
+
+const MAX_QUICK_SKIPS: u8 = 5;
 
 /// The pictures of a folder (PNG and JPEG, the types the frame accepts), sorted by name.
 fn folder_pictures(folder: &str) -> Vec<String> {
@@ -133,12 +137,12 @@ fn slide_current(ui: &mut Ui, data: &Value, out: &mut WidgetOutput) -> String {
         Some(s) if s.folder == folder => {
             // Time to move on (or the first one could not be read): list the folder now.
             let files = folder_pictures(&folder);
-            Slide { current: next_picture(&files, &s.current, random), folder, random, since: now, due: false }
+            Slide { current: next_picture(&files, &s.current, random), folder, random, since: now, due: false, fails: s.fails }
         }
         _ => {
             let files = folder_pictures(&folder);
             let first = if random { next_picture(&files, "", true) } else { files.first().cloned().unwrap_or_default() };
-            Slide { current: first, folder, random, since: now, due: false }
+            Slide { current: first, folder, random, since: now, due: false, fails: 0 }
         }
     };
     let left = every.saturating_sub(now.duration_since(next.since));
@@ -153,8 +157,29 @@ fn slide_skip(ui: &mut Ui) {
     let sid = ui.make_persistent_id("picture-slide");
     let state: Option<Slide> = ui.ctx().data(|d| d.get_temp(sid));
     if let Some(mut s) = state {
-        s.due = true;
+        s.fails = s.fails.saturating_add(1);
+        s.due = s.fails <= MAX_QUICK_SKIPS; // then it waits for its turn like any other picture
         ui.ctx().data_mut(|d| d.insert_temp(sid, s));
+    }
+}
+
+/// The picture on show is fine: the run of failures ends.
+fn slide_ok(ui: &mut Ui) {
+    let sid = ui.make_persistent_id("picture-slide");
+    let state: Option<Slide> = ui.ctx().data(|d| d.get_temp(sid));
+    if let Some(mut s) = state.filter(|s| s.fails > 0) {
+        s.fails = 0;
+        ui.ctx().data_mut(|d| d.insert_temp(sid, s));
+    }
+}
+
+/// The picker's answer, if it was asked for by box `bid`.
+fn take_picked(slot: &std::sync::Mutex<Option<(u64, String)>>, bid: u64) -> Option<String> {
+    let mut g = slot.lock().ok()?;
+    if g.as_ref().is_some_and(|(b, _)| *b == bid) {
+        g.take().map(|(_, p)| p)
+    } else {
+        None
     }
 }
 
@@ -169,7 +194,7 @@ impl DeskWidget for Picture {
         let rect = ui.max_rect();
         if path.is_empty() {
             // Picture cleared: free the old texture.
-            let tid = ui.make_persistent_id("picture-tex");
+            let tid = super::texture_id(ui.ctx(), "picture-tex");
             ui.ctx().data_mut(|d| d.remove::<(String, egui::TextureHandle)>(tid));
             // A picture icon in a soft rounded frame, with the hint under it.
             let c = rect.center() - egui::vec2(0.0, 14.0);
@@ -183,7 +208,7 @@ impl DeskWidget for Picture {
         }
         // The texture, once made, lives in this box's memory; the decoded copy is dropped.
         // One texture per picture frame: replaced (the old one freed) when the picture changes.
-        let tid = ui.make_persistent_id("picture-tex");
+        let tid = super::texture_id(ui.ctx(), "picture-tex");
         let held: Option<(String, egui::TextureHandle)> = ui.ctx().data(|d| d.get_temp(tid));
         let tex = match held.clone().filter(|(p, _)| *p == path).map(|(_, t)| t) {
             Some(t) => Some(t),
@@ -216,7 +241,10 @@ impl DeskWidget for Picture {
                     if folder_mode {
                         // A picture that can't be read is skipped: on to the next one.
                         slide_skip(ui);
-                        out.repaint_after = Some(Duration::from_secs(1));
+                        let quick = ui.ctx().data(|d| d.get_temp::<Slide>(ui.make_persistent_id("picture-slide"))).is_some_and(|s| s.fails <= MAX_QUICK_SKIPS);
+                        if quick {
+                            out.repaint_after = Some(Duration::from_secs(1));
+                        } // else: slide_current already set the next look at the usual time
                     }
                     return out;
                 }
@@ -227,6 +255,9 @@ impl DeskWidget for Picture {
             }
         };
         let Some(tex) = tex else { return out };
+        if folder_mode {
+            slide_ok(ui);
+        }
         let [tw, th] = tex.size().map(|v| v.max(1) as f32);
         let (rw, rh) = (rect.width().max(1.0), rect.height().max(1.0));
         let full = egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
@@ -250,11 +281,13 @@ impl DeskWidget for Picture {
 
     fn settings(&self, ui: &mut Ui, data: &mut Value) -> bool {
         let mut changed = false;
-        if let Some(p) = PICKED_PICTURE.lock().ok().and_then(|mut p| p.take()) {
+        // The answer of the file picker belongs to the box it was opened from.
+        let bid = super::current_box(ui.ctx());
+        if let Some(p) = take_picked(&PICKED_PICTURE, bid) {
             data["path"] = json!(p);
             changed = true;
         }
-        if let Some(f) = PICKED_FOLDER.lock().ok().and_then(|mut p| p.take()) {
+        if let Some(f) = take_picked(&PICKED_FOLDER, bid) {
             data["folder"] = json!(f);
             changed = true;
         }
@@ -284,10 +317,10 @@ impl DeskWidget for Picture {
                 let picking = PICKING.load(std::sync::atomic::Ordering::SeqCst);
                 if ui.add_enabled(!picking, egui::Button::new(t("Choose…"))).clicked() {
                     PICKING.store(true, std::sync::atomic::Ordering::SeqCst);
-                    let _ = std::thread::Builder::new().name("picture-picker".into()).spawn(|| {
+                    let _ = std::thread::Builder::new().name("picture-picker".into()).spawn(move || {
                         let picked = crate::desktop::pick_folder("Choose a folder of pictures");
                         if let (Some(p), Ok(mut slot)) = (picked, PICKED_FOLDER.lock()) {
-                            *slot = Some(p);
+                            *slot = Some((bid, p));
                         }
                         PICKING.store(false, std::sync::atomic::Ordering::SeqCst);
                         #[cfg(windows)]
@@ -324,10 +357,10 @@ impl DeskWidget for Picture {
             if ui.add_enabled(!picking, egui::Button::new(t("Choose…"))).clicked() {
                 PICKING.store(true, std::sync::atomic::Ordering::SeqCst);
                 // Windows' file picker waits for the person: on its own thread, never the boxes'.
-                let _ = std::thread::Builder::new().name("picture-picker".into()).spawn(|| {
+                let _ = std::thread::Builder::new().name("picture-picker".into()).spawn(move || {
                     let picked = crate::desktop::pick_picture();
                     if let (Some(p), Ok(mut slot)) = (picked, PICKED_PICTURE.lock()) {
-                        *slot = Some(p);
+                        *slot = Some((bid, p));
                     }
                     PICKING.store(false, std::sync::atomic::Ordering::SeqCst);
                     #[cfg(windows)]

@@ -375,7 +375,8 @@ pub(super) fn search_widget(ui: &mut egui::Ui, id: u64, desk: &DeskState, icons:
         let mut job = egui::text::LayoutJob::default();
         job.wrap.max_width = rect.width() - 40.0;
         let (lname, lq) = (it.name.to_lowercase(), q.trim().to_lowercase());
-        let hit = if lname.len() == it.name.len() && !lq.is_empty() { lname.find(&lq) } else { None };
+        // (the position is used on the original name: it must fall on letter boundaries there too)
+        let hit = if lname.len() == it.name.len() && !lq.is_empty() { lname.find(&lq).filter(|s| it.name.is_char_boundary(*s) && it.name.is_char_boundary(*s + lq.len())) } else { None };
         let fmt = |bold: bool| egui::TextFormat { font_id: font.clone(), color: if bold { Color32::WHITE } else { base_col.linear_multiply(0.85) }, underline: if bold && i != sel { egui::Stroke::new(1.0_f32, crate::ink::soft()) } else { egui::Stroke::NONE }, ..Default::default() };
         match hit {
             Some(s) => {
