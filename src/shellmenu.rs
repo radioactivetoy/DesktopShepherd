@@ -561,8 +561,14 @@ unsafe fn copy_data_text(lp: LPARAM) -> Option<(usize, String)> {
     if cds.lpData.is_null() {
         return Some((cds.dwData, String::new()));
     }
-    let s = std::slice::from_raw_parts(cds.lpData as *const u16, cds.cbData as usize / 2);
-    Some((cds.dwData, String::from_utf16_lossy(s)))
+    // Requests are short paths and names: refuse anything absurd, and read it byte by byte (no
+    // assumption about alignment).
+    if cds.cbData > 1024 * 1024 {
+        return None;
+    }
+    let bytes = std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize);
+    let units: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    Some((cds.dwData, String::from_utf16_lossy(&units)))
 }
 
 /// App side: a result from the server (the DesktopShepherd entry chosen). Called by the main
@@ -731,8 +737,8 @@ pub fn run_server(args: &[String]) -> i32 {
             return 0;
         };
         SELF_WND.with(|s| s.set(owner.0 as isize));
-        // Look every 5 s whether the app is still there.
-        SetTimer(owner, 1, 5000, None);
+        // Look every 30 s whether the app is still there (a prepared menu is checked for age when used).
+        SetTimer(owner, 1, 30_000, None);
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);

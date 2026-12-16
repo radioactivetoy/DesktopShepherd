@@ -287,7 +287,7 @@ impl DeskApp {
             }
             // A covered box: look at the windows again now and then, as a window can move away
             // without Windows saying so (e.g. Win+arrow).
-            if covered > 0 {
+            if covered > 0 && !self.asleep {
                 desktop::recheck_windows_after(Duration::from_secs(2));
             }
             // Wake up again when the earliest box timer is due (see HostSystem::next_due).

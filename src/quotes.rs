@@ -182,6 +182,7 @@ impl DeskWidget for Quotes {
         let rect = ui.max_rect();
         let mut out = WidgetOutput { changed: false, repaint_after: Some(Duration::from_secs(60)) };
         if syms.is_empty() {
+            out.repaint_after = None; // only the hint shows: nothing to redraw until the settings change
             ui.add_space(6.0);
             ui.label(egui::RichText::new(t("Right-click here and choose \"Widget settings…\" to add symbols.")).size(13.0 * sc).color(crate::ink::gray(220)));
             return out;

@@ -193,6 +193,11 @@ fn main() {
     // Replace the saved boxes with the original program's (run while the app is closed);
     // the current layout is backed up first.
     if args.iter().any(|a| a == "--import-original") {
+        // The running app would write its own layout over the imported one.
+        if !desktop::claim_single_instance() {
+            storage::log_line("import: DesktopShepherd is running; close it first");
+            return;
+        }
         let current = storage::load().unwrap_or_default();
         match import_original::boxes_from_original(&current) {
             Some(l) => {
