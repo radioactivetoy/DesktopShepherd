@@ -988,6 +988,7 @@ fn widget_content(
         Some(_) if wc.kind == "search" => search_widget(&mut child, fence_id, desk, icons, actions, &mut st.search_cache),
         Some(_) if wc.kind == "recent" => recent_widget(&mut child, &wc.data, icons),
         Some(kind) => {
+            widgets::set_current_box(ctx, fence_id);
             let out = (kind.make)().ui(&mut child, &mut wc.data);
             if out.changed {
                 // Typing in a note and the like: save, but only this box needs drawing again.

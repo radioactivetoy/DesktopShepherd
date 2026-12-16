@@ -152,6 +152,9 @@ impl DeskApp {
             for fence in self.layout.fences.iter_mut() {
                 if self.boxes_hidden || fence.page != self.layout.current_page || self.away.contains(&fence.id) {
                     crate::boxpic::release(&mut self.ui.box_pics, fence.id); // its picture's memory goes too
+                    if fence.widget.is_some() {
+                        crate::widgets::release_textures(&hosts.ctx, fence.id);
+                    }
                     continue; // on another page, its monitor not connected, or all hidden: nothing to draw
                 }
                 // Under a full-screen / maximized window, wholly under other windows, or screen off /
@@ -161,6 +164,9 @@ impl DeskApp {
                 // (Quick Reveal: the boxes are above the windows, so they are seen and drawn.)
                 if self.revealed.is_none() && (under_windows || box_is_hidden_from_view(fence, self.asleep, self.occ_rect)) {
                     crate::boxpic::release(&mut self.ui.box_pics, fence.id);
+                    if fence.widget.is_some() {
+                        crate::widgets::release_textures(&hosts.ctx, fence.id);
+                    }
                     if self.occluded.insert(fence.id) {
                         hosts.set_occluded(fence.id);
                     }

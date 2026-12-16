@@ -297,7 +297,7 @@ impl DeskWidget for Media {
         let side = (full.height() - 8.0).min(full.width() * 0.42).max(32.0);
         let art_rect = egui::Rect::from_min_size(Pos2::new(full.min.x, full.center().y - side / 2.0), egui::vec2(side, side));
         // The cover with rounded corners: one texture per widget, replaced when the song changes.
-        let tid = ui.make_persistent_id("media-art");
+        let tid = super::texture_id(ui.ctx(), "media-art");
         match &m.art {
             Some((key, img)) => {
                 let held: Option<(u64, egui::TextureHandle)> = ui.ctx().data(|d| d.get_temp(tid));

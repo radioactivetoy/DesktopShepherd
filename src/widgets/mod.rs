@@ -133,6 +133,30 @@ pub fn sparkline(p: &egui::Painter, r: egui::Rect, vals: &[f32], slots: usize, c
     p.add(egui::Shape::line(pts, Stroke::new(1.5_f32, col)));
 }
 
+/// Which box the widget being drawn sits in (set by the box window before it draws the widget), so
+/// a widget can keep its textures under a key its box can find again.
+pub fn set_current_box(ctx: &egui::Context, box_id: u64) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new("widget-current-box"), box_id));
+}
+
+pub fn current_box(ctx: &egui::Context) -> u64 {
+    ctx.data(|d| d.get_temp::<u64>(egui::Id::new("widget-current-box"))).unwrap_or(0)
+}
+
+/// Where a widget keeps its texture (`name`) for the box it is drawn in.
+pub fn texture_id(ctx: &egui::Context, name: &'static str) -> egui::Id {
+    egui::Id::new((name, current_box(ctx)))
+}
+
+/// Frees the textures of the Picture and Now playing widgets of a box that isn't shown (other
+/// page, hidden, covered) or is gone; they are made again when it is shown.
+pub fn release_textures(ctx: &egui::Context, box_id: u64) {
+    ctx.data_mut(|d| {
+        d.remove::<(String, egui::TextureHandle)>(egui::Id::new(("picture-tex", box_id)));
+        d.remove::<(u64, egui::TextureHandle)>(egui::Id::new(("media-art", box_id)));
+    });
+}
+
 pub fn find(id: &str) -> Option<&'static WidgetKind> {
     REGISTRY.iter().find(|k| k.id == id)
 }

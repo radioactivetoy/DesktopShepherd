@@ -230,18 +230,20 @@ mod disk {
             let cut = std::fs::OpenOptions::new().write(true).open(file()).and_then(|f| f.set_len(good_end));
             crate::storage::log_line(&format!("icon cache: cut a damaged end at byte {good_end} ({})", if cut.is_ok() { "ok" } else { "failed" }));
         }
-        if last.len() > MAX_PICTURES {
-            let _ = std::fs::remove_file(file());
-            return;
+        // Too many pictures piled up: keep the newest ones (the later in the file, the newer).
+        let mut keep_at: Vec<u64> = last.values().copied().collect();
+        if keep_at.len() > MAX_PICTURES {
+            keep_at.sort_unstable_by(|a, b| b.cmp(a));
+            keep_at.truncate(MAX_PICTURES);
         }
-        if total <= last.len() + 20 {
+        if total <= keep_at.len() + 20 {
             return;
         }
         // Pass 2: copy the records that stay, one at a time.
         let tmp = file().with_extension("tmp");
         let Ok(out) = std::fs::File::create(&tmp) else { return };
         let mut out = std::io::BufWriter::new(out);
-        let keep: std::collections::HashSet<u64> = last.values().copied().collect();
+        let keep: std::collections::HashSet<u64> = keep_at.into_iter().collect();
         let mut ok = true;
         scan(|at, rec| {
             if keep.contains(&at) {
@@ -258,7 +260,12 @@ mod disk {
             let _ = std::fs::remove_file(file());
             let _ = std::fs::rename(&tmp, file());
         }
+        // Every place in the file moved: the index read at start no longer fits.
+        REWRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
+
+    /// How many times the file was rewritten by `tidy` (the start-up index is only good for 0).
+    pub static REWRITES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
     #[cfg(test)]
     mod tests {
@@ -320,6 +327,8 @@ pub struct IconCache {
     /// Where the pictures saved by an earlier run lie in the cache file (only this index is kept; each
     /// picture is read when a box asks for it; dropped after a while).
     preloaded: HashMap<Key, (u64, u32)>,
+    /// `disk::REWRITES` when `preloaded` was read: if the file was rewritten since, its places are stale.
+    preload_gen: u32,
     /// Pictures from `preloaded` asked for by `get`, turned into textures in `poll` (textures
     /// must be made with the egui context that draws them, which only `poll` is given).
     incoming: Vec<(Key, ColorImage)>,
@@ -431,9 +440,10 @@ impl IconCache {
         let (tx, rx, working) = spawn_loader(ctx);
         // Saved pictures are read here, in one go, before the first box is drawn: the loader
         // thread runs at the lowest priority and gets little time right after logon.
-        let (mut preloaded, mut preload_until) = (HashMap::new(), None);
+        let (mut preloaded, mut preload_until, mut preload_gen) = (HashMap::new(), None, 0u32);
         if DISK_CACHE.load(Ordering::Relaxed) {
             let t = Instant::now();
+            preload_gen = disk::REWRITES.load(Ordering::Relaxed);
             preloaded = disk::read_all();
             crate::storage::log_line(&format!("icon cache: {} picture(s) read in {} ms", preloaded.len(), t.elapsed().as_millis()));
             preload_until = Some(Instant::now() + Duration::from_secs(90));
@@ -442,6 +452,7 @@ impl IconCache {
             tx,
             ctx: ctx.clone(),
             preloaded,
+            preload_gen,
             incoming: Vec::new(),
             preload_until,
             from_disk: 0,
@@ -542,6 +553,9 @@ impl IconCache {
         let key = (path.to_string(), size);
         // Saved from an earlier run: show it right now, and let the loader check it later.
         let lower = path.to_lowercase();
+        if !self.preloaded.is_empty() && self.preload_gen != disk::REWRITES.load(Ordering::Relaxed) {
+            self.preloaded = HashMap::new(); // the file was tidied since: its places moved
+        }
         if let Some(img) = self.preloaded.remove(&(lower.clone(), size)).and_then(|(at, len)| disk::read_at(&lower, size, at, len)) {
             // The slot stays "not loaded" until `poll` has made the texture (next frame).
             self.pending.insert(key.clone()); // so the next frame's `get` doesn't ask Windows
