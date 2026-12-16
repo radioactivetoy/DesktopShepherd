@@ -146,7 +146,7 @@ pub fn save_snapshot(layout: &Layout, name: &str) -> bool {
         return false;
     }
     let Ok(text) = serde_json::to_string_pretty(layout) else { return false };
-    fs::create_dir_all(&dir).is_ok() && fs::write(file, text).is_ok()
+    fs::create_dir_all(&dir).is_ok() && write_atomic(&file, text.as_bytes()).is_ok()
 }
 
 /// Deletes a named snapshot (only files that are snapshots).
@@ -163,6 +163,26 @@ fn is_auto_backup(p: &std::path::Path) -> bool {
 
 pub fn load_backup(path: &PathBuf) -> Option<Layout> {
     fs::read_to_string(path).ok().and_then(|t| parse(&t))
+}
+
+/// Writes any file the same safe way: a temporary file next to it (`<name>.tmp`, never taken for
+/// a backup), flushed to disk, then renamed over the target, so a crash mid-write never leaves a
+/// cut-off copy.
+pub fn write_atomic(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    let r = (|| {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+        drop(f);
+        fs::rename(&tmp, path)
+    })();
+    if r.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    r
 }
 
 /// Writes the layout atomically: temp file, flush to disk, then replace.
@@ -195,7 +215,7 @@ pub fn backup_now(layout: &Layout) {
         }
     }
     let name = format!("layout-{}.json", chrono::Local::now().format("%Y%m%d%H%M%S"));
-    let _ = fs::write(dir.join(name), text);
+    let _ = write_atomic(&dir.join(name), text.as_bytes());
     let backups: Vec<PathBuf> = list_backups().into_iter().filter(|p| is_auto_backup(p)).collect();
     if backups.len() > MAX_BACKUPS {
         for old in &backups[..backups.len() - MAX_BACKUPS] {
@@ -254,5 +274,22 @@ mod backup_name_tests {
         assert!(!is_auto_backup(Path::new("layout-before-tabs.json")));
         assert!(!is_auto_backup(Path::new("layout-2026121101300.json")));
         assert!(!is_auto_backup(Path::new("mine.json")));
+    }
+}
+
+#[cfg(test)]
+mod write_atomic_tests {
+    use super::write_atomic;
+
+    #[test]
+    fn replaces_the_file_and_leaves_no_temporary_one() {
+        let dir = std::env::temp_dir().join(format!("DesktopShepherd-atomic-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("test folder");
+        let file = dir.join("copy.json");
+        write_atomic(&file, b"one").expect("first write");
+        write_atomic(&file, b"two").expect("second write");
+        assert_eq!(std::fs::read(&file).expect("read back"), b"two");
+        assert!(!dir.join("copy.json.tmp").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

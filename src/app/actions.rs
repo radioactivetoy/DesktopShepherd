@@ -266,7 +266,7 @@ impl DeskApp {
             let text = serde_json::to_string_pretty(&self.layout.for_sync()).unwrap_or_default();
             let _ = std::thread::Builder::new().name("export-layout".into()).spawn(move || {
                 if let Some(p) = desktop::pick_file(true, t("Export layout"), "DesktopShepherd layout.json") {
-                    if let Err(e) = std::fs::write(&p, text) {
+                    if let Err(e) = storage::write_atomic(std::path::Path::new(&p), text.as_bytes()) {
                         storage::log_line(&format!("export failed: {e}"));
                     }
                 }

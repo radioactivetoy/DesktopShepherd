@@ -196,11 +196,33 @@ fn viewport_result(out: &egui::FullOutput, vid: ViewportId, now: std::time::Inst
     (cmds, next)
 }
 
+/// Drawing failures in a row (any success starts the count again).
+static FAILED_IN_A_ROW: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// This many failed frames in a row, with no success between, count as a lost device even if
+/// Windows gave no clear reason.
+const LOST_AFTER_FAILURES: u32 = 60;
+
+/// A frame was drawn: the failure count starts again.
+fn note_render_ok() {
+    FAILED_IN_A_ROW.store(0, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether Windows says the graphics device can't be used any more (card removed or reset, driver
+/// crashed or hung).
+fn device_is_gone(e: &windows::core::Error) -> bool {
+    use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, DXGI_ERROR_DRIVER_INTERNAL_ERROR};
+    [DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DRIVER_INTERNAL_ERROR].contains(&e.code())
+}
+
 /// Remembers a lost graphics device and logs the first drawing error only.
 fn note_render_error(lost: &mut bool, logged: &mut bool, what: &str, e: &windows::core::Error) {
-    use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET};
-    if e.code() == DXGI_ERROR_DEVICE_REMOVED || e.code() == DXGI_ERROR_DEVICE_RESET {
+    let in_a_row = FAILED_IN_A_ROW.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if device_is_gone(e) || in_a_row >= LOST_AFTER_FAILURES {
+        if !*lost {
+            crate::storage::log_line(&format!("{what} drawing: graphics device treated as lost ({e:?}, {in_a_row} failures in a row)"));
+        }
         *lost = true;
+        FAILED_IN_A_ROW.store(0, std::sync::atomic::Ordering::Relaxed);
     }
     if !*logged {
         *logged = true;
@@ -209,6 +231,9 @@ fn note_render_error(lost: &mut bool, logged: &mut bool, what: &str, e: &windows
 }
 
 static WAKE: OnceLock<egui::Context> = OnceLock::new();
+
+/// Most input events kept waiting for the next pass of one box.
+const MAX_QUEUED_EVENTS: usize = 512;
 
 /// Shortest time between two passes started by box input. Mouse messages arrive up to ~1000 a
 /// second; grouping them into at most one pass per 16 ms keeps boxes smooth (about 60 per second)
@@ -274,7 +299,15 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
     };
     let push = |e: egui::Event| {
         if let Ok(mut s) = shared.lock() {
-            s.events.push(e);
+            // Mouse moves arrive up to ~1000 a second but a pass runs every 16 ms: only the
+            // latest position matters, so a move replaces a move still waiting. The queue is
+            // capped (the rest is dropped) so a box that isn't drawing can't pile events up.
+            if matches!(e, egui::Event::PointerMoved(_)) && matches!(s.events.last(), Some(egui::Event::PointerMoved(_))) {
+                s.events.pop();
+            }
+            if s.events.len() < MAX_QUEUED_EVENTS {
+                s.events.push(e);
+            }
             s.dirty = true;
         }
         wake();
@@ -1209,8 +1242,9 @@ impl HostSystem {
             p.next = next;
             self.renderer.update_textures(&out.textures_delta);
             let prims = self.ctx.tessellate(out.shapes, out.pixels_per_point);
-            if let Err(e) = self.renderer.render(&p.swapchain, p.size, out.pixels_per_point, &prims) {
-                note_render_error(&mut self.lost, &mut self.logged_error, title, &e);
+            match self.renderer.render(&p.swapchain, p.size, out.pixels_per_point, &prims) {
+                Ok(()) => note_render_ok(),
+                Err(e) => note_render_error(&mut self.lost, &mut self.logged_error, title, &e),
             }
             for c in &cmds {
                 apply_to(p.hwnd, c);
@@ -1382,8 +1416,9 @@ impl HostSystem {
             let prims = self.ctx.tessellate(out.shapes, out.pixels_per_point);
             let size_px = self.hosts.get(&id).map(|h| h.size).unwrap_or([w, ht]);
             if let Some(h) = self.hosts.get(&id) {
-                if let Err(e) = self.renderer.render(&h.swapchain, size_px, out.pixels_per_point, &prims) {
-                    note_render_error(&mut self.lost, &mut self.logged_error, "box", &e);
+                match self.renderer.render(&h.swapchain, size_px, out.pixels_per_point, &prims) {
+                    Ok(()) => note_render_ok(),
+                    Err(e) => note_render_error(&mut self.lost, &mut self.logged_error, "box", &e),
                 }
             }
             for c in &cmds {
@@ -1406,6 +1441,9 @@ pub fn move_with_mouse(hwnd: isize, grab: (i32, i32), snap: Option<crate::snap::
         let mut wr = RECT::default();
         let _ = GetWindowRect(h, &mut wr);
         let (w, ht) = ((wr.right - wr.left) as f32, (wr.bottom - wr.top) as f32);
+        // A drag never lasts this long: if the button is somehow never seen released, or the
+        // window is gone, the thread ends by itself.
+        let began = std::time::Instant::now();
         // Where each follower starts (pixels); a follower whose window is gone is left out.
         let starts: Vec<(isize, i32, i32)> = followers
             .iter()
@@ -1435,7 +1473,7 @@ pub fn move_with_mouse(hwnd: isize, grab: (i32, i32), snap: Option<crate::snap::
                     }
                 }
             }
-            if !crate::ghost::primary_button_down() {
+            if !crate::ghost::primary_button_down() || !IsWindow(h).as_bool() || began.elapsed() > std::time::Duration::from_secs(600) {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(1));

@@ -55,7 +55,25 @@ pub struct Renderer {
     /// frame made big is given back (see `Fit`).
     vfit: Fit,
     ifit: Fit,
+    /// Work vectors for one frame, kept between frames so a frame doesn't allocate and grow them
+    /// again every time (given back when a huge frame made them big).
+    scratch_verts: Vec<u8>,
+    scratch_idx: Vec<u32>,
+    scratch_draws: Vec<Draw>,
 }
+
+/// One draw call of a frame: texture, clip rectangle, first index, index count, base vertex.
+type Draw = (TextureId, egui::Rect, u32, u32, i32);
+
+// The vertices are copied to the graphics card as they are: this is the layout the shader's input
+// declaration (position, uv, colour) expects. Fails to build if egui ever changes it.
+const _: () = {
+    use egui::epaint::Vertex;
+    assert!(std::mem::size_of::<Vertex>() == 20);
+    assert!(std::mem::offset_of!(Vertex, pos) == 0);
+    assert!(std::mem::offset_of!(Vertex, uv) == 8);
+    assert!(std::mem::offset_of!(Vertex, color) == 16);
+};
 
 /// Looks at the biggest need over a window of frames: when the buffer is more than 4 times that
 /// (and over 256 KB), it is dropped and made again at the size really needed.
@@ -225,6 +243,9 @@ impl Renderer {
                 ibuf: None,
                 vfit: Fit::default(),
                 ifit: Fit::default(),
+                scratch_verts: Vec::new(),
+                scratch_idx: Vec::new(),
+                scratch_draws: Vec::new(),
             })
         }
     }
@@ -278,6 +299,10 @@ impl Renderer {
                 egui::ImageData::Color(img) => (img.size, img.pixels.iter().flat_map(|c| c.to_array()).collect()),
                 egui::ImageData::Font(f) => (f.size, f.srgba_pixels(None).flat_map(|c| c.to_array()).collect()),
             };
+            // An image with no pixels can't be a texture (and would make the card read past the data).
+            if size[0] == 0 || size[1] == 0 || pixels.len() < size[0] * size[1] * 4 {
+                continue;
+            }
             unsafe {
                 match (d.pos, self.textures.get(id)) {
                     (Some(pos), Some(t)) if pos[0] + size[0] <= t.size[0] && pos[1] + size[1] <= t.size[1] => {
@@ -436,23 +461,30 @@ impl Renderer {
             ctx.OMSetBlendState(&self.blend, Some(&[0.0; 4]), 0xffff_ffff);
             ctx.RSSetState(&self.raster);
 
-            // All meshes into one vertex/index buffer.
-            let mut verts: Vec<u8> = Vec::new();
-            let mut idx: Vec<u32> = Vec::new();
-            let mut draws: Vec<(TextureId, egui::Rect, u32, u32, i32)> = Vec::new();
+            // All meshes into one vertex/index buffer (the work vectors are reused every frame).
+            let mut verts = std::mem::take(&mut self.scratch_verts);
+            let mut idx = std::mem::take(&mut self.scratch_idx);
+            let mut draws = std::mem::take(&mut self.scratch_draws);
+            verts.clear();
+            idx.clear();
+            draws.clear();
+            let (mut vertex_count, mut index_count) = (0usize, 0usize);
+            for cp in prims {
+                if let Primitive::Mesh(mesh) = &cp.primitive {
+                    vertex_count += mesh.vertices.len();
+                    index_count += mesh.indices.len();
+                }
+            }
+            verts.reserve(vertex_count * 20);
+            idx.reserve(index_count);
             for cp in prims {
                 if let Primitive::Mesh(mesh) = &cp.primitive {
                     if mesh.indices.is_empty() {
                         continue;
                     }
                     let base = (verts.len() / 20) as i32;
-                    for v in &mesh.vertices {
-                        verts.extend_from_slice(&v.pos.x.to_le_bytes());
-                        verts.extend_from_slice(&v.pos.y.to_le_bytes());
-                        verts.extend_from_slice(&v.uv.x.to_le_bytes());
-                        verts.extend_from_slice(&v.uv.y.to_le_bytes());
-                        verts.extend_from_slice(&v.color.to_array());
-                    }
+                    // SAFETY: `Vertex` is plain data of exactly 20 bytes (checked above).
+                    verts.extend_from_slice(std::slice::from_raw_parts(mesh.vertices.as_ptr() as *const u8, mesh.vertices.len() * 20));
                     let start = idx.len() as u32;
                     idx.extend_from_slice(&mesh.indices);
                     draws.push((mesh.texture_id, cp.clip_rect, start, mesh.indices.len() as u32, base));
@@ -485,7 +517,7 @@ impl Renderer {
                     let offset = 0u32;
                     ctx.IASetVertexBuffers(0, 1, Some(&Some(vb.clone())), Some(&stride), Some(&offset));
                     ctx.IASetIndexBuffer(&ib, DXGI_FORMAT_R32_UINT, 0);
-                    for (tex, clip, start, count, base) in draws {
+                    for &(tex, clip, start, count, base) in &draws {
                         let Some(t) = self.textures.get(&tex) else { continue };
                         let r = RECT {
                             left: (clip.min.x * ppp).round().max(0.0) as i32,
@@ -503,6 +535,16 @@ impl Renderer {
                 }
             }
             ctx.OMSetRenderTargets(None, None);
+            // Keep the work vectors for the next frame, unless one huge frame made them big.
+            if verts.capacity() > (1 << 20) && verts.capacity() > verts.len().saturating_mul(8) {
+                verts = Vec::new();
+            }
+            if idx.capacity() > (1 << 18) && idx.capacity() > idx.len().saturating_mul(8) {
+                idx = Vec::new();
+            }
+            self.scratch_verts = verts;
+            self.scratch_idx = idx;
+            self.scratch_draws = draws;
             Ok(())
         }
     }
