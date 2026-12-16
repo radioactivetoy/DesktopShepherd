@@ -1051,6 +1051,7 @@ impl HostSystem {
             Ok(r) => {
                 self.hosts.clear();
                 self.panels.clear();
+                self.create_failed.clear();
                 self.renderer = r;
                 let ctx = egui::Context::default();
                 let root = root_ctx.clone();

@@ -364,6 +364,14 @@ pub fn corner_radii(corner: f32, square: u8) -> [f32; 4] {
     std::array::from_fn(|i| if square >> i & 1 == 1 { 0.0 } else { r })
 }
 
+/// A box's look as text, to compare two looks.
+fn look_text(f: &Fence) -> String {
+    let mut l = Fence::default();
+    l.copy_look_from(f);
+    l.title_icon = f.title_icon.clone();
+    serde_json::to_string(&l).unwrap_or_default()
+}
+
 /// Whether the night look is on `secs` seconds after midnight (it runs from `from` to `to`
 /// minutes, over midnight when `from` > `to`; equal times = never).
 pub fn night_active(from: u16, to: u16, secs: u32) -> bool {
@@ -1052,6 +1060,11 @@ impl Layout {
             return false;
         }
         let want = if on { self.settings.night_look.clone().and_then(|n| self.find_look(&n)) } else { None };
+        if on && want.is_none() {
+            return false; // the chosen look is gone: leave the boxes alone (and don't look again every pass)
+        }
+        // What a box looked like when the night look went on, to tell later edits from it.
+        let night_look = self.settings.night_look.clone().and_then(|n| self.find_look(&n));
         let mut changed = false;
         for f in &mut self.fences {
             match (&want, f.day_look.is_some()) {
@@ -1064,7 +1077,15 @@ impl Layout {
                 }
                 (None, true) => {
                     if let Some(day) = f.day_look.take() {
-                        f.copy_look_keeping(&day, true, true);
+                        // A look the person changed during the evening is theirs: keep it.
+                        let edited = night_look.as_ref().is_some_and(|nl| {
+                            let mut applied = (*day).clone();
+                            applied.copy_look_keeping(nl, true, true);
+                            look_text(&applied) != look_text(f)
+                        });
+                        if !edited {
+                            f.copy_look_keeping(&day, true, true);
+                        }
                     }
                     changed = true;
                 }
@@ -2348,6 +2369,18 @@ mod old_look_tests {
         assert_eq!(l.fences[0].blur, MAX_BLUR);
         assert_eq!(l.fences[0].gradient.as_ref().map(|g| g.alpha2), Some(80));
         assert_eq!(l.fences[1].gradient.as_ref().map(|g| g.alpha2), Some(80));
+    }
+
+    #[test]
+    fn night_look_keeps_an_edit_made_in_the_evening() {
+        let a = Fence { id: 1, color: [9, 9, 9], ..Fence::default() };
+        let mut l = Layout { fences: vec![a], ..Layout::default() };
+        l.settings.night_look = Some("Solid dark".into());
+        assert!(l.sync_night_look(true));
+        l.fences[0].icon_size = 77; // the person changes the look in the evening
+        assert!(l.sync_night_look(false));
+        assert!(l.fences[0].day_look.is_none());
+        assert_eq!(l.fences[0].icon_size, 77, "the evening edit survives the morning");
     }
 
     #[test]

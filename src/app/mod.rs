@@ -527,6 +527,19 @@ static UPDATE_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::n
 
 /// A cheap fingerprint of the UI state that several boxes show (selection, renaming, an icon
 /// drag): when it changes in one box, the others draw again too.
+/// What the desktop read holds: name, size, date and hidden flag of every item, so a changed file
+/// (or an emptied Recycle Bin) is noticed too. Order-independent, no allocation.
+fn scan_fingerprint(found: &HashMap<String, DeskItem>) -> (u64, usize) {
+    use std::hash::{Hash, Hasher};
+    let mut sum: u64 = 0;
+    for (k, v) in found {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (k, &v.name, v.size, v.modified, v.hidden).hash(&mut h);
+        sum = sum.wrapping_add(h.finish());
+    }
+    (sum, found.len())
+}
+
 fn shared_ui_fingerprint(st: &UiState) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -648,11 +661,7 @@ impl DeskApp {
         {
             let extra = extra_paths.clone();
             let ctx = ctx.clone();
-            let mut last: Vec<String> = {
-                let mut k: Vec<String> = initial.iter().map(|(k, v)| format!("{k}|{}", v.name)).collect();
-                k.sort();
-                k
-            };
+            let mut last: (u64, usize) = scan_fingerprint(&initial);
             // Woken by the folder watcher (a file was added, removed, renamed or changed) or by the
             // app; once a minute anyway as a safety net (monitors: WM_DISPLAYCHANGE). Ends when the
             // app is gone.
@@ -666,8 +675,7 @@ impl DeskApp {
                     };
                     // A smart box reads whole folder trees: at most one read every 5 s while one exists.
                     let has_smart = extras.iter().any(|p| p.starts_with("smart:"));
-                    let mut keys: Vec<String> = found.iter().map(|(k, v)| format!("{k}|{}", v.name)).collect();
-                    keys.sort();
+                    let keys = scan_fingerprint(&found);
                     if keys != last {
                         last = keys;
                         if scan_tx.send(found).is_err() {

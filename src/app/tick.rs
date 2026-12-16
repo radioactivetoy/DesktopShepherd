@@ -16,7 +16,7 @@ impl DeskApp {
             let on = self.layout.settings.pause_fullscreen;
             let fs = desktop::fullscreen_app_running();
             let paused = on && fs;
-            let asleep = on && crate::runloop::display_asleep();
+            let asleep = crate::runloop::display_asleep(); // nobody sees the desktop then, whatever the setting
             // A maximized window always covers its monitor; a real full-screen one only with the setting.
             self.occ_rect = if fs && !on { None } else { desktop::covered_monitor() };
             self.other_windows = desktop::other_windows();

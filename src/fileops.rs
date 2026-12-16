@@ -158,7 +158,9 @@ fn clipboard_files(owner: isize) -> (Vec<String>, bool) {
             if let Ok(h) = GetClipboardData(effect_fmt) {
                 let p = GlobalLock(windows::Win32::Foundation::HGLOBAL(h.0)) as *const u32;
                 if !p.is_null() {
-                    cut = *p & 2 != 0;
+                    if windows::Win32::System::Memory::GlobalSize(windows::Win32::Foundation::HGLOBAL(h.0)) >= std::mem::size_of::<u32>() {
+                        cut = *p & 2 != 0;
+                    }
                     let _ = GlobalUnlock(windows::Win32::Foundation::HGLOBAL(h.0));
                 }
             }
@@ -958,7 +960,7 @@ pub fn find_broken_shortcuts(shortcuts: &[String]) -> Vec<(String, String)> {
     for lnk in shortcuts.iter().filter(|p| p.to_lowercase().ends_with(".lnk")) {
         let Some(t) = read_link(lnk) else { continue };
         let target = std::path::Path::new(&t.path);
-        let local_drive = t.path.len() >= 3 && t.path.as_bytes()[1] == b':' && !t.path.starts_with("\\\\");
+        let local_drive = t.path.is_char_boundary(3) && t.path.len() >= 3 && t.path.as_bytes()[1] == b':' && !t.path.starts_with("\\\\");
         if !local_drive {
             continue;
         }

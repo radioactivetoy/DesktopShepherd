@@ -49,6 +49,10 @@ impl DeskApp {
                 self.icons.clear();
                 self.ui.hwnds.clear();
                 self.ui.rounded.clear();
+                // Textures of the old device: pictures behind the icons and the blurred wallpaper.
+                self.ui.box_pics.clear();
+                self.ui.wall_blur = Default::default();
+                self.redraw_all = true;
             } else {
                 ctx.request_repaint_after(Duration::from_secs(2));
             }
