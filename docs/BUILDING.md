@@ -45,3 +45,11 @@ Graphics_Gdi, Graphics_Dwm, UI_Controls, Storage_Xps, UI_Input_KeyboardAndMouse,
 System_LibraryLoader, System_WinRT(+Composition), UI, UI_Composition(+Desktop),
 Foundation_Numerics, System, Graphics_Direct3D(+Fxc), Direct3D11, Dxgi(+Common), System_Com,
 System_Threading, Security. Add new ones to `Cargo.toml` when a Win32 call doesn't resolve.
+
+## Shaders
+
+The box renderer's two shaders are compiled ahead of time: `src/shaders/egui.hlsl` becomes
+`egui_vs.cso` and `egui_ps.cso` (shader model 4.0 bytecode, the same on every graphics card), which
+`src/d3d.rs` embeds with `include_bytes!`. The build needs no shader compiler. After changing the
+`.hlsl` file run `.\scripts\compile-shaders.ps1` (uses the `d3dcompiler_47.dll` that comes with
+Windows) and commit the two `.cso` files.

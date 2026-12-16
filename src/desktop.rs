@@ -74,6 +74,12 @@ fn read_explorer_ext_setting() {
 
 pub fn item_from_path(path: &Path) -> Option<DeskItem> {
     let meta = std::fs::metadata(path).ok()?;
+    item_from_meta(path, &meta, hidden_marks(path).0)
+}
+
+/// The item for `path` from details already read (`meta` followed through links, `hidden` is the
+/// file's own hidden mark).
+fn item_from_meta(path: &Path, meta: &std::fs::Metadata, hidden: bool) -> Option<DeskItem> {
     let is_dir = meta.is_dir();
     let file_name = path.file_name()?.to_string_lossy().to_string();
     let ext = if is_dir {
@@ -105,30 +111,44 @@ pub fn item_from_path(path: &Path) -> Option<DeskItem> {
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_secs())
             .unwrap_or(0),
-        hidden: hidden_marks(path).0,
+        hidden,
     })
 }
 
 /// A file's hidden and system marks (Windows' file attributes).
 fn hidden_marks(path: &Path) -> (bool, bool) {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) => marks_of(&m, path),
+        Err(_) => marks_by_name(path),
+    }
+}
+
+/// The hidden and system marks from details already read (not followed through links).
+fn marks_of(m: &std::fs::Metadata, path: &Path) -> (bool, bool) {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
-        if let Ok(m) = std::fs::symlink_metadata(path) {
-            const HIDDEN: u32 = 0x2;
-            const SYSTEM: u32 = 0x4;
-            let a = m.file_attributes();
-            return (a & HIDDEN != 0, a & SYSTEM != 0);
-        }
+        const HIDDEN: u32 = 0x2;
+        const SYSTEM: u32 = 0x4;
+        let a = m.file_attributes();
+        let _ = path;
+        (a & HIDDEN != 0, a & SYSTEM != 0)
     }
+    #[cfg(not(windows))]
+    {
+        let _ = m;
+        marks_by_name(path)
+    }
+}
+
+fn marks_by_name(path: &Path) -> (bool, bool) {
     (path.file_name().map(|n| n.to_string_lossy().starts_with('.')).unwrap_or(false), false)
 }
 
 /// Whether to leave a file out, like File Explorer: hidden files only show with "Hidden items"
 /// ticked; protected system files (hidden + system, like desktop.ini) only with "Hide protected
 /// operating system files" unticked as well.
-fn is_hidden(path: &Path) -> bool {
-    let (hidden, system) = hidden_marks(path);
+fn hidden_by_rules(hidden: bool, system: bool) -> bool {
     let show_hidden = SHOW_HIDDEN.load(std::sync::atomic::Ordering::Relaxed);
     let show_system = SHOW_SUPER_HIDDEN.load(std::sync::atomic::Ordering::Relaxed);
     if hidden && system {
@@ -136,6 +156,26 @@ fn is_hidden(path: &Path) -> bool {
     } else {
         hidden && !show_hidden
     }
+}
+
+/// What one directory entry gives, with a single read (on Windows the listing already carries
+/// it): its details followed through links, and its own hidden mark. None when File Explorer
+/// would leave it out or it can't be read.
+fn entry_info(e: &std::fs::DirEntry) -> Option<(std::fs::Metadata, bool)> {
+    let path = e.path();
+    let own = e.metadata().ok();
+    let (hidden, system) = match &own {
+        Some(m) => marks_of(m, &path),
+        None => hidden_marks(&path),
+    };
+    if hidden_by_rules(hidden, system) {
+        return None;
+    }
+    let followed = match own {
+        Some(m) if !m.file_type().is_symlink() => m,
+        _ => std::fs::metadata(&path).ok()?,
+    };
+    Some((followed, hidden))
 }
 
 /// Reads the desktop folders plus any extra paths boxes refer to (files dropped in from
@@ -147,11 +187,8 @@ pub fn scan(extra: &[String]) -> HashMap<String, DeskItem> {
     for dir in desktop_dirs() {
         let Ok(rd) = std::fs::read_dir(&dir) else { continue };
         for e in rd.flatten() {
-            let p = e.path();
-            if is_hidden(&p) {
-                continue;
-            }
-            if let Some(mut it) = item_from_path(&p) {
+            let Some((meta, hidden)) = entry_info(&e) else { continue };
+            if let Some(mut it) = item_from_meta(&e.path(), &meta, hidden) {
                 it.on_desktop = true;
                 out.insert(it.path.to_lowercase(), it);
             }
@@ -169,11 +206,8 @@ pub fn scan(extra: &[String]) -> HashMap<String, DeskItem> {
         if let Some(dir) = p.strip_prefix("dir:") {
             let Ok(rd) = std::fs::read_dir(dir) else { continue };
             for e in rd.flatten().take(2000) {
-                let path = e.path();
-                if is_hidden(&path) {
-                    continue;
-                }
-                if let Some(it) = item_from_path(&path) {
+                let Some((meta, hidden)) = entry_info(&e) else { continue };
+                if let Some(it) = item_from_meta(&e.path(), &meta, hidden) {
                     out.entry(it.path.to_lowercase()).or_insert(it);
                 }
             }
@@ -210,16 +244,17 @@ fn scan_tree(root: &Path, depth: u8, out: &mut HashMap<String, DeskItem>) {
             if visited > SMART_VISIT_MAX {
                 return;
             }
-            let path = e.path();
             let Ok(ft) = e.file_type() else { continue };
-            if ft.is_symlink() || is_hidden(&path) {
+            if ft.is_symlink() {
                 continue;
             }
+            let Some((meta, hidden)) = entry_info(&e) else { continue };
+            let path = e.path();
             if ft.is_dir() && level < depth.min(crate::model::SmartSpec::MAX_DEPTH) {
                 stack.push((path.clone(), level + 1));
             }
             if kept < SMART_KEEP_MAX {
-                if let Some(it) = item_from_path(&path) {
+                if let Some(it) = item_from_meta(&path, &meta, hidden) {
                     out.entry(it.path.to_lowercase()).or_insert(it);
                     kept += 1;
                 }
@@ -1812,6 +1847,18 @@ pub fn focus_desktop() {
 pub fn watch_folders(dirs: impl Fn() -> Vec<(PathBuf, bool)> + Send + 'static, changed: impl Fn() -> bool + Send + 'static) {
     #[cfg(windows)]
     {
+        // Windows' own desktop icons are hidden again, if Explorer showed them, on a thread of
+        // their own: opening a watch on an unreachable share can block the watcher for a long time.
+        let guard_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        {
+            let stop = guard_stop.clone();
+            let _ = std::thread::Builder::new().name("icon-guard".into()).spawn(move || {
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    std::thread::sleep(std::time::Duration::from_secs(4));
+                    reapply_icon_hiding();
+                }
+            });
+        }
         let spawned = std::thread::Builder::new().name("folder-watch".into()).spawn(move || unsafe {
             use windows::core::HSTRING;
             use windows::Win32::Foundation::{BOOL, HANDLE, WAIT_TIMEOUT};
@@ -1823,54 +1870,60 @@ pub fn watch_folders(dirs: impl Fn() -> Vec<(PathBuf, bool)> + Send + 'static, c
             // Names only: the reader compares just path and name (app.rs), so a write to a file that
             // is downloading or being edited (size / date changes) would wake it for nothing.
             let filter = FILE_NOTIFY_CHANGE(FILE_NOTIFY_CHANGE_FILE_NAME.0 | FILE_NOTIFY_CHANGE_DIR_NAME.0);
-            let mut watched: Vec<(PathBuf, bool)> = Vec::new();
-            let mut handles: Vec<HANDLE> = Vec::new();
-            let close_all = |hs: &mut Vec<HANDLE>| {
-                for h in hs.drain(..) {
+            // One watch per folder, kept open until the folder is no longer wanted: a folder that
+            // can't be opened (drive not plugged in, share away) never disturbs the others, and
+            // no change is lost while it is retried (every 4 s).
+            let mut open: Vec<((PathBuf, bool), HANDLE)> = Vec::new();
+            let close_all = |hs: &mut Vec<((PathBuf, bool), HANDLE)>| {
+                for (_, h) in hs.drain(..) {
                     let _ = FindCloseChangeNotification(h);
                 }
             };
             loop {
-                reapply_icon_hiding();
                 let mut want = dirs();
                 want.sort();
                 want.dedup();
-                if want != watched {
-                    close_all(&mut handles);
-                    let mut all_open = true;
-                    for d in &want {
-                        // A folder that doesn't exist (yet) is just not watched; the scanner's
-                        // once-a-minute read still covers it.
-                        match FindFirstChangeNotificationW(&HSTRING::from(d.0.as_os_str()), BOOL(d.1 as i32), filter) {
-                            Ok(h) if !h.is_invalid() => handles.push(h),
-                            _ => all_open = false,
+                open.retain(|(k, h)| {
+                    let keep = want.contains(k);
+                    if !keep {
+                        let _ = FindCloseChangeNotification(*h);
+                    }
+                    keep
+                });
+                for d in &want {
+                    if open.iter().any(|(k, _)| k == d) {
+                        continue;
+                    }
+                    // A folder that doesn't exist (yet) is just not watched; the scanner's
+                    // once-a-minute read still covers it.
+                    if let Ok(h) = FindFirstChangeNotificationW(&HSTRING::from(d.0.as_os_str()), BOOL(d.1 as i32), filter) {
+                        if !h.is_invalid() {
+                            open.push((d.clone(), h));
                         }
                     }
-                    // A folder missing now (a drive not plugged in) is tried again in 4 s.
-                    watched = if all_open { want } else { Vec::new() };
                 }
-                if handles.is_empty() {
+                if open.is_empty() {
                     std::thread::sleep(std::time::Duration::from_secs(4));
                     continue;
                 }
                 // At most 64 handles can be waited on at once (far more than needed here).
-                let n = handles.len().min(64);
-                let r = WaitForMultipleObjects(&handles[..n], BOOL(0), 4000);
+                let handles: Vec<HANDLE> = open.iter().take(64).map(|(_, h)| *h).collect();
+                let n = handles.len();
+                let r = WaitForMultipleObjects(&handles, BOOL(0), 4000);
                 if r == WAIT_TIMEOUT {
                     continue;
                 }
                 let i = r.0 as usize; // WAIT_OBJECT_0 + i
                 if i >= n {
                     // A handle went bad (folder deleted): open them again next round.
-                    close_all(&mut handles);
-                    watched.clear();
+                    close_all(&mut open);
                     std::thread::sleep(std::time::Duration::from_millis(500));
                     continue;
                 }
                 let _ = FindNextChangeNotification(handles[i]);
                 // Let a burst of changes (a copy of many files) settle, then one read.
                 std::thread::sleep(std::time::Duration::from_millis(300));
-                for h in &handles[..n] {
+                for h in &handles {
                     if WaitForMultipleObjects(std::slice::from_ref(h), BOOL(0), 0) != WAIT_TIMEOUT {
                         let _ = FindNextChangeNotification(*h);
                     }
@@ -1879,7 +1932,8 @@ pub fn watch_folders(dirs: impl Fn() -> Vec<(PathBuf, bool)> + Send + 'static, c
                     break;
                 }
             }
-            close_all(&mut handles);
+            close_all(&mut open);
+            guard_stop.store(true, std::sync::atomic::Ordering::Relaxed);
         });
         if let Err(e) = spawned {
             storage_log(&format!("folder watcher could not start: {e}"));

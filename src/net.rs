@@ -88,13 +88,24 @@ pub fn fetch(url: &str, max: usize, budget: std::time::Duration, allow_http: boo
         }
     }
     unsafe {
-        let agent = HSTRING::from(format!("DesktopShepherd/{}", env!("CARGO_PKG_VERSION")));
-        let session = Handle(WinHttpOpen(&agent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0));
-        if session.0.is_null() {
-            return Err(NetError::NoSession);
-        }
-        let _ = WinHttpSetTimeouts(session.0, 20_000, 20_000, 20_000, 20_000);
-        let connect = Handle(WinHttpConnect(session.0, &HSTRING::from(host), port, 0));
+        // One session for the whole run (WinHTTP sessions can be shared by threads); only the
+        // connection and request are opened per download.
+        static SESSION: std::sync::Mutex<isize> = std::sync::Mutex::new(0);
+        let session = {
+            let Ok(mut g) = SESSION.lock() else { return Err(NetError::NoSession) };
+            if *g == 0 {
+                let agent = HSTRING::from(format!("DesktopShepherd/{}", env!("CARGO_PKG_VERSION")));
+                let h = WinHttpOpen(&agent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0);
+                if h.is_null() {
+                    return Err(NetError::NoSession);
+                }
+                let _ = WinHttpSetTimeouts(h, 20_000, 20_000, 20_000, 20_000);
+                *g = h as isize;
+            }
+            // Not closed here: the session stays open (a plain number, so no Handle guard).
+            *g as *mut core::ffi::c_void
+        };
+        let connect = Handle(WinHttpConnect(session, &HSTRING::from(host), port, 0));
         if connect.0.is_null() {
             return Err(NetError::Connect(host.to_string()));
         }

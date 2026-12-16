@@ -126,9 +126,10 @@ mod disk {
     /// Walks the file record by record, reading one at a time (the whole file is never in memory
     /// at once: it can hold thousands of pictures). `each` gets the record's offset (of its length
     /// prefix) and bytes, and returns false to stop. A broken tail, e.g. after a crash, ends the walk.
-    fn scan(mut each: impl FnMut(u64, &[u8]) -> bool) {
+    /// Returns where the last good record ends (the file's length when it is all good).
+    fn scan(mut each: impl FnMut(u64, &[u8]) -> bool) -> u64 {
         use std::io::Read;
-        let Ok(f) = std::fs::File::open(file()) else { return };
+        let Ok(f) = std::fs::File::open(file()) else { return 0 };
         let mut r = std::io::BufReader::with_capacity(64 * 1024, f);
         let (mut at, mut buf) = (0u64, Vec::new());
         loop {
@@ -146,6 +147,7 @@ mod disk {
             }
             at += 4 + len as u64;
         }
+        at
     }
 
     /// Where every saved picture lies in the file (later records replace earlier ones), read at
@@ -214,7 +216,7 @@ mod disk {
         // Pass 1: which record is the last for each picture (no pictures kept).
         let mut last: HashMap<(String, u32), u64> = HashMap::new();
         let mut total = 0usize;
-        scan(|at, rec| match parse(rec) {
+        let good_end = scan(|at, rec| match parse(rec) {
             Some((p, s, _)) => {
                 last.insert((p, s), at);
                 total += 1;
@@ -222,6 +224,12 @@ mod disk {
             }
             None => false,
         });
+        // A half-written record (the app died while saving) would hide every picture added after
+        // it, and they would be fetched and added again at each start: cut the file there.
+        if std::fs::metadata(file()).map(|m| m.len() > good_end).unwrap_or(false) {
+            let cut = std::fs::OpenOptions::new().write(true).open(file()).and_then(|f| f.set_len(good_end));
+            crate::storage::log_line(&format!("icon cache: cut a damaged end at byte {good_end} ({})", if cut.is_ok() { "ok" } else { "failed" }));
+        }
         if last.len() > MAX_PICTURES {
             let _ = std::fs::remove_file(file());
             return;
