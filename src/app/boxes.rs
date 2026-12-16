@@ -457,15 +457,19 @@ fn box_look(fence: &Fence, settings: &crate::model::Settings, ink_dark: &HashMap
 
 /// Adaptive text: does the box draw dark ink? `brightness` is what is behind the box (its picture
 /// or the wallpaper), None = unknown = light ink. The box's `tint` sits between that and the text,
-/// so what counts is the brightness seen through it (clear = [0, 0, 0, 0]): dark ink above 0.60.
+/// so what counts is the brightness seen through it (clear = [0, 0, 0, 0]): dark ink above `INK_DARK_ABOVE`.
 /// It depends only on what is there now, so a box looks the same wherever it was moved from.
+/// Above this brightness (grey 0..1, seen through the tint) text turns dark. White and black text read
+/// equally well at about 0.46, so 0.60 left white text on mid-light backdrops, where it is hard to read.
+const INK_DARK_ABOVE: f32 = 0.52;
+
 fn decide_ink(brightness: Option<f32>, tint: [u8; 4]) -> bool {
     let under_tint = |b: f32| {
         let a = tint[3] as f32 / 255.0;
         let lum = (0.2126 * tint[0] as f32 + 0.7152 * tint[1] as f32 + 0.0722 * tint[2] as f32) / 255.0;
         b * (1.0 - a) + lum * a
     };
-    brightness.map(under_tint).is_some_and(|b| b > 0.60)
+    brightness.map(under_tint).is_some_and(|b| b > INK_DARK_ABOVE)
 }
 
 /// The opacity a box fades to (1.0 = fully shown) and, when it is still waiting to fade, how long
@@ -571,10 +575,10 @@ mod tests {
     }
 
     #[test]
-    fn ink_is_dark_above_060() {
+    fn ink_is_dark_above_052() {
         let clear = [0, 0, 0, 0];
-        assert!(!decide_ink(Some(0.60), clear));
-        assert!(decide_ink(Some(0.61), clear));
+        assert!(!decide_ink(Some(0.52), clear));
+        assert!(decide_ink(Some(0.53), clear));
         // Unknown brightness = light ink.
         assert!(!decide_ink(None, clear));
     }
@@ -588,6 +592,8 @@ mod tests {
         // A white tint raises it: 0.4 behind a half-opaque white tint is about 0.70.
         assert!(decide_ink(Some(0.4), [255, 255, 255, 128]));
         assert!(!decide_ink(Some(0.4), [0, 0, 0, 0]));
+        // The mid-light wallpaper of the Now playing report (about 0.58) gets dark text.
+        assert!(decide_ink(Some(0.58), [0, 0, 0, 0]));
     }
 
     #[test]

@@ -306,7 +306,7 @@ egui font atlases, and the icon textures.
 - Done (2026-11-22): when a move or resize ends, the box's monitor assignment is updated at
   once, so a later monitor change no longer sends it back to its old monitor. Checked: a box
   moved to DISPLAY2 was recorded as monitor 1 / `\\.\DISPLAY2`, and back as monitor 0 / DISPLAY1.
-- New (2026-11-23): adaptive text (Settings > Desktop "Darker text on bright wallpapers", default on). `src/backdrop.rs` reads each monitor's wallpaper (IDesktopWallpaper; fallbacks TranscodedWallpaper, CachedFiles, plain background colour) into a 48x27 brightness grid; a box whose backdrop is brighter than 0.60 (back below 0.50) draws its text with dark ink (`src/ink.rs`). Glass is unchanged. Not yet checked live.
+- New (2026-11-23): adaptive text (Settings > Desktop "Darker text on bright wallpapers", default on). `src/backdrop.rs` reads each monitor's wallpaper (IDesktopWallpaper; fallbacks TranscodedWallpaper, CachedFiles, plain background colour) into a 48x27 brightness grid; a box whose backdrop is brighter than 0.60 (since 2026-12-16: 0.52, `INK_DARK_ABOVE` in src/app/boxes.rs; no memory of the last answer) draws its text with dark ink (`src/ink.rs`). Glass is unchanged. Not yet checked live.
 - New (2026-11-22): snapping (`src/snap.rs`, `cargo test snap` passes). Checked live: a box
   dropped about 5 px off snaps into line with the box below; with Alt it stays; moving back
   snaps again. Settings > Desktop: "Snap boxes to each other and to the screen edges" and "gap".
