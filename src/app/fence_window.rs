@@ -45,7 +45,7 @@ pub(super) fn fence_window(
         paint_box_background(&painter, fence, st, rect, current, ppp, showing_full, pointer_inside, hovering_files);
         clear_stale_icon_drag(ctx, st);
         paint_landing_outline(&painter, fence, st, rect, current, ppp);
-        box_background_click(ctx, ui, fence, st, rect);
+        box_background_click(ctx, ui, fence, st, rect, current, ppp);
 
         let tabs_data = tabs_for(fence, desk, st);
         let tabs = &tabs_data.tabs;
@@ -105,7 +105,15 @@ pub(super) fn fence_window(
                     // The whole grid area also takes drags on empty space: a selection rectangle.
                     let grid_h = lay.height.max(ui.available_height()).max(pages as f32 * page_h);
                     let (grid, band) = ui.allocate_exact_size(Vec2::new(width, grid_h), Sense::click_and_drag());
-                    if band.drag_started() {
+                    // Alt + drag on empty space carries the box instead of drawing the rectangle.
+                    let alt_move = band.drag_started() && ui.input(|i| i.modifiers.alt) && !fence.locked;
+                    if alt_move {
+                        start_box_move(ctx, fence.id, st, current, ppp);
+                    }
+                    if band.drag_stopped() && st.drag.as_ref().map(|d| d.0) == Some(fence.id) {
+                        finish_box_move(st, fence.id);
+                    }
+                    if band.drag_started() && !alt_move {
                         if let Some(p) = band.interact_pointer_pos() {
                             st.band = Some((fence.id, p));
                             if !ui.input(|i| i.modifiers.ctrl) {
@@ -679,9 +687,58 @@ fn paint_landing_outline(painter: &egui::Painter, fence: &Fence, st: &UiState, r
     }
 }
 
-/// Background: right-click menu for the box; a click on it clears the selected icon.
-fn box_background_click(ctx: &egui::Context, ui: &mut egui::Ui, fence: &Fence, st: &mut UiState, rect: Rect) {
-    let bg = ui.interact(rect, ui.id().with("bg"), Sense::click());
+/// Start carrying a box with the mouse: a helper thread moves the DirectX box itself (Windows
+/// moves the composed box as it is; nothing is redrawn). Used by the title and by empty space.
+fn start_box_move(ctx: &egui::Context, id: u64, st: &mut UiState, current: Rect, ppp: f32) {
+    let Some(c) = desktop::cursor_points(ppp) else { return };
+    st.drag = Some((id, 0, c, current));
+    #[cfg(windows)]
+    if let Some(&bh) = st.hwnds.get(&id) {
+        // Keep the exact spot the person grabbed (where the button went down, not where
+        // the mouse was once egui recognised the drag a few pixels later).
+        let local = ctx.input(|i| i.pointer.press_origin()).unwrap_or(c - current.min.to_vec2());
+        let grab = (local.x * ppp, local.y * ppp);
+        // Ctrl: every other unlocked box on this page moves along.
+        st.move_group = if ctx.input(|i| i.modifiers.ctrl) { st.movable.iter().map(|(bid, _)| *bid).filter(|bid| *bid != id).collect() } else { Vec::new() };
+        let followers: Vec<isize> = st.movable.iter().filter(|(bid, _)| st.move_group.contains(bid)).map(|(_, h)| *h).collect();
+        let snap = snap_targets(st, id, 1.0);
+        // The box being moved goes to the top of the box stack (still behind every program's
+        // window), so it never slides under the other boxes while it is carried.
+        desktop::raise_above_boxes(bh);
+        crate::host::move_with_mouse(bh, (grab.0.round() as i32, grab.1.round() as i32), snap, followers);
+    }
+    #[cfg(not(windows))]
+    let _ = ctx;
+}
+
+/// The mouse was let go after carrying a box: remember where it (and any box that moved along) went.
+fn finish_box_move(st: &mut UiState, id: u64) {
+    st.drag = None;
+    if st.drop_hint.take().is_some() {
+        st.hint_redraw = true;
+    }
+    // Boxes that moved along: their new places are remembered like the dragged box's own.
+    for other in std::mem::take(&mut st.move_group) {
+        st.moved_by_person.insert(other);
+        st.rebind.insert(other);
+        st.group_moved = true;
+    }
+    // Remember the monitor the person left it on (by role or fixed monitor, per the
+    // settings) right away, and once more when its final position arrives.
+    st.moved_by_person.insert(id);
+    st.rebind.insert(id);
+}
+
+/// Background: right-click menu for the box; a click on it clears the selected icon; dragging
+/// empty space (nothing clickable under the mouse) carries the box.
+fn box_background_click(ctx: &egui::Context, ui: &mut egui::Ui, fence: &Fence, st: &mut UiState, rect: Rect, current: Rect, ppp: f32) {
+    let bg = ui.interact(rect, ui.id().with("bg"), Sense::click_and_drag());
+    if bg.drag_started() && !fence.locked {
+        start_box_move(ctx, fence.id, st, current, ppp);
+    }
+    if bg.drag_stopped() && st.drag.as_ref().map(|d| d.0) == Some(fence.id) {
+        finish_box_move(st, fence.id);
+    }
     if bg.secondary_clicked() {
         open_menu(ctx, st, MenuTarget::Fence(fence.id));
     }
@@ -730,29 +787,11 @@ fn title_bar(
     actions: &mut Vec<Act>,
 ) -> bool {
     let mut dirty = false;
-    let screen = current;
     let title = ui.interact(title_rect, ui.id().with("title"), Sense::click_and_drag());
     // Moving: a helper thread moves the DirectX box itself with the mouse (Windows moves
     // the composed box as it is; nothing is redrawn).
     if title.drag_started() && !fence.locked {
-        if let Some(c) = desktop::cursor_points(ppp) {
-            st.drag = Some((fence.id, 0, c, screen));
-            #[cfg(windows)]
-            if let Some(&bh) = st.hwnds.get(&fence.id) {
-                // Keep the exact spot the person grabbed (where the button went down, not where
-                // the mouse was once egui recognised the drag a few pixels later).
-                let local = ctx.input(|i| i.pointer.press_origin()).unwrap_or(c - current.min.to_vec2());
-                let grab = (local.x * ppp, local.y * ppp);
-                // Ctrl: every other unlocked box on this page moves along.
-                st.move_group = if ctx.input(|i| i.modifiers.ctrl) { st.movable.iter().map(|(id, _)| *id).filter(|id| *id != fence.id).collect() } else { Vec::new() };
-                let followers: Vec<isize> = st.movable.iter().filter(|(id, _)| st.move_group.contains(id)).map(|(_, h)| *h).collect();
-                let snap = snap_targets(st, fence.id, 1.0);
-                // The box being moved goes to the top of the box stack (still behind every program's
-                // window), so it never slides under the other boxes while it is carried.
-                desktop::raise_above_boxes(bh);
-                crate::host::move_with_mouse(bh, (grab.0.round() as i32, grab.1.round() as i32), snap, followers);
-            }
-        }
+        start_box_move(ctx, fence.id, st, current, ppp);
     }
     // While carried over another box's title, that title lights up: let go there to group them.
     if title.dragged() && !fence.locked && st.move_group.is_empty() {
@@ -765,10 +804,6 @@ fn title_bar(
         }
     }
     if title.drag_stopped() {
-        st.drag = None;
-        if st.drop_hint.take().is_some() {
-            st.hint_redraw = true;
-        }
         // Dropped on another box's title: the two become one group (names in a strip on top).
         if st.move_group.is_empty() {
             let other = box_under_cursor(st, fence.id);
@@ -777,16 +812,7 @@ fn title_bar(
                 actions.push(Act::GroupWith { keep: other, join: fence.id });
             }
         }
-        // Boxes that moved along: their new places are remembered like the dragged box's own.
-        for id in std::mem::take(&mut st.move_group) {
-            st.moved_by_person.insert(id);
-            st.rebind.insert(id);
-            st.group_moved = true;
-        }
-        // Remember the monitor the person left it on (by role or fixed monitor, per the
-        // settings) right away, and once more when its final position arrives.
-        st.moved_by_person.insert(fence.id);
-        st.rebind.insert(fence.id);
+        finish_box_move(st, fence.id);
     }
     if title.double_clicked() {
         fence.expanded = !fence.expanded;
