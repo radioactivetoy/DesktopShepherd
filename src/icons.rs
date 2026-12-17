@@ -369,7 +369,8 @@ fn spawn_loader(ctx: &egui::Context) -> (Sender<Req>, Receiver<Answer>, Working)
                     Ok(r) => (r, true),
                     Err(TryRecvError::Empty) => {
                         let due = Instant::now() >= verify_from;
-                        match verify.pop_front().filter(|_| due) {
+                        // Take a queued check only when it is due: popping first would throw it away.
+                        match if due { verify.pop_front() } else { None } {
                             Some(k) => ((k, true), false),
                             None if verify.is_empty() => match req_rx.recv() {
                                 Ok(r) => (r, true),
