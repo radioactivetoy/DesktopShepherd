@@ -22,10 +22,25 @@ pub(super) fn normalize_url(raw: &str) -> Option<String> {
     let rest = lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://"))?;
     // There must be a server name after the scheme.
     let host = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if host.is_empty() || host.starts_with('.') || !host.chars().any(|c| c.is_alphanumeric()) {
+    if !valid_host(host) {
         return None;
     }
     Some(full)
+}
+
+/// A server name with an optional `:port`: letters, digits, dots, dashes (no user name, no
+/// brackets, no other characters), so things like `javascript:alert(1)` never pass as a site.
+fn valid_host(host: &str) -> bool {
+    let (name, port) = match host.rsplit_once(':') {
+        Some((n, p)) => (n, Some(p)),
+        None => (host, None),
+    };
+    if let Some(p) = port {
+        if p.is_empty() || p.len() > 5 || !p.chars().all(|c| c.is_ascii_digit()) {
+            return false;
+        }
+    }
+    !name.is_empty() && !name.starts_with(['.', '-']) && name.chars().all(|c| c.is_alphanumeric() || c == '.' || c == '-') && name.chars().any(|c| c.is_alphanumeric())
 }
 
 /// The server name of an address, without "www." (for the small line under the name).
@@ -53,21 +68,13 @@ fn tile_colour(host: &str) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
+/// Opens a link with the same call an icon's double-click uses (own thread, brings the program
+/// forward, keeps the boxes under it). Only addresses that passed `normalize_url`.
 fn open_link(url: &str) {
-    let Some(url) = normalize_url(url) else { return };
-    // On its own short-lived thread: starting the browser must never hold the desktop up.
-    let _ = std::thread::Builder::new().name("open-link".into()).spawn(move || {
-        #[cfg(windows)]
-        unsafe {
-            use windows::core::{w, HSTRING, PCWSTR};
-            use windows::Win32::UI::Shell::ShellExecuteW;
-            use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-            let _ = ShellExecuteW(None, w!("open"), &HSTRING::from(url.as_str()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
-        }
-        let _ = url;
-    });
+    if let Some(url) = normalize_url(url) {
+        crate::desktop::open_item(&url);
+    }
 }
-
 
 // ---- site icons (optional) ------------------------------------------------------------------
 //
@@ -170,7 +177,7 @@ fn request_icon(origin: &str) {
 }
 
 /// The texture of a site's icon when there is one; asks for it the first time. UI thread.
-fn icon_texture(ctx: &egui::Context, url: &str) -> Option<egui::TextureHandle> {
+fn icon_texture(ctx: &egui::Context, url: &str, waiting: &mut bool) -> Option<egui::TextureHandle> {
     let origin = origin_of(url)?;
     let id = egui::Id::new(("link-icon", origin.as_str()));
     if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
@@ -184,7 +191,9 @@ fn icon_texture(ctx: &egui::Context, url: &str) -> Option<egui::TextureHandle> {
             None => {
                 map.insert(origin.clone(), Icon::Pending);
                 ask = true;
+                *waiting = true;
             }
+            Some(Icon::Pending) => *waiting = true,
             Some(Icon::Ready(_)) => {
                 if let Some(Icon::Ready(img)) = map.insert(origin.clone(), Icon::Done) {
                     ready = Some(img);
@@ -224,6 +233,9 @@ impl DeskWidget for Links {
         }
         let accent = widget_accent(data, crate::app::accent());
         let icons = icons_on(data);
+        // Some icon is still being downloaded: look again soon (the helper's wake-up alone does not
+        // redraw a box that shows no input), until every icon is here or has failed.
+        let mut waiting = false;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             for (name, url) in &list {
@@ -243,7 +255,7 @@ impl DeskWidget for Links {
                 let ts = 28.0 * sc.max(1.0);
                 let tile = egui::Rect::from_min_size(egui::pos2(rect.left() + 8.0, rect.center().y - ts / 2.0), egui::vec2(ts, ts));
                 let col = if ok { tile_colour(&host) } else { Color32::from_gray(110) };
-                let tex = if icons && ok { icon_texture(ui.ctx(), url) } else { None };
+                let tex = if icons && ok { icon_texture(ui.ctx(), url, &mut waiting) } else { None };
                 let p = ui.painter();
                 if let Some(tex) = tex {
                     // The site's own icon on a light tile (many icons have see-through corners).
@@ -288,7 +300,7 @@ impl DeskWidget for Links {
                 }
             }
         });
-        WidgetOutput::default()
+        WidgetOutput { changed: false, repaint_after: waiting.then(|| Duration::from_millis(700)) }
     }
 
     fn has_settings(&self) -> bool {
@@ -372,7 +384,7 @@ mod tests {
         assert_eq!(normalize_url("example.com").as_deref(), Some("https://example.com"));
         assert_eq!(normalize_url("  http://a.b/x?y=1 ").as_deref(), Some("http://a.b/x?y=1"));
         assert_eq!(normalize_url("HTTPS://Mail.Google.com/mail").as_deref(), Some("HTTPS://Mail.Google.com/mail"));
-        for bad in ["", "   ", "file:///c:/x.exe", "javascript:alert(1)", "ftp://x.y", "c:\\windows\\notepad.exe", "https://", "https:///x", "a b.com", "mailto:a@b.c"] {
+        for bad in ["", "   ", "file:///c:/x.exe", "javascript:alert(1)", "ftp://x.y", "c:\\windows\\notepad.exe", "https://", "https:///x", "a b.com", "mailto:a@b.c", "https://a.b:x/", "https://[::1]/", "https://-a.com"] {
             assert!(normalize_url(bad).is_none(), "{bad} should be refused");
         }
     }
@@ -381,7 +393,7 @@ mod tests {
     fn host_and_letter() {
         assert_eq!(host_of("https://www.example.com/a/b?c"), "example.com");
         assert_eq!(host_of("example.org"), "example.org");
-        assert_eq!(host_of("https://user@host.net:8080/x"), "host.net:8080");
+        assert_eq!(host_of("https://user@host.net:8080/x"), "host.net:8080"); // display only
         assert_eq!(tile_letter("  gmail", "x"), "G");
         assert_eq!(tile_letter("", "https://www.zeta.com"), "Z");
         assert_eq!(tile_letter("", ""), "·");
@@ -390,7 +402,8 @@ mod tests {
     #[test]
     fn origin_and_cache_name() {
         assert_eq!(origin_of("Example.com/a?b").as_deref(), Some("https://example.com"));
-        assert_eq!(origin_of("http://user@Host.net:8080/x").as_deref(), Some("http://host.net:8080"));
+        assert_eq!(origin_of("http://Host.net:8080/x").as_deref(), Some("http://host.net:8080"));
+        assert!(origin_of("https://user@host.net/").is_none());
         assert!(origin_of("file:///c:/x").is_none());
         assert_eq!(cache_name("https://a.b:80"), "https___a.b_80.png");
         assert!(!cache_name("https://../..\\x").contains(['/', '\\', ':']));
