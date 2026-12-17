@@ -105,15 +105,15 @@ pub(super) fn fence_window(
                     // The whole grid area also takes drags on empty space: a selection rectangle.
                     let grid_h = lay.height.max(ui.available_height()).max(pages as f32 * page_h);
                     let (grid, band) = ui.allocate_exact_size(Vec2::new(width, grid_h), Sense::click_and_drag());
-                    // Alt + drag on empty space carries the box instead of drawing the rectangle.
-                    let alt_move = band.drag_started() && ui.input(|i| i.modifiers.alt) && !fence.locked;
-                    if alt_move {
+                    // Shift + drag on empty space carries the box instead of drawing the rectangle.
+                    let shift_move = band.drag_started() && ui.input(|i| i.modifiers.shift) && !fence.locked;
+                    if shift_move {
                         start_box_move(ctx, fence.id, st, current, ppp);
                     }
                     if band.drag_stopped() && st.drag.as_ref().map(|d| d.0) == Some(fence.id) {
                         finish_box_move(st, fence.id);
                     }
-                    if band.drag_started() && !alt_move {
+                    if band.drag_started() && !shift_move {
                         if let Some(p) = band.interact_pointer_pos() {
                             st.band = Some((fence.id, p));
                             if !ui.input(|i| i.modifiers.ctrl) {
