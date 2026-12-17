@@ -1169,8 +1169,18 @@ fn details_header_row(ui: &mut egui::Ui, fence: &mut Fence, content: &mut Rect) 
         if resp.hovered() {
             ui.painter().rect_filled(hit.shrink2(Vec2::new(0.0, 1.0)), egui::CornerRadius::same(3), if crate::ink::is_dark() { Color32::from_black_alpha(16) } else { Color32::from_white_alpha(16) });
         }
-        if resp.clicked() && fence.sort != fv_layout::DETAIL_SORTS[i] {
-            fence.sort = fv_layout::DETAIL_SORTS[i];
+        if resp.clicked() {
+            // A click on the column already sorting turns the order round; another column starts afresh.
+            let active = fence.sort == fv_layout::DETAIL_SORTS[i] || (i == 0 && fence.sort == SortKind::Manual && fence.auto_sort);
+            if active {
+                fence.sort_reverse = !fence.sort_reverse;
+                if fence.sort == SortKind::Manual {
+                    fence.sort = fv_layout::DETAIL_SORTS[i];
+                }
+            } else {
+                fence.sort = fv_layout::DETAIL_SORTS[i];
+                fence.sort_reverse = false;
+            }
             dirty = true;
         }
     }

@@ -829,4 +829,11 @@ pub(super) static CA: &[(&str, &str)] = &[
     ("Gap between boxes", "Espai entre caixes"),
     ("Grid size", "Mida de la quadrícula"),
     ("Save the layout now", "Desa la disposició ara"),
+    ("No links yet. Add them in this widget's settings.", "Encara no hi ha enllaços. Afegeix-los als ajustos d'aquest widget."),
+    ("Links", "Enllaços"),
+    ("A name and a web address for each. Clicking one opens it in your browser.", "Un nom i una adreça web per a cadascun. En fer clic s'obre al navegador."),
+    ("Add a link", "Afegeix un enllaç"),
+    ("Reverse order", "Ordre invers"),
+    ("Fetch site icons", "Descarrega les icones dels llocs"),
+    ("Downloads each site's own icon once (from the site itself) and keeps it. Off: letter tiles, nothing is downloaded.", "Descarrega una vegada la icona pròpia de cada lloc (del mateix lloc) i la desa. Desactivat: fitxes amb lletra i no es descarrega res."),
 ];

@@ -367,8 +367,8 @@ pub fn paint_details_header(painter: &egui::Painter, fence: &Fence, rect: Rect, 
         let w = g.size().x;
         clip.galley_with_override_text_color(tp, g, color);
         if strong {
-            // A small triangle: up = A to Z / smallest first, down = newest first.
-            let down = fence.sort == SortKind::Modified;
+            // A small triangle: up = A to Z / smallest first, down = newest first (turned round by Reverse order).
+            let down = (fence.sort == SortKind::Modified) != fence.sort_reverse;
             let c = Pos2::new(tx + w + 8.0 * scale, rect.center().y);
             let s = 3.0 * scale;
             let pts = if down {

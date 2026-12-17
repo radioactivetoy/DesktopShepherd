@@ -829,4 +829,11 @@ pub(super) static ES: &[(&str, &str)] = &[
     ("Gap between boxes", "Espacio entre cajas"),
     ("Grid size", "Tamaño de la cuadrícula"),
     ("Save the layout now", "Guardar la disposición ahora"),
+    ("No links yet. Add them in this widget's settings.", "Aún no hay enlaces. Añádelos en los ajustes de este widget."),
+    ("Links", "Enlaces"),
+    ("A name and a web address for each. Clicking one opens it in your browser.", "Un nombre y una dirección web para cada uno. Al hacer clic se abre en tu navegador."),
+    ("Add a link", "Añadir un enlace"),
+    ("Reverse order", "Orden inverso"),
+    ("Fetch site icons", "Descargar los iconos de los sitios"),
+    ("Downloads each site's own icon once (from the site itself) and keeps it. Off: letter tiles, nothing is downloaded.", "Descarga una vez el icono propio de cada sitio (desde el propio sitio) y lo guarda. Desactivado: fichas con letra y no se descarga nada."),
 ];

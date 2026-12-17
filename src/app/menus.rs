@@ -575,6 +575,14 @@ fn fence_menu(ui: &mut egui::Ui, fence: &mut Fence, st: &mut UiState, page: &mut
                     close = true;
                 }
             }
+            if fence.sort != SortKind::Manual {
+                sep(ui);
+                if check(ui, fence.sort_reverse, t("Reverse order")) {
+                    fence.sort_reverse = !fence.sort_reverse;
+                    dirty = true;
+                    close = true;
+                }
+            }
         }
         MenuPage::Group => {
             back(ui, page, t("Group by"));

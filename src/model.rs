@@ -82,6 +82,9 @@ pub struct Fence {
     pub tabs: Vec<Tab>,
     pub sel_tab: usize,
     pub sort: SortKind,
+    /// Turns the box's sort round (Z to A, oldest first...). Ignored while the order is manual.
+    #[serde(default)]
+    pub sort_reverse: bool,
     /// Background colour (RGB) and its opacity 0..255.
     pub color: [u8; 3],
     /// The colour comes from the wallpaper's main colour instead (the opacity stays the box's).
@@ -446,6 +449,7 @@ impl Default for Fence {
             tabs: vec![Tab { name: "Main".into(), items: vec![] }],
             sel_tab: 0,
             sort: SortKind::Manual,
+            sort_reverse: false,
             color: [0, 0, 0],
             wallpaper_tint: false,
             wallpaper_border: false,
@@ -1967,6 +1971,7 @@ mod move_tests {
         dst.tabs = src.tabs.clone();
         dst.sel_tab = src.sel_tab;
         dst.sort = src.sort;
+        dst.sort_reverse = src.sort_reverse;
         dst.widget = src.widget.clone();
         dst.monitor_role = src.monitor_role;
         dst.monitor_name = src.monitor_name.clone();

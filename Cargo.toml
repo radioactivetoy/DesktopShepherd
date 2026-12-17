@@ -13,7 +13,7 @@ path = "src/main.rs"
 egui = { version = "0.31", default-features = false, features = ["default_fonts"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "ico"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 dirs = "5"
 blowfish = "0.9"
