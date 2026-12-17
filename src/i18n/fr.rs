@@ -834,4 +834,6 @@ pub(super) static FR: &[(&str, &str)] = &[
     ("A name and a web address for each. Clicking one opens it in your browser.", "Un nom et une adresse web pour chacun. Un clic l'ouvre dans votre navigateur."),
     ("Add a link", "Ajouter un lien"),
     ("Reverse order", "Ordre inverse"),
+    ("Fetch site icons", "Télécharger les icônes des sites"),
+    ("Downloads each site's own icon once (from the site itself) and keeps it. Off: letter tiles, nothing is downloaded.", "Télécharge une fois l'icône propre à chaque site (depuis le site lui-même) et la garde. Désactivé : pastilles avec une lettre, rien n'est téléchargé."),
 ];

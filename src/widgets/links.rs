@@ -3,6 +3,8 @@
 //! the loading); the "site icon" is a coloured tile with the first letter of the name.
 
 use super::*;
+use std::collections::HashMap;
+use std::sync::{mpsc, Mutex, OnceLock};
 
 const MAX_LINKS: usize = 30;
 
@@ -66,6 +68,144 @@ fn open_link(url: &str) {
     });
 }
 
+
+// ---- site icons (optional) ------------------------------------------------------------------
+//
+// With "Fetch site icons" on, each site's own `/favicon.ico` is downloaded once (WinHTTP, from the
+// site itself, nothing else is sent) by ONE long-lived helper thread that works through a queue
+// with a pause between requests. The small icon is kept in `<data>\\icons\\` so later starts need
+// no download. Nothing happens while the option is off or the widget is not drawn.
+
+enum Icon {
+    /// Asked for, the helper has not answered yet.
+    Pending,
+    /// The helper has it: waiting to become a texture on the UI thread.
+    Ready(egui::ColorImage),
+    /// Texture made (it lives in the egui context).
+    Done,
+    /// No usable icon: the letter tile stays.
+    Failed,
+}
+
+static ICONS: Mutex<Option<HashMap<String, Icon>>> = Mutex::new(None);
+static QUEUE: OnceLock<Mutex<mpsc::Sender<String>>> = OnceLock::new();
+
+const ICON_PX: u32 = 64;
+const MAX_ICON_BYTES: usize = 256 * 1024;
+
+/// "https://host[:port]" of an address (what the favicon is asked from); None if not usable.
+pub(super) fn origin_of(url: &str) -> Option<String> {
+    let full = normalize_url(url)?;
+    let (scheme, rest) = full.split_once("://")?;
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = host.rsplit('@').next().unwrap_or(host);
+    if host.is_empty() {
+        return None;
+    }
+    Some(format!("{}://{}", scheme.to_lowercase(), host.to_lowercase()))
+}
+
+/// A file name for an origin in the icon cache (letters, digits, dot and dash only).
+pub(super) fn cache_name(origin: &str) -> String {
+    let s: String = origin.chars().map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '-' { c } else { '_' }).collect();
+    format!("{}.png", s.chars().take(120).collect::<String>())
+}
+
+fn set_icon(origin: &str, v: Icon) {
+    if let Ok(mut g) = ICONS.lock() {
+        g.get_or_insert_with(Default::default).insert(origin.to_string(), v);
+    }
+    #[cfg(windows)]
+    crate::runloop::wake_after(Duration::ZERO);
+}
+
+fn fetch_icon(origin: &str) -> Result<egui::ColorImage, String> {
+    let dir = crate::storage::data_dir().join("icons");
+    let file = dir.join(cache_name(origin));
+    // Already fetched on an earlier run.
+    if let Ok(bytes) = std::fs::read(&file) {
+        if let Ok(img) = crate::imaging::decode_bytes_limited(&bytes) {
+            let rgba = img.to_rgba8();
+            return Ok(egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()));
+        }
+    }
+    let bytes = crate::net::fetch(&format!("{origin}/favicon.ico"), MAX_ICON_BYTES, Duration::from_secs(15), true).map_err(|e| e.to_string())?;
+    let img = crate::imaging::decode_bytes_limited(&bytes)?;
+    let small = img.thumbnail(ICON_PX, ICON_PX).to_rgba8();
+    if small.width() == 0 || small.height() == 0 {
+        return Err("empty icon".into());
+    }
+    if std::fs::create_dir_all(&dir).is_ok() {
+        let _ = small.save_with_format(&file, image::ImageFormat::Png);
+    }
+    Ok(egui::ColorImage::from_rgba_unmultiplied([small.width() as usize, small.height() as usize], small.as_raw()))
+}
+
+/// Puts `origin` in the helper's queue, starting the helper the first time.
+fn request_icon(origin: &str) {
+    let q = QUEUE.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<String>();
+        let spawned = std::thread::Builder::new().name("link-icons".into()).spawn(move || {
+            // Sleeps in `recv` while nothing is asked; one request every 1.5 s at most.
+            while let Ok(origin) = rx.recv() {
+                let from_disk = crate::storage::data_dir().join("icons").join(cache_name(&origin)).exists();
+                let r = std::panic::catch_unwind(|| fetch_icon(&origin)).unwrap_or_else(|_| Err("panic".into()));
+                set_icon(&origin, r.map(Icon::Ready).unwrap_or(Icon::Failed));
+                if !from_disk {
+                    std::thread::sleep(Duration::from_millis(1500));
+                }
+            }
+        });
+        if spawned.is_err() {
+            // No thread: every request below finds the channel closed and shows the letter tile.
+            let (tx2, _) = mpsc::channel::<String>();
+            return Mutex::new(tx2);
+        }
+        Mutex::new(tx)
+    });
+    let sent = q.lock().map(|tx| tx.send(origin.to_string()).is_ok()).unwrap_or(false);
+    if !sent {
+        set_icon(origin, Icon::Failed);
+    }
+}
+
+/// The texture of a site's icon when there is one; asks for it the first time. UI thread.
+fn icon_texture(ctx: &egui::Context, url: &str) -> Option<egui::TextureHandle> {
+    let origin = origin_of(url)?;
+    let id = egui::Id::new(("link-icon", origin.as_str()));
+    if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        return Some(t);
+    }
+    let mut ready = None;
+    let mut ask = false;
+    if let Ok(mut g) = ICONS.lock() {
+        let map = g.get_or_insert_with(Default::default);
+        match map.get(&origin) {
+            None => {
+                map.insert(origin.clone(), Icon::Pending);
+                ask = true;
+            }
+            Some(Icon::Ready(_)) => {
+                if let Some(Icon::Ready(img)) = map.insert(origin.clone(), Icon::Done) {
+                    ready = Some(img);
+                }
+            }
+            _ => {}
+        }
+    }
+    if ask {
+        request_icon(&origin);
+    }
+    let img = ready?;
+    let tex = ctx.load_texture(format!("link-icon:{origin}"), img, egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
+    Some(tex)
+}
+
+fn icons_on(data: &Value) -> bool {
+    data.get("icons").and_then(|v| v.as_bool()).unwrap_or(false)
+}
+
 fn entries(data: &Value) -> Vec<(String, String)> {
     data.get("items")
         .and_then(|v| v.as_array())
@@ -83,6 +223,7 @@ impl DeskWidget for Links {
             return WidgetOutput::default();
         }
         let accent = widget_accent(data, crate::app::accent());
+        let icons = icons_on(data);
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             for (name, url) in &list {
@@ -102,8 +243,16 @@ impl DeskWidget for Links {
                 let ts = 28.0 * sc.max(1.0);
                 let tile = egui::Rect::from_min_size(egui::pos2(rect.left() + 8.0, rect.center().y - ts / 2.0), egui::vec2(ts, ts));
                 let col = if ok { tile_colour(&host) } else { Color32::from_gray(110) };
-                p.rect_filled(tile, 7, col);
-                p.text(tile.center(), egui::Align2::CENTER_CENTER, tile_letter(name, url), egui::FontId::proportional(15.0 * sc), Color32::WHITE);
+                let tex = if icons && ok { icon_texture(ui.ctx(), url) } else { None };
+                let p = ui.painter();
+                if let Some(tex) = tex {
+                    // The site's own icon on a light tile (many icons have see-through corners).
+                    p.rect_filled(tile, 7, Color32::from_white_alpha(235));
+                    p.image(tex.id(), tile.shrink(4.0 * sc.max(1.0)), egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+                } else {
+                    p.rect_filled(tile, 7, col);
+                    p.text(tile.center(), egui::Align2::CENTER_CENTER, tile_letter(name, url), egui::FontId::proportional(15.0 * sc), Color32::WHITE);
+                }
                 // Name and server.
                 let x = tile.right() + 10.0;
                 let w = (rect.right() - x - 22.0).max(20.0);
@@ -148,6 +297,13 @@ impl DeskWidget for Links {
 
     fn settings(&self, ui: &mut Ui, data: &mut Value) -> bool {
         let mut changed = look_settings(ui, data, true);
+        let mut on = icons_on(data);
+        if ui.checkbox(&mut on, t("Fetch site icons")).changed() {
+            data["icons"] = json!(on);
+            changed = true;
+        }
+        ui.label(egui::RichText::new(t("Downloads each site's own icon once (from the site itself) and keeps it. Off: letter tiles, nothing is downloaded.")).weak());
+        ui.separator();
         ui.label(egui::RichText::new(t("Links")).strong());
         ui.label(egui::RichText::new(t("A name and a web address for each. Clicking one opens it in your browser.")).weak());
         if !data.get("items").map(|v| v.is_array()).unwrap_or(false) {
@@ -229,6 +385,15 @@ mod tests {
         assert_eq!(tile_letter("  gmail", "x"), "G");
         assert_eq!(tile_letter("", "https://www.zeta.com"), "Z");
         assert_eq!(tile_letter("", ""), "·");
+    }
+
+    #[test]
+    fn origin_and_cache_name() {
+        assert_eq!(origin_of("Example.com/a?b").as_deref(), Some("https://example.com"));
+        assert_eq!(origin_of("http://user@Host.net:8080/x").as_deref(), Some("http://host.net:8080"));
+        assert!(origin_of("file:///c:/x").is_none());
+        assert_eq!(cache_name("https://a.b:80"), "https___a.b_80.png");
+        assert!(!cache_name("https://../..\\x").contains(['/', '\\', ':']));
     }
 
     #[test]
