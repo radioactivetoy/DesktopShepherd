@@ -1,0 +1,238 @@
+//! The Links widget: a short list of named web addresses for quick access. A click opens the
+//! address in the default browser. Nothing goes over the network from here (the browser does
+//! the loading); the "site icon" is a coloured tile with the first letter of the name.
+
+use super::*;
+
+const MAX_LINKS: usize = 30;
+
+pub(super) struct Links;
+
+/// The address as it will be opened: `https://` added when no scheme is given; only http and
+/// https pass (never `file:`, `javascript:`, program paths...). None when it is not usable.
+pub(super) fn normalize_url(raw: &str) -> Option<String> {
+    let s = raw.trim();
+    if s.is_empty() || s.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let full = if s.contains("://") { s.to_string() } else { format!("https://{s}") };
+    let lower = full.to_lowercase();
+    let rest = lower.strip_prefix("https://").or_else(|| lower.strip_prefix("http://"))?;
+    // There must be a server name after the scheme.
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if host.is_empty() || host.starts_with('.') || !host.chars().any(|c| c.is_alphanumeric()) {
+        return None;
+    }
+    Some(full)
+}
+
+/// The server name of an address, without "www." (for the small line under the name).
+pub(super) fn host_of(url: &str) -> String {
+    let rest = url.split_once("://").map(|x| x.1).unwrap_or(url);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = host.rsplit('@').next().unwrap_or(host);
+    host.strip_prefix("www.").unwrap_or(host).to_string()
+}
+
+/// The letter on a link's tile: first letter of its name, else of its server name.
+pub(super) fn tile_letter(name: &str, url: &str) -> String {
+    name.trim().chars().find(|c| c.is_alphanumeric()).or_else(|| host_of(url).chars().find(|c| c.is_alphanumeric())).map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "·".into())
+}
+
+/// A steady colour for a server name (the same site always gets the same tile).
+fn tile_colour(host: &str) -> Color32 {
+    let mut h: u32 = 2166136261;
+    for b in host.bytes() {
+        h = (h ^ b as u32).wrapping_mul(16777619);
+    }
+    let hue = (h % 360) as f32 / 360.0;
+    let c = egui::ecolor::Hsva::new(hue, 0.55, 0.62, 1.0);
+    let [r, g, b, _] = c.to_srgba_unmultiplied();
+    Color32::from_rgb(r, g, b)
+}
+
+fn open_link(url: &str) {
+    let Some(url) = normalize_url(url) else { return };
+    // On its own short-lived thread: starting the browser must never hold the desktop up.
+    let _ = std::thread::Builder::new().name("open-link".into()).spawn(move || {
+        #[cfg(windows)]
+        unsafe {
+            use windows::core::{w, HSTRING, PCWSTR};
+            use windows::Win32::UI::Shell::ShellExecuteW;
+            use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+            let _ = ShellExecuteW(None, w!("open"), &HSTRING::from(url.as_str()), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL);
+        }
+        let _ = url;
+    });
+}
+
+fn entries(data: &Value) -> Vec<(String, String)> {
+    data.get("items")
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().map(|e| (e["name"].as_str().unwrap_or("").to_string(), e["url"].as_str().unwrap_or("").to_string())).collect())
+        .unwrap_or_default()
+}
+
+impl DeskWidget for Links {
+    fn ui(&self, ui: &mut Ui, data: &mut Value) -> WidgetOutput {
+        let sc = text_scale(data);
+        let list = entries(data);
+        if list.is_empty() {
+            ui.add_space(10.0);
+            ui.label(egui::RichText::new(t("No links yet. Add them in this widget's settings.")).size(13.0 * sc).color(crate::ink::soft()));
+            return WidgetOutput::default();
+        }
+        let accent = widget_accent(data, crate::app::accent());
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for (name, url) in &list {
+                let host = host_of(url);
+                let ok = normalize_url(url).is_some();
+                let h = 42.0 * sc.max(1.0);
+                let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), Sense::click());
+                let hovered = resp.hovered();
+                let p = ui.painter();
+                if hovered {
+                    p.rect_filled(rect, 8, crate::ink::row_hover());
+                    if ok {
+                        ui.output_mut(|o| o.cursor_icon = egui::CursorIcon::PointingHand);
+                    }
+                }
+                // The tile.
+                let ts = 28.0 * sc.max(1.0);
+                let tile = egui::Rect::from_min_size(egui::pos2(rect.left() + 8.0, rect.center().y - ts / 2.0), egui::vec2(ts, ts));
+                let col = if ok { tile_colour(&host) } else { Color32::from_gray(110) };
+                p.rect_filled(tile, 7, col);
+                p.text(tile.center(), egui::Align2::CENTER_CENTER, tile_letter(name, url), egui::FontId::proportional(15.0 * sc), Color32::WHITE);
+                // Name and server.
+                let x = tile.right() + 10.0;
+                let w = (rect.right() - x - 22.0).max(20.0);
+                let title = if name.trim().is_empty() { host.clone() } else { name.trim().to_string() };
+                let mut job = egui::text::LayoutJob::simple_singleline(title, egui::FontId::proportional(14.0 * sc), if hovered { crate::ink::strong() } else { crate::ink::text() });
+                job.wrap.max_width = w;
+                job.wrap.max_rows = 1;
+                job.wrap.break_anywhere = true;
+                job.wrap.overflow_character = Some('…');
+                let g1 = ui.fonts(|f| f.layout_job(job));
+                let mut job = egui::text::LayoutJob::simple_singleline(host, egui::FontId::proportional(11.5 * sc), crate::ink::faint());
+                job.wrap.max_width = w;
+                job.wrap.max_rows = 1;
+                job.wrap.break_anywhere = true;
+                job.wrap.overflow_character = Some('…');
+                let g2 = ui.fonts(|f| f.layout_job(job));
+                let total = g1.size().y + g2.size().y;
+                let y0 = rect.center().y - total / 2.0;
+                let (y1, y2) = (y0, y0 + g1.size().y);
+                let p = ui.painter();
+                p.galley(egui::pos2(x, y1), g1, crate::ink::text());
+                p.galley(egui::pos2(x, y2), g2, crate::ink::faint());
+                // A small arrow on the right while hovered.
+                if hovered && ok {
+                    let c = egui::pos2(rect.right() - 14.0, rect.center().y);
+                    let st = Stroke::new(1.6_f32, accent);
+                    p.line_segment([c + egui::vec2(-3.0, -3.0), c + egui::vec2(3.0, 3.0)], st);
+                    p.line_segment([c + egui::vec2(3.0, 3.0), c + egui::vec2(3.0, -2.0)], st);
+                    p.line_segment([c + egui::vec2(3.0, 3.0), c + egui::vec2(-2.0, 3.0)], st);
+                }
+                if resp.clicked() && ok {
+                    open_link(url);
+                }
+            }
+        });
+        WidgetOutput::default()
+    }
+
+    fn has_settings(&self) -> bool {
+        true
+    }
+
+    fn settings(&self, ui: &mut Ui, data: &mut Value) -> bool {
+        let mut changed = look_settings(ui, data, true);
+        ui.label(egui::RichText::new(t("Links")).strong());
+        ui.label(egui::RichText::new(t("A name and a web address for each. Clicking one opens it in your browser.")).weak());
+        if !data.get("items").map(|v| v.is_array()).unwrap_or(false) {
+            data["items"] = json!([]);
+        }
+        let mut remove: Option<usize> = None;
+        let mut swap: Option<(usize, usize)> = None;
+        let n = data["items"].as_array().map(|a| a.len()).unwrap_or(0);
+        if let Some(arr) = data.get_mut("items").and_then(|v| v.as_array_mut()) {
+            for (i, e) in arr.iter_mut().enumerate() {
+                let mut name = e["name"].as_str().unwrap_or("").to_string();
+                let mut url = e["url"].as_str().unwrap_or("").to_string();
+                let valid = url.trim().is_empty() || normalize_url(&url).is_some();
+                let mut edited = false;
+                ui.horizontal(|ui| {
+                    edited |= ui.add(egui::TextEdit::singleline(&mut name).hint_text(t("Name")).desired_width(110.0)).changed();
+                    let mut field = egui::TextEdit::singleline(&mut url).hint_text("example.com").desired_width(180.0);
+                    if !valid {
+                        field = field.text_color(Color32::from_rgb(235, 110, 90));
+                    }
+                    edited |= ui.add(field).changed();
+                    if ui.add_enabled(i > 0, egui::Button::new("↑").small()).clicked() {
+                        swap = Some((i, i - 1));
+                    }
+                    if ui.add_enabled(i + 1 < n, egui::Button::new("↓").small()).clicked() {
+                        swap = Some((i, i + 1));
+                    }
+                    if ui.small_button(t("Remove")).clicked() {
+                        remove = Some(i);
+                    }
+                });
+                if edited {
+                    name.truncate(name.char_indices().nth(40).map(|x| x.0).unwrap_or(name.len()));
+                    url.truncate(url.char_indices().nth(500).map(|x| x.0).unwrap_or(url.len()));
+                    *e = json!({ "name": name, "url": url });
+                    changed = true;
+                }
+            }
+            if let Some((a, b)) = swap {
+                if a < arr.len() && b < arr.len() {
+                    arr.swap(a, b);
+                    changed = true;
+                }
+            }
+            if let Some(i) = remove {
+                if i < arr.len() {
+                    arr.remove(i);
+                    changed = true;
+                }
+            }
+            if arr.len() < MAX_LINKS && ui.button(t("Add a link")).clicked() {
+                arr.push(json!({ "name": "", "url": "" }));
+                changed = true;
+            }
+        }
+        changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn url_is_completed_and_checked() {
+        assert_eq!(normalize_url("example.com").as_deref(), Some("https://example.com"));
+        assert_eq!(normalize_url("  http://a.b/x?y=1 ").as_deref(), Some("http://a.b/x?y=1"));
+        assert_eq!(normalize_url("HTTPS://Mail.Google.com/mail").as_deref(), Some("HTTPS://Mail.Google.com/mail"));
+        for bad in ["", "   ", "file:///c:/x.exe", "javascript:alert(1)", "ftp://x.y", "c:\\windows\\notepad.exe", "https://", "https:///x", "a b.com", "mailto:a@b.c"] {
+            assert!(normalize_url(bad).is_none(), "{bad} should be refused");
+        }
+    }
+
+    #[test]
+    fn host_and_letter() {
+        assert_eq!(host_of("https://www.example.com/a/b?c"), "example.com");
+        assert_eq!(host_of("example.org"), "example.org");
+        assert_eq!(host_of("https://user@host.net:8080/x"), "host.net:8080");
+        assert_eq!(tile_letter("  gmail", "x"), "G");
+        assert_eq!(tile_letter("", "https://www.zeta.com"), "Z");
+        assert_eq!(tile_letter("", ""), "·");
+    }
+
+    #[test]
+    fn same_site_same_colour() {
+        assert_eq!(tile_colour("a.com"), tile_colour("a.com"));
+    }
+}

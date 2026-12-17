@@ -168,7 +168,7 @@ pub fn sort_for_rule(v: &mut [DeskItem], rule: Option<&crate::model::CategoryRul
 pub fn tabs_key(fence: &Fence, desk: &DeskState) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    (desk.rev, std::mem::discriminant(&fence.sort), fence.auto_sort, fence.kind_tabs, &fence.folder, &fence.browse).hash(&mut h);
+    (desk.rev, std::mem::discriminant(&fence.sort), fence.sort_reverse, fence.auto_sort, fence.kind_tabs, &fence.folder, &fence.browse).hash(&mut h);
     // Groups: which kind, and for date groups the day (they roll over at midnight).
     let g = crate::fence_layout::grouping(fence);
     g.hash(&mut h);
@@ -231,6 +231,14 @@ fn group_by_rules(fence: &Fence, desk: &DeskState, items: Vec<DeskItem>, empty_n
 /// groups its items (Group by), in group order (inside a group the sort still applies).
 pub fn visible_tabs(fence: &Fence, desk: &DeskState) -> Vec<(String, Vec<DeskItem>)> {
     let mut tabs = visible_tabs_plain(fence, desk);
+    // Reverse order: turn every tab round before grouping, so the groups keep their own order
+    // and the items inside each group come out reversed. (Manual order has nothing to turn,
+    // except where an auto-sort / folder / smart box sorts by name on its own.)
+    if fence.sort_reverse && (fence.sort != SortKind::Manual || fence.rule_tabs() || fence.folder.is_some()) {
+        for (_, v) in tabs.iter_mut() {
+            v.reverse();
+        }
+    }
     let g = crate::fence_layout::grouping(fence);
     if g != crate::fence_layout::GROUP_NONE {
         let (rules, today) = (fence.rules(desk.rules), crate::fence_layout::today());

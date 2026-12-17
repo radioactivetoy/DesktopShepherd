@@ -829,4 +829,9 @@ pub(super) static FR: &[(&str, &str)] = &[
     ("Gap between boxes", "Espace entre les boîtes"),
     ("Grid size", "Taille de la grille"),
     ("Save the layout now", "Enregistrer la disposition maintenant"),
+    ("No links yet. Add them in this widget's settings.", "Aucun lien pour l'instant. Ajoutez-les dans les réglages de ce widget."),
+    ("Links", "Liens"),
+    ("A name and a web address for each. Clicking one opens it in your browser.", "Un nom et une adresse web pour chacun. Un clic l'ouvre dans votre navigateur."),
+    ("Add a link", "Ajouter un lien"),
+    ("Reverse order", "Ordre inverse"),
 ];

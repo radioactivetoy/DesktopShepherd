@@ -13,6 +13,7 @@ mod agenda_widget;
 mod calendar;
 mod clock;
 mod computer;
+mod links;
 mod media;
 mod netinfo;
 mod note;
@@ -29,6 +30,7 @@ use agenda_widget::Agenda;
 use calendar::Calendar;
 use clock::Clock;
 use computer::Laptop;
+use links::Links;
 use media::Media;
 use note::Note;
 use picture::Picture;
@@ -79,6 +81,7 @@ pub const REGISTRY: &[WidgetKind] = &[
     WidgetKind { id: "todo", label: "To-do list", icon: '\u{E73A}', default_size: [290.0, 280.0], make: || Box::new(Todo) },
     WidgetKind { id: "agenda", label: "Agenda (online calendars)", icon: '\u{E8BF}', default_size: [320.0, 300.0], make: || Box::new(Agenda) },
     WidgetKind { id: "picture", label: "Picture frame", icon: '\u{EB9F}', default_size: [320.0, 240.0], make: || Box::new(Picture) },
+    WidgetKind { id: "links", label: "Links", icon: '\u{E71B}', default_size: [300.0, 280.0], make: || Box::new(Links) },
     // Drawn by the box itself (it needs the icon cache): see `recent_widget` in app.rs.
     WidgetKind { id: "recent", label: "Recent files", icon: '\u{E81C}', default_size: [300.0, 300.0], make: || Box::new(crate::recent::Recent) },
     WidgetKind { id: "countdown", label: "Countdown", icon: '\u{E7C1}', default_size: [260.0, 200.0], make: || Box::new(crate::countdown::Countdown) },
