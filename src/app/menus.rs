@@ -675,6 +675,14 @@ fn fence_menu(ui: &mut egui::Ui, fence: &mut Fence, st: &mut UiState, page: &mut
                     actions.push(Act::NewFile { folder: false, in_box: fence.id });
                     close = true;
                 }
+                if row(ui, icon::OPEN, t("Shortcut to a file…"), None, true).clicked() {
+                    actions.push(Act::NewShortcut { folder: false, in_box: fence.id });
+                    close = true;
+                }
+                if row(ui, icon::FOLDER, t("Shortcut to a folder…"), None, true).clicked() {
+                    actions.push(Act::NewShortcut { folder: true, in_box: fence.id });
+                    close = true;
+                }
                 sep(ui);
             }
             let before = actions.len();

@@ -76,6 +76,22 @@ pub(super) fn name_part_chars(it: &DeskItem) -> usize {
     }
 }
 
+/// The real file name after renaming to `new_name`. A hidden extension is kept; a shortcut
+/// (.lnk, .url, .pif) always keeps its extension even when it shows and was edited away, or it
+/// would stop being a shortcut.
+fn file_name_after_rename(new_name: &str, real_ext: &str, is_dir: bool, shown_with_ext: bool) -> String {
+    if is_dir || real_ext.is_empty() {
+        return new_name.to_string();
+    }
+    let suffix = format!(".{}", real_ext.to_lowercase());
+    let shortcut = matches!(real_ext.to_lowercase().as_str(), "lnk" | "url" | "pif");
+    if shown_with_ext && !(shortcut && !new_name.to_lowercase().ends_with(&suffix)) {
+        new_name.to_string()
+    } else {
+        format!("{new_name}.{real_ext}")
+    }
+}
+
 impl DeskApp {
     /// The name of a folder or file just made with New is edited once its box shows it.
     pub(super) fn rename_new_when_shown(&mut self) {
@@ -172,7 +188,7 @@ impl DeskApp {
         let real_ext = old.extension().map(|e| e.to_string_lossy().to_string()).unwrap_or_default();
         // A name shown with its extension was edited whole; a hidden extension is kept.
         let shown_with_ext = ext_shown(&it);
-        let file = if it.is_dir || real_ext.is_empty() || shown_with_ext { new_name.to_string() } else { format!("{new_name}.{real_ext}") };
+        let file = file_name_after_rename(new_name, &real_ext, it.is_dir, shown_with_ext);
         let new_path = dir.join(file);
         // Only the letter case changes ("foo" -> "Foo"): the "existing" file is this one.
         let same_file = new_path.to_string_lossy().to_lowercase() == it.path.to_lowercase();
@@ -276,6 +292,16 @@ mod tests {
             modified: 0,
             hidden: false,
         }
+    }
+
+    #[test]
+    fn shortcut_keeps_its_extension() {
+        assert_eq!(file_name_after_rename("Game", "lnk", false, false), "Game.lnk");
+        assert_eq!(file_name_after_rename("Game", "lnk", false, true), "Game.lnk");
+        assert_eq!(file_name_after_rename("Game.LNK", "lnk", false, true), "Game.LNK");
+        assert_eq!(file_name_after_rename("Game", "txt", false, true), "Game");
+        assert_eq!(file_name_after_rename("Game", "txt", false, false), "Game.txt");
+        assert_eq!(file_name_after_rename("Game", "", true, false), "Game");
     }
 
     #[test]

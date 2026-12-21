@@ -1462,6 +1462,31 @@ pub fn pick_folder(title: &'static str) -> Option<String> {
     }
 }
 
+/// Windows' picker for what a new shortcut points to: a file (any kind) or, with `folder`, a
+/// folder. Modal: call on its own thread. Returns the chosen path.
+pub fn pick_shortcut_target(folder: bool) -> Option<String> {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
+        use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, SIGDN_FILESYSPATH};
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        let _ = dlg.SetOptions(if folder { FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM } else { FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM });
+        let _ = dlg.SetTitle(&windows::core::HSTRING::from(crate::i18n::t(if folder { "Choose the folder the shortcut opens" } else { "Choose the file the shortcut opens" })));
+        dlg.Show(None).ok()?;
+        let item = dlg.GetResult().ok()?;
+        let name = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let path = name.to_string().ok();
+        windows::Win32::System::Com::CoTaskMemFree(Some(name.0 as *const _));
+        path
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = folder;
+        None
+    }
+}
+
 /// Shows (just above the desktop, without taking the focus) or hides a box window.
 pub fn show_box_window(hwnd: isize, show: bool) {
     crate::shadow::set_visible(hwnd, show);

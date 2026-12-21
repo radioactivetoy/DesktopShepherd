@@ -176,6 +176,43 @@ impl DeskApp {
         self.redraw_all = true;
     }
 
+    /// New shortcut: the person picks a file (or folder); the shortcut is made on the desktop (or
+    /// in a folder box's folder) and put in box `in_box` like a new file. The picker waits for
+    /// the person, so it runs on its own thread.
+    pub(super) fn create_shortcut(&mut self, folder: bool, in_box: u64) {
+        let in_box = if in_box != 0 {
+            in_box
+        } else {
+            self.box_under_mouse().or_else(|| self.active_box().map(|b| b.0)).or_else(|| self.layout.default_box_id()).unwrap_or(0)
+        };
+        let fence = self.layout.fences.iter().find(|f| f.id == in_box);
+        let Some(dir) = fence.and_then(|f| f.shown_folder().cloned()).or_else(|| desktop::desktop_dirs().first().map(|d| d.to_string_lossy().to_string())) else { return };
+        let place = fence.filter(|f| f.folder.is_none() && f.widget.is_none() && !f.auto_sort).map(|f| (f.id, f.sel_tab));
+        #[cfg(windows)]
+        {
+            let wake = self.scan_wake.clone();
+            let pasted = self.pasted.clone();
+            let _ = std::thread::Builder::new().name("new-shortcut".into()).spawn(move || {
+                let _com = crate::fileops::ComGuard::new();
+                let Some(target) = desktop::pick_shortcut_target(folder) else { return };
+                match crate::fileops::make_shortcut_file(&target, &dir) {
+                    Some(lnk) => {
+                        let path = lnk.to_string_lossy().to_string();
+                        crate::fileops::push_undo(crate::fileops::Undo { created: vec![path.clone()], ..Default::default() });
+                        if let (Some((id, tab)), Ok(mut l)) = (place, pasted.lock()) {
+                            l.push((path, id, tab));
+                        }
+                    }
+                    None => storage::log_line("new shortcut: couldn't make it"),
+                }
+                let _ = wake.send(());
+                crate::runloop::wake_after(Duration::ZERO);
+            });
+        }
+        #[cfg(not(windows))]
+        let _ = (folder, dir, place);
+    }
+
     /// Shift+Delete: deletes the selected items for good. Windows asks first ("permanently
     /// delete?"), as on the desktop.
     pub(super) fn delete_selected_permanently(&mut self) {

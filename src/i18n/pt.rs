@@ -836,4 +836,8 @@ pub(super) static PT: &[(&str, &str)] = &[
     ("Reverse order", "Ordem inversa"),
     ("Fetch site icons", "Transferir os ícones dos sites"),
     ("Downloads each site's own icon once (from the site itself) and keeps it. Off: letter tiles, nothing is downloaded.", "Transfere uma vez o ícone próprio de cada site (do próprio site) e guarda-o. Desativado: mosaicos com letra e nada é transferido."),
+    ("Shortcut to a file…", "Atalho para um ficheiro…"),
+    ("Shortcut to a folder…", "Atalho para uma pasta…"),
+    ("Choose the file the shortcut opens", "Escolha o ficheiro que o atalho abre"),
+    ("Choose the folder the shortcut opens", "Escolha a pasta que o atalho abre"),
 ];

@@ -601,12 +601,18 @@ pub fn free_name(dir: &str, base: &str, ext: &str) -> std::path::PathBuf {
 /// Makes a shortcut to `target` in folder `dir` ("name - Shortcut.lnk", like Windows). Call on
 /// a thread with COM started.
 pub fn make_shortcut(target: &str, dir: &str) -> bool {
+    make_shortcut_file(target, dir).is_some()
+}
+
+/// Like `make_shortcut`, giving the path of the shortcut file made.
+pub fn make_shortcut_file(target: &str, dir: &str) -> Option<std::path::PathBuf> {
     // A shortcut to a shortcut is a copy of it (that is what Windows does, e.g. dragging an app
     // from Start to the desktop), with the same name.
     if target.to_lowercase().ends_with(".lnk") {
         let p = std::path::Path::new(target);
         let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-        return std::fs::copy(target, free_name(dir, &stem, ".lnk")).is_ok();
+        let dest = free_name(dir, &stem, ".lnk");
+        return std::fs::copy(target, &dest).is_ok().then_some(dest);
     }
     use windows::core::{Interface, HSTRING};
     use windows::Win32::System::Com::{CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER};
@@ -616,12 +622,11 @@ pub fn make_shortcut(target: &str, dir: &str) -> bool {
     let name = crate::i18n::tf("{} - Shortcut", &[&stem]);
     let lnk = free_name(dir, &name, ".lnk");
     unsafe {
-        let Ok(link) = CoCreateInstance::<_, IShellLinkW>(&ShellLink, None, CLSCTX_INPROC_SERVER) else { return false };
-        if link.SetPath(&HSTRING::from(target)).is_err() {
-            return false;
-        }
-        let Ok(file) = link.cast::<IPersistFile>() else { return false };
-        file.Save(&HSTRING::from(lnk.as_os_str()), true).is_ok()
+        let link = CoCreateInstance::<_, IShellLinkW>(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
+        link.SetPath(&HSTRING::from(target)).ok()?;
+        let file = link.cast::<IPersistFile>().ok()?;
+        file.Save(&HSTRING::from(lnk.as_os_str()), true).ok()?;
+        Some(lnk)
     }
 }
 

@@ -836,4 +836,8 @@ pub(super) static CA: &[(&str, &str)] = &[
     ("Reverse order", "Ordre invers"),
     ("Fetch site icons", "Descarrega les icones dels llocs"),
     ("Downloads each site's own icon once (from the site itself) and keeps it. Off: letter tiles, nothing is downloaded.", "Descarrega una vegada la icona pròpia de cada lloc (del mateix lloc) i la desa. Desactivat: fitxes amb lletra i no es descarrega res."),
+    ("Shortcut to a file…", "Drecera a un fitxer…"),
+    ("Shortcut to a folder…", "Drecera a una carpeta…"),
+    ("Choose the file the shortcut opens", "Tria el fitxer que obre la drecera"),
+    ("Choose the folder the shortcut opens", "Tria la carpeta que obre la drecera"),
 ];
