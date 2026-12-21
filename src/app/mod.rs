@@ -120,6 +120,8 @@ enum Act {
     DragOut { from: u64, paths: Vec<String> },
     /// A new folder (or text file) in box `in_box` (0 = the default box), then its name is edited.
     NewFile { folder: bool, in_box: u64 },
+    /// A new shortcut to a file (or folder) the person picks, put in box `in_box`.
+    NewShortcut { folder: bool, in_box: u64 },
     /// Build Windows' right-click menu for an icon ahead (the mouse rests on it, or the right
     /// button went down), so it opens at once.
     PrepareMenu { from: u64, path: String },
@@ -973,6 +975,7 @@ impl DeskApp {
                     self.mark_dirty();
                 }
                 Act::NewFile { folder, in_box } => self.create_new(folder, in_box),
+                Act::NewShortcut { folder, in_box } => self.create_shortcut(folder, in_box),
                 Act::DragOut { from, paths } => self.act_drag_out(from, paths),
                 Act::DropFiles { paths, to, tab, op, folder } => self.act_drop_files(paths, to, tab, op, folder),
                 Act::MoveToNewFence { path } => self.act_move_to_new_box(path),

@@ -836,4 +836,8 @@ pub(super) static DE: &[(&str, &str)] = &[
     ("Reverse order", "Umgekehrte Reihenfolge"),
     ("Fetch site icons", "Website-Symbole laden"),
     ("Downloads each site's own icon once (from the site itself) and keeps it. Off: letter tiles, nothing is downloaded.", "Lädt das eigene Symbol jeder Website einmal (von der Website selbst) und behält es. Aus: Buchstabenkacheln, nichts wird heruntergeladen."),
+    ("Shortcut to a file…", "Verknüpfung mit einer Datei…"),
+    ("Shortcut to a folder…", "Verknüpfung mit einem Ordner…"),
+    ("Choose the file the shortcut opens", "Datei wählen, die die Verknüpfung öffnet"),
+    ("Choose the folder the shortcut opens", "Ordner wählen, den die Verknüpfung öffnet"),
 ];
