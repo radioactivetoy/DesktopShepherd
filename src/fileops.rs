@@ -67,13 +67,44 @@ fn file_op(func: u32, from: &[String], to: Option<&str>, flags: u16) -> bool {
 pub fn recycle(paths: Vec<String>, done: impl FnOnce() + Send + 'static) {
     let _ = std::thread::Builder::new().name("recycle".into()).spawn(move || {
         let _com = ComGuard::new();
-        if file_op(FO_DELETE, &paths, None, FOF_ALLOWUNDO) {
-            // (Only what really went: the person may have said no to some.)
-            let gone: Vec<String> = paths.iter().filter(|p| !std::path::Path::new(p).exists()).cloned().collect();
-            push_undo(Undo { recycled: gone, ..Default::default() });
+        let there: Vec<String> = paths.iter().filter(|p| std::path::Path::new(p).exists()).cloned().collect();
+        let before = bin_counts(&there);
+        // Its answer doesn't matter: saying no to one item marks the whole operation as aborted,
+        // though the others did go. Each path is looked at on its own instead.
+        let _ = file_op(FO_DELETE, &paths, None, FOF_ALLOWUNDO);
+        let gone: Vec<bool> = there.iter().map(|p| !std::path::Path::new(p).exists()).collect();
+        if gone.contains(&true) {
+            let after = bin_counts(&there);
+            push_undo(Undo { recycled: went_to_bin(there, &gone, before.as_deref(), after.as_deref()), ..Default::default() });
         }
         done();
     });
+}
+
+/// The deleted ones of `paths` that are in the Recycle Bin: those that are `gone` and have more
+/// entries in the bin `after` than `before`. One Windows deleted for good (too big for the bin,
+/// network drive) is left out, so Undo can't bring back an older file of the same name in its
+/// place. If the bin couldn't be read, everything that is gone counts.
+fn went_to_bin(paths: Vec<String>, gone: &[bool], before: Option<&[usize]>, after: Option<&[usize]>) -> Vec<String> {
+    paths
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| gone.get(*i) == Some(&true))
+        .filter(|(i, _)| match (before, after) {
+            (Some(b), Some(a)) => a.get(*i) > b.get(*i),
+            _ => true,
+        })
+        .map(|(_, p)| p)
+        .collect()
+}
+
+/// Whether the Recycle Bin entry shown as `bin_name` can be the file at `path`: the same name, or
+/// the name without its extension (Explorer shows it so when it hides extensions).
+fn bin_name_matches(bin_name: &str, path: &str) -> bool {
+    let p = std::path::Path::new(path);
+    let lower = |x: Option<&std::ffi::OsStr>| x.map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let shown = bin_name.to_lowercase();
+    shown == lower(p.file_name()) || (std::path::Path::new(bin_name).extension().is_none() && shown == lower(p.file_stem()))
 }
 
 /// Puts files on the clipboard like Explorer's Copy / Cut (pasting in a folder copies or
@@ -483,37 +514,51 @@ pub fn undo_last(done: impl FnOnce() + Send + 'static) -> bool {
     true
 }
 
-/// Brings items back from the Recycle Bin by their original paths (the newest deleted one for
-/// each), with Windows' own "Restore". Returns how many were found.
-pub fn restore_from_recycle_bin(paths: &[String]) -> usize {
-    use windows::core::{Interface, PCSTR};
+/// One thing in the Recycle Bin.
+struct BinItem {
+    pidl: *mut windows::Win32::UI::Shell::Common::ITEMIDLIST,
+    /// The folder it was deleted from.
+    from: String,
+    name: String,
+    /// When it was deleted.
+    when: f64,
+}
+
+impl Drop for BinItem {
+    fn drop(&mut self) {
+        unsafe { windows::Win32::System::Com::CoTaskMemFree(Some(self.pidl as *const _)) };
+    }
+}
+
+/// The Recycle Bin and the things in it whose name is `wanted` (the other columns of the rest are
+/// not read: that is the slow part). None if it can't be read. Call with COM started.
+fn bin_items(wanted: impl Fn(&str) -> bool) -> Option<(windows::Win32::UI::Shell::IShellFolder, Vec<BinItem>)> {
+    use windows::core::Interface;
     use windows::Win32::UI::Shell::Common::ITEMIDLIST;
     use windows::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY;
     use windows::Win32::UI::Shell::{
-        FOLDERID_RecycleBinFolder, IContextMenu, IEnumIDList, IShellFolder, IShellFolder2, SHGetDesktopFolder, SHGetKnownFolderIDList, CMF_NORMAL, CMINVOKECOMMANDINFO, KF_FLAG_DEFAULT,
-        SHCONTF_NONFOLDERS, SHCONTF_FOLDERS, SHGDN_INFOLDER,
+        FOLDERID_RecycleBinFolder, IEnumIDList, IShellFolder, IShellFolder2, SHGetDesktopFolder, SHGetKnownFolderIDList, KF_FLAG_DEFAULT, SHCONTF_NONFOLDERS, SHCONTF_FOLDERS, SHGDN_INFOLDER,
     };
-    use windows::Win32::UI::WindowsAndMessaging::{CreatePopupMenu, DestroyMenu};
     // The Recycle Bin's "Deleted from" and "Date deleted" columns.
     const RECYCLE: windows::core::GUID = windows::core::GUID::from_u128(0x9b174b33_40ff_11d2_a27e_00c04fc30871);
     let deleted_from = PROPERTYKEY { fmtid: RECYCLE, pid: 2 };
     let date_deleted = PROPERTYKEY { fmtid: RECYCLE, pid: 3 };
-    let norm = |s: &str| s.trim_end_matches(['\\', '/']).to_lowercase();
-    let stem = |s: &str| std::path::Path::new(s).file_stem().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
     unsafe {
-        let Ok(bin_pidl) = SHGetKnownFolderIDList(&FOLDERID_RecycleBinFolder, KF_FLAG_DEFAULT.0 as u32, None) else { return 0 };
-        let Ok(desktop) = SHGetDesktopFolder() else { return 0 };
+        let bin_pidl = SHGetKnownFolderIDList(&FOLDERID_RecycleBinFolder, KF_FLAG_DEFAULT.0 as u32, None).ok()?;
+        let Ok(desktop) = SHGetDesktopFolder() else {
+            windows::Win32::System::Com::CoTaskMemFree(Some(bin_pidl as *const _));
+            return None;
+        };
         let bin: Option<IShellFolder> = desktop.BindToObject(bin_pidl, None).ok();
         windows::Win32::System::Com::CoTaskMemFree(Some(bin_pidl as *const _));
-        let Some(bin) = bin else { return 0 };
-        let Ok(bin2) = bin.cast::<IShellFolder2>() else { return 0 };
+        let bin = bin?;
+        let bin2 = bin.cast::<IShellFolder2>().ok()?;
         let mut list: Option<IEnumIDList> = None;
         if bin.EnumObjects(None, (SHCONTF_FOLDERS.0 | SHCONTF_NONFOLDERS.0) as u32, &mut list).is_err() {
-            return 0;
+            return None;
         }
-        let Some(list) = list else { return 0 };
-        // Every item in the bin: (its ID, original folder, name, when deleted).
-        let mut items: Vec<(*mut ITEMIDLIST, String, String, f64)> = Vec::new();
+        let list = list?;
+        let mut items: Vec<BinItem> = Vec::new();
         loop {
             let mut one = [std::ptr::null_mut::<ITEMIDLIST>(); 1];
             let mut got = 0u32;
@@ -521,15 +566,6 @@ pub fn restore_from_recycle_bin(paths: &[String]) -> usize {
                 break;
             }
             let pidl = one[0];
-            let text = |key: &PROPERTYKEY| -> String {
-                bin2.GetDetailsEx(pidl, key).ok().and_then(|v| windows::Win32::System::Variant::VariantToStringAlloc(&v).ok()).map(|s| {
-                    let out = s.to_string().unwrap_or_default();
-                    windows::Win32::System::Com::CoTaskMemFree(Some(s.0 as *const _));
-                    out
-                }).unwrap_or_default()
-            };
-            let from = text(&deleted_from);
-            let when = bin2.GetDetailsEx(pidl, &date_deleted).ok().and_then(|v| windows::Win32::System::Variant::VariantToDouble(&v).ok()).unwrap_or(0.0);
             let mut sr = windows::Win32::UI::Shell::Common::STRRET::default();
             let name = if bin.GetDisplayNameOf(pidl, SHGDN_INFOLDER, &mut sr).is_ok() {
                 let mut buf = [0u16; 520];
@@ -541,30 +577,76 @@ pub fn restore_from_recycle_bin(paths: &[String]) -> usize {
             } else {
                 String::new()
             };
-            items.push((pidl, from, name, when));
+            if !wanted(&name) {
+                windows::Win32::System::Com::CoTaskMemFree(Some(pidl as *const _));
+                continue;
+            }
+            let text = |key: &PROPERTYKEY| -> String {
+                bin2.GetDetailsEx(pidl, key).ok().and_then(|v| windows::Win32::System::Variant::VariantToStringAlloc(&v).ok()).map(|s| {
+                    let out = s.to_string().unwrap_or_default();
+                    windows::Win32::System::Com::CoTaskMemFree(Some(s.0 as *const _));
+                    out
+                }).unwrap_or_default()
+            };
+            let from = text(&deleted_from);
+            let when = bin2.GetDetailsEx(pidl, &date_deleted).ok().and_then(|v| windows::Win32::System::Variant::VariantToDouble(&v).ok()).unwrap_or(0.0);
+            items.push(BinItem { pidl, from, name, when });
         }
+        Some((bin, items))
+    }
+}
+
+/// How two "deleted from" folders are compared.
+fn norm_folder(s: &str) -> String {
+    s.trim_end_matches(['\\', '/']).to_lowercase()
+}
+
+/// For each path, how many things in the Recycle Bin could be it (same folder and name).
+fn bin_counts(paths: &[String]) -> Option<Vec<usize>> {
+    let (_, items) = bin_items(|name| paths.iter().any(|p| bin_name_matches(name, p)))?;
+    Some(
+        paths
+            .iter()
+            .map(|p| {
+                let parent = std::path::Path::new(p).parent().map(|x| norm_folder(&x.to_string_lossy())).unwrap_or_default();
+                items.iter().filter(|it| norm_folder(&it.from) == parent && bin_name_matches(&it.name, p)).count()
+            })
+            .collect(),
+    )
+}
+
+/// Brings items back from the Recycle Bin by their original paths (the newest deleted one for
+/// each), with Windows' own "Restore". Returns how many were found.
+pub fn restore_from_recycle_bin(paths: &[String]) -> usize {
+    use windows::core::PCSTR;
+    use windows::Win32::UI::Shell::Common::ITEMIDLIST;
+    use windows::Win32::UI::Shell::{IContextMenu, CMF_NORMAL, CMINVOKECOMMANDINFO};
+    use windows::Win32::UI::WindowsAndMessaging::{CreatePopupMenu, DestroyMenu};
+    let stem = |s: &str| std::path::Path::new(s).file_stem().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+    unsafe {
+        let Some((bin, items)) = bin_items(|_| true) else { return 0 };
         // For each path: the newest deleted item from that folder with that name.
         let mut chosen: Vec<*const ITEMIDLIST> = Vec::new();
         for p in paths {
             let path = std::path::Path::new(p);
-            let parent = path.parent().map(|x| norm(&x.to_string_lossy())).unwrap_or_default();
+            let parent = path.parent().map(|x| norm_folder(&x.to_string_lossy())).unwrap_or_default();
             let full = path.file_name().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
             // Items of that folder not taken by an earlier path; newest deleted first choice.
-            let free = |it: &&(*mut ITEMIDLIST, String, String, f64)| norm(&it.1) == parent && !chosen.contains(&(it.0 as *const _));
-            let newest = |a: &&(*mut ITEMIDLIST, String, String, f64), b: &&(*mut ITEMIDLIST, String, String, f64)| a.3.partial_cmp(&b.3).unwrap_or(std::cmp::Ordering::Equal);
+            let free = |it: &&BinItem| norm_folder(&it.from) == parent && !chosen.contains(&(it.pidl as *const _));
+            let newest = |a: &&BinItem, b: &&BinItem| a.when.partial_cmp(&b.when).unwrap_or(std::cmp::Ordering::Equal);
             // An exact name always wins. Only a bin entry shown without an extension ("foo", as
             // Explorer does when it hides extensions) may match by name without the extension.
-            let exact = items.iter().filter(free).filter(|it| it.2.to_lowercase() == full).max_by(newest);
+            let exact = items.iter().filter(free).filter(|it| it.name.to_lowercase() == full).max_by(newest);
             let best = exact.or_else(|| {
                 items
                     .iter()
                     .filter(free)
-                    .filter(|it| std::path::Path::new(&it.2).extension().is_none() && it.2.to_lowercase() == stem(p))
+                    .filter(|it| std::path::Path::new(&it.name).extension().is_none() && it.name.to_lowercase() == stem(p))
                     .max_by(newest)
             });
-            if let Some((pidl, ..)) = best {
-                if !chosen.contains(&(*pidl as *const _)) {
-                    chosen.push(*pidl as *const _);
+            if let Some(it) = best {
+                if !chosen.contains(&(it.pidl as *const _)) {
+                    chosen.push(it.pidl as *const _);
                 }
             }
         }
@@ -580,9 +662,6 @@ pub fn restore_from_recycle_bin(paths: &[String]) -> usize {
                     let _ = DestroyMenu(menu);
                 }
             }
-        }
-        for (pidl, ..) in items {
-            windows::Win32::System::Com::CoTaskMemFree(Some(pidl as *const _));
         }
         restored
     }
@@ -627,6 +706,28 @@ pub fn make_shortcut_file(target: &str, dir: &str) -> Option<std::path::PathBuf>
         let file = link.cast::<IPersistFile>().ok()?;
         file.Save(&HSTRING::from(lnk.as_os_str()), true).ok()?;
         Some(lnk)
+    }
+}
+
+#[cfg(test)]
+mod bin_tests {
+    use super::{bin_name_matches, went_to_bin};
+
+    #[test]
+    fn only_what_reached_the_bin_is_remembered() {
+        let p: Vec<String> = ["kept", "binned", "for good"].iter().map(|s| s.to_string()).collect();
+        let gone = [false, true, true];
+        // "for good" already had an older namesake in the bin and gained none.
+        assert_eq!(went_to_bin(p.clone(), &gone, Some(&[0, 0, 1]), Some(&[0, 1, 1])), vec!["binned"]);
+        // The bin can't be read: everything that is gone.
+        assert_eq!(went_to_bin(p, &gone, None, Some(&[0, 1, 1])), vec!["binned", "for good"]);
+    }
+
+    #[test]
+    fn bin_names() {
+        assert!(bin_name_matches("A.txt", r"C:/d/a.TXT"));
+        assert!(bin_name_matches("a", r"C:/d/a.lnk"));
+        assert!(!bin_name_matches("a.doc", r"C:/d/a.txt"));
     }
 }
 
