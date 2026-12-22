@@ -175,6 +175,8 @@ enum Act {
     WidgetSettings(u64),
     /// Bring back a deleted box (by its id, looked up in `deleted` when the command runs).
     RestoreDeleted(u64),
+    /// A To-do box took tasks off its list: offer "Undo".
+    TasksRemoved(u64, widgets::RemovedTasks),
     /// Save the layout to a file / load one (Settings > Layout).
     ExportLayout,
     ImportLayout,
@@ -498,6 +500,8 @@ pub struct DeskApp {
     occluded: HashSet<u64>,
     /// Deleted boxes (for Undo) and when they were deleted.
     deleted: Vec<(Fence, Instant)>,
+    /// Tasks taken off To-do lists (for Undo): the box, the tasks and when.
+    removed_tasks: Vec<(u64, widgets::RemovedTasks, Instant)>,
     /// A layout file chosen in "Import layout…", waiting to be loaded.
     picked_layout: Arc<Mutex<Option<String>>>,
     /// Box shortcuts registered now (numbers 1..9 = Ctrl+Alt+F2..F10).
@@ -848,6 +852,7 @@ impl DeskApp {
             covered_count: 0,
             occluded: HashSet::new(),
             deleted: Vec::new(),
+            removed_tasks: Vec::new(),
             picked_layout: Arc::new(Mutex::new(None)),
             box_hotkeys_applied: None,
             pending_checked: false,
@@ -1036,6 +1041,7 @@ impl DeskApp {
                 Act::TearOut(id) => self.act_tear_out(id),
                 Act::GroupSelect(id) => self.act_group_select(id),
                 Act::RestoreDeleted(id) => self.act_restore_deleted(id),
+                Act::TasksRemoved(id, tasks) => self.act_tasks_removed(id, tasks),
                 Act::ExportLayout => self.act_export_layout(),
                 Act::ImportLayout => self.act_import_layout(),
                 Act::OpenManager => self.manager_open = true,

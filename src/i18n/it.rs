@@ -373,6 +373,7 @@ pub(super) static IT: &[(&str, &str)] = &[
     ("Weather", "Meteo"),
     ("Calendar", "Calendario"),
     ("To-do list", "Elenco attività"),
+    ("{} tasks deleted", "{} attività eliminate"),
     ("Picture frame", "Cornice foto"),
     ("Search box", "Casella di ricerca"),
     ("Graphite", "Grafite"),

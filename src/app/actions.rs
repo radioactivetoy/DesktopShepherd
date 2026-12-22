@@ -236,6 +236,26 @@ impl DeskApp {
         ink.tint.remove(&id);
     }
 
+    /// Kept for "Undo" (the last 10, until the program closes).
+    pub(super) fn act_tasks_removed(&mut self, id: u64, tasks: widgets::RemovedTasks) {
+        self.removed_tasks.push((id, tasks, Instant::now()));
+        if self.removed_tasks.len() > 10 {
+            self.removed_tasks.remove(0);
+        }
+        // The note with "Undo" is drawn on the next pass.
+        crate::runloop::wake_after(Duration::ZERO);
+    }
+
+    /// Puts the last removed tasks back into their To-do box.
+    pub(super) fn undo_removed_tasks(&mut self) {
+        let Some((id, tasks, _)) = self.removed_tasks.pop() else { return };
+        let data = self.layout.fences.iter_mut().find(|f| f.id == id).and_then(|f| f.widget.as_mut()).filter(|w| w.kind == "todo");
+        if data.map(|w| widgets::put_back_tasks(&mut w.data, &tasks)).unwrap_or(false) {
+            self.mark_dirty();
+            self.redraw_all = true;
+        }
+    }
+
     pub(super) fn act_restore_deleted(&mut self, id: u64) {
         // By id, not position: another delete in the same pass may have shifted the list.
         if let Some(i) = self.deleted.iter().rposition(|(f, _)| f.id == id) {

@@ -1023,6 +1023,9 @@ fn widget_content(
             if let Some(d) = out.repaint_after {
                 ctx.request_repaint_after(d);
             }
+            if let Some(tasks) = widgets::take_removed_tasks(ctx) {
+                actions.push(Act::TasksRemoved(fence_id, tasks));
+            }
         }
         None => {
             child.label(tf("Unknown widget \"{}\"", &[&wc.kind]));

@@ -25,6 +25,7 @@ mod todo;
 
 pub(crate) use media::media_wake;
 pub(crate) use poller::Poller;
+pub(crate) use todo::{put_back_tasks, take_removed_tasks, RemovedTasks};
 
 use agenda_widget::Agenda;
 use calendar::Calendar;
