@@ -21,6 +21,18 @@ pub(super) struct SearchState {
     pub(super) height: f32,
 }
 
+/// Lays `job` out as one line that ends in "…" when it is wider than `width`.
+fn one_line(p: &egui::Painter, mut job: egui::text::LayoutJob, width: f32) -> Arc<egui::Galley> {
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
+    job.break_on_newline = false;
+    p.layout_job(job)
+}
+
+/// `one_line` for a text in a single style.
+fn one_line_of(p: &egui::Painter, text: &str, size: f32, color: Color32, width: f32) -> Arc<egui::Galley> {
+    one_line(p, egui::text::LayoutJob::simple_singleline(text.to_string(), FontId::proportional(size), color), width)
+}
+
 impl DeskApp {
     /// Quick search: a box at the top of the main monitor; typing filters every desktop item.
     /// Enter opens the highlighted one (and selects it in its box), Ctrl+Enter opens its
@@ -159,8 +171,12 @@ impl DeskApp {
                                 other.clone()
                             }
                         });
-                        p.text(Pos2::new(rect.min.x + 38.0, rect.center().y), egui::Align2::LEFT_CENTER, &it.name, FontId::proportional(14.5), crate::theme::text());
-                        p.text(Pos2::new(rect.max.x - 8.0, rect.center().y), egui::Align2::RIGHT_CENTER, home, FontId::proportional(12.0), crate::theme::faint());
+                        // The text on the right first (a long box name gets at most 40 %), the name in the rest.
+                        let right = one_line_of(p, &home, 12.0, crate::theme::faint(), rect.width() * 0.4);
+                        let right_x = rect.max.x - 8.0 - right.size().x;
+                        let name = one_line_of(p, &it.name, 14.5, crate::theme::text(), right_x - 10.0 - (rect.min.x + 38.0));
+                        p.galley(Pos2::new(rect.min.x + 38.0, rect.center().y - name.size().y / 2.0), name, crate::theme::text());
+                        p.galley(Pos2::new(right_x, rect.center().y - right.size().y / 2.0), right, crate::theme::faint());
                         if resp.clicked() {
                             open = Some((it.path.clone(), ctrl));
                         }
@@ -340,8 +356,8 @@ pub(super) fn search_widget(ui: &mut egui::Ui, id: u64, desk: &DeskState, icons:
                         ui.painter().rect_filled(ir.shrink(3.0), 3.0, Color32::from_gray(110));
                     }
                 }
-                let g = ui.painter().layout(e.name.clone(), FontId::proportional(13.5), crate::ink::text(), rect.width() - 40.0);
-                ui.painter().with_clip_rect(rect).galley(Pos2::new(rect.min.x + 34.0, rect.center().y - g.size().y.min(row_h) / 2.0), g, crate::ink::text());
+                let g = one_line_of(ui.painter(), &e.name, 13.5, crate::ink::text(), rect.width() - 40.0);
+                ui.painter().with_clip_rect(rect).galley(Pos2::new(rect.min.x + 34.0, rect.center().y - g.size().y / 2.0), g, crate::ink::text());
                 if resp.on_hover_text(e.path.as_str()).clicked() {
                     open = Some(e.path.clone());
                 }
@@ -374,7 +390,6 @@ pub(super) fn search_widget(ui: &mut egui::Ui, id: u64, desk: &DeskState, icons:
         let base_col = if i == sel { Color32::WHITE } else { crate::ink::text() };
         let font = FontId::proportional(13.5);
         let mut job = egui::text::LayoutJob::default();
-        job.wrap.max_width = rect.width() - 40.0;
         let hit = crate::search::find_folded(&it.name, &q);
         let fmt = |bold: bool| egui::TextFormat { font_id: font.clone(), color: if bold { Color32::WHITE } else { base_col.linear_multiply(0.85) }, underline: if bold && i != sel { egui::Stroke::new(1.0_f32, crate::ink::soft()) } else { egui::Stroke::NONE }, ..Default::default() };
         match hit {
@@ -385,7 +400,7 @@ pub(super) fn search_widget(ui: &mut egui::Ui, id: u64, desk: &DeskState, icons:
             }
             None => job.append(&it.name, 0.0, fmt(false)),
         }
-        let text = ui.painter().layout_job(job);
+        let text = one_line(ui.painter(), job, rect.width() - 40.0);
         ui.painter().with_clip_rect(rect).galley(Pos2::new(rect.min.x + 34.0, rect.center().y - text.size().y / 2.0), text, Color32::WHITE);
         if resp.clicked() {
             open = Some(it.path.clone());
@@ -433,9 +448,8 @@ pub(super) fn recent_widget(ui: &mut egui::Ui, data: &serde_json::Value, icons: 
         let p = ui.painter().with_clip_rect(rect);
         let when = p.text(Pos2::new(rect.max.x - 6.0, rect.center().y), egui::Align2::RIGHT_CENTER, crate::recent::when_text(e.when, now), FontId::proportional(11.5 * sc), crate::ink::faint());
         let room = (when.min.x - rect.min.x - 34.0 * sc - 8.0).max(30.0);
-        let g = ui.painter().layout(e.name.clone(), FontId::proportional(13.5 * sc), crate::ink::text(), room);
-        // Only the first line of a long name (it is cut at the room's edge).
-        p.galley(Pos2::new(rect.min.x + 30.0 * sc, rect.center().y - g.size().y.min(row_h) / 2.0), g, crate::ink::text());
+        let g = one_line_of(ui.painter(), &e.name, 13.5 * sc, crate::ink::text(), room);
+        p.galley(Pos2::new(rect.min.x + 30.0 * sc, rect.center().y - g.size().y / 2.0), g, crate::ink::text());
         if resp.on_hover_text(e.path.as_str()).clicked() {
             open = Some(e.path.clone());
         }
