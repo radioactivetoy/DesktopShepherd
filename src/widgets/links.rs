@@ -322,14 +322,7 @@ impl DeskWidget for Links {
     }
 
     fn settings(&self, ui: &mut Ui, data: &mut Value) -> bool {
-        let mut changed = look_settings(ui, data, true);
-        let mut on = icons_on(data);
-        if ui.checkbox(&mut on, t("Fetch site icons")).changed() {
-            data["icons"] = json!(on);
-            changed = true;
-        }
-        ui.label(egui::RichText::new(t("Downloads each site's own icon once (from the site itself) and keeps it. Off: letter tiles, nothing is downloaded.")).weak());
-        ui.separator();
+        let mut changed = false;
         ui.label(egui::RichText::new(t("Links")).strong());
         ui.label(egui::RichText::new(t("A name and a web address for each. Clicking one opens it in your browser.")).weak());
         if !data.get("items").map(|v| v.is_array()).unwrap_or(false) {
@@ -388,6 +381,15 @@ impl DeskWidget for Links {
                 changed = true;
             }
         }
+        ui.separator();
+        changed |= look_settings(ui, data, true);
+        ui.separator();
+        let mut on = icons_on(data);
+        if ui.checkbox(&mut on, t("Fetch site icons")).changed() {
+            data["icons"] = json!(on);
+            changed = true;
+        }
+        ui.label(egui::RichText::new(t("Downloads each site's own icon once (from the site itself) and keeps it. Off: letter tiles, nothing is downloaded.")).weak());
         changed
     }
 }

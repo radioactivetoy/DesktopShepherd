@@ -124,7 +124,6 @@ impl DeskWidget for Countdown {
 
     fn settings(&self, ui: &mut Ui, data: &mut Value) -> bool {
         let mut changed = false;
-        changed |= look_settings(ui, data, true);
         let mut hours = data.get("hours").and_then(|v| v.as_bool()).unwrap_or(false);
         if ui.checkbox(&mut hours, t("Show hours too")).changed() {
             data["hours"] = json!(hours);
@@ -181,6 +180,8 @@ impl DeskWidget for Countdown {
                 changed = true;
             }
         }
+        ui.separator();
+        changed |= look_settings(ui, data, true);
         changed
     }
 }

@@ -255,7 +255,6 @@ impl DeskWidget for Timer {
 
     fn settings(&self, ui: &mut Ui, data: &mut Value) -> bool {
         let mut changed = false;
-        changed |= look_settings(ui, data, true);
         let mut pomodoro = data["pomodoro"].as_bool().unwrap_or(false);
         if ui.checkbox(&mut pomodoro, t("Pomodoro: 25 minutes of work, 5 of rest, a longer rest every fourth time")).changed() {
             data["pomodoro"] = json!(pomodoro);
@@ -288,6 +287,8 @@ impl DeskWidget for Timer {
                 }
             });
         }
+        ui.separator();
+        changed |= look_settings(ui, data, true);
         changed
     }
 }

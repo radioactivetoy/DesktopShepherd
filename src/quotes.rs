@@ -310,7 +310,6 @@ impl DeskWidget for Quotes {
 
     fn settings(&self, ui: &mut Ui, data: &mut Value) -> bool {
         let mut changed = false;
-        changed |= look_settings(ui, data, false);
         ui.label(egui::RichText::new(t("Symbols (stocks like MSFT or SAN.MC, currencies like EURUSD=X, indexes like ^GSPC)")).strong());
         let mut remove: Option<usize> = None;
         let syms = symbols_of(data);
@@ -359,6 +358,14 @@ impl DeskWidget for Quotes {
             });
         }
         ui.add_space(6.0);
+        let mut pct = data.get("pct").and_then(|v| v.as_bool()).unwrap_or(true);
+        if ui.checkbox(&mut pct, t("Show change in %")).changed() {
+            data["pct"] = json!(pct);
+            changed = true;
+        }
+        ui.separator();
+        changed |= look_settings(ui, data, false);
+        ui.separator();
         let cur = interval_minutes(data);
         ui.horizontal_wrapped(|ui| {
             ui.label(t("Update prices every"));
@@ -369,12 +376,6 @@ impl DeskWidget for Quotes {
                 }
             }
         });
-        let mut pct = data.get("pct").and_then(|v| v.as_bool()).unwrap_or(true);
-        if ui.checkbox(&mut pct, t("Show change in %")).changed() {
-            data["pct"] = json!(pct);
-            changed = true;
-        }
-        ui.add_space(4.0);
         ui.label(egui::RichText::new(t("Prices come from Yahoo Finance (unofficial, may be delayed or stop working). For information only.")).weak());
         changed
     }

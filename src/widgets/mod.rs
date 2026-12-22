@@ -286,8 +286,9 @@ pub fn text_size_setting(ui: &mut Ui, data: &mut Value) -> bool {
     changed
 }
 
-/// The "Look" block at the top of a widget's settings: accent colour (when the widget has
-/// highlight colours) and text size.
+/// The "Look" block of a widget's settings: accent colour (when the widget has highlight colours)
+/// and text size. Every widget's settings go in the same order: what it shows, this look, where it
+/// comes from, privacy, with a separator between the parts.
 pub fn look_settings(ui: &mut Ui, data: &mut Value, with_accent: bool) -> bool {
     let mut changed = false;
     ui.label(egui::RichText::new(t("Look")).strong());
@@ -295,7 +296,6 @@ pub fn look_settings(ui: &mut Ui, data: &mut Value, with_accent: bool) -> bool {
         changed |= accent_setting(ui, data);
     }
     changed |= text_size_setting(ui, data);
-    ui.separator();
     changed
 }
 

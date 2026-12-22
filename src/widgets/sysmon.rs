@@ -280,7 +280,6 @@ impl DeskWidget for SysMon {
 
     fn settings(&self, ui: &mut Ui, data: &mut Value) -> bool {
         let mut changed = false;
-        changed |= look_settings(ui, data, true);
         let mut net = data_bool(data, "net", true);
         if ui.checkbox(&mut net, t("Show network speed")).changed() {
             data["net"] = json!(net);
@@ -296,6 +295,9 @@ impl DeskWidget for SysMon {
             data["ip"] = json!(ip);
             changed = true;
         }
+        ui.separator();
+        changed |= look_settings(ui, data, true);
+        ui.separator();
         let mut wifi = data_bool(data, "wifi_name", false);
         if ui.add_enabled(net && ip, egui::Checkbox::new(&mut wifi, t("Show the Wi-Fi network's name"))).changed() {
             data["wifi_name"] = json!(wifi);

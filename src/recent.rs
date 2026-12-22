@@ -267,7 +267,6 @@ impl DeskWidget for Recent {
 
     fn settings(&self, ui: &mut Ui, data: &mut Value) -> bool {
         let mut changed = false;
-        changed |= look_settings(ui, data, false);
         let mut n = row_count(data) as u32;
         ui.horizontal(|ui| {
             ui.label(t("Rows to show"));
@@ -281,7 +280,9 @@ impl DeskWidget for Recent {
             data["folders"] = json!(folders);
             changed = true;
         }
-        ui.add_space(4.0);
+        ui.separator();
+        changed |= look_settings(ui, data, false);
+        ui.separator();
         ui.label(egui::RichText::new(t("Read from Windows' own list of recent files. Nothing leaves this PC.")).weak());
         changed
     }

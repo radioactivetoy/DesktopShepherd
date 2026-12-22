@@ -112,8 +112,7 @@ impl DeskWidget for Agenda {
         let urls = agenda_urls(data);
         let days = data.get("days").and_then(|v| v.as_u64()).unwrap_or(7).clamp(1, 14) as i64;
         let cals = crate::agenda::view(&urls, false);
-        let changed = look_settings(ui, data, true);
-        agenda_edit(ui, data, &urls, &cals, days) | changed
+        agenda_edit(ui, data, &urls, &cals, days)
     }
 }
 
@@ -189,6 +188,9 @@ fn agenda_edit(ui: &mut Ui, data: &mut Value, urls: &[String], cals: &[crate::ag
                     }
                 }
             });
+            ui.separator();
+            out.changed |= look_settings(ui, data, true);
+            ui.separator();
             if ui.button(t("Refresh now")).clicked() {
                 crate::agenda::request_refresh();
             }

@@ -277,33 +277,6 @@ impl DeskWidget for Clock {
     fn settings(&self, ui: &mut Ui, data: &mut Value) -> bool {
         let mut changed = false;
         let analog = data.get("face").and_then(|v| v.as_str()) == Some("analog");
-        changed |= look_settings(ui, data, analog);
-        ui.horizontal(|ui| {
-            ui.label(t("Face"));
-            for (v, label) in [(false, t("Digital")), (true, t("Analog"))] {
-                if ui.selectable_label(analog == v, label).clicked() && analog != v {
-                    if v {
-                        data["face"] = json!("analog");
-                    } else if let Some(o) = data.as_object_mut() {
-                        o.remove("face");
-                    }
-                    changed = true;
-                }
-            }
-        });
-        if analog {
-            let mut seconds = data_bool(data, "seconds", false);
-            if ui.checkbox(&mut seconds, t("Second hand")).changed() {
-                data["seconds"] = json!(seconds);
-                changed = true;
-            }
-        }
-        let mut h24 = data_bool(data, "h24", crate::regional::get().h24);
-        if ui.checkbox(&mut h24, t("24-hour clock")).changed() {
-            data["h24"] = json!(h24);
-            changed = true;
-        }
-        ui.add_space(6.0);
         ui.label(egui::RichText::new(t("Other time zones")).strong());
         let mut remove: Option<usize> = None;
         let mut moved = None;
@@ -362,6 +335,38 @@ impl DeskWidget for Clock {
                 d.insert_temp(sid.with("label"), label);
             });
         }
+        let mut h24 = data_bool(data, "h24", crate::regional::get().h24);
+        if ui.checkbox(&mut h24, t("24-hour clock")).changed() {
+            data["h24"] = json!(h24);
+            changed = true;
+        }
+        ui.separator();
+        ui.label(egui::RichText::new(t("Look")).strong());
+        ui.horizontal(|ui| {
+            ui.label(t("Face"));
+            for (v, label) in [(false, t("Digital")), (true, t("Analog"))] {
+                if ui.selectable_label(analog == v, label).clicked() && analog != v {
+                    if v {
+                        data["face"] = json!("analog");
+                    } else if let Some(o) = data.as_object_mut() {
+                        o.remove("face");
+                    }
+                    changed = true;
+                }
+            }
+        });
+        if analog {
+            let mut seconds = data_bool(data, "seconds", false);
+            if ui.checkbox(&mut seconds, t("Second hand")).changed() {
+                data["seconds"] = json!(seconds);
+                changed = true;
+            }
+        }
+        // (Only the analog face has a highlight colour: the second hand.)
+        if data.get("face").and_then(|v| v.as_str()) == Some("analog") {
+            changed |= accent_setting(ui, data);
+        }
+        changed |= text_size_setting(ui, data);
         changed
     }
 }

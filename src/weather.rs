@@ -553,28 +553,6 @@ impl DeskWidget for Weather {
 
     fn settings(&self, ui: &mut Ui, data: &mut Value) -> bool {
         let mut changed = false;
-        // The look: picking one also gives the box a size that fits it.
-        ui.label(egui::RichText::new(t("Look")).strong());
-        changed |= crate::widgets::accent_setting(ui, data);
-        changed |= crate::widgets::text_size_setting(ui, data);
-        let view = data["view"].as_str().unwrap_or("").to_string();
-        ui.horizontal_wrapped(|ui| {
-            for (key, label, size) in [
-                ("compact", t("Compact"), Some([300.0, 92.0])),
-                ("standard", t("Standard"), Some([330.0, 170.0])),
-                ("detailed", t("Detailed"), Some([340.0, 450.0])),
-                ("", t("Adapts to the box size"), None),
-            ] {
-                if ui.radio(view == key, label).clicked() && view != key {
-                    data["view"] = json!(key);
-                    if let Some([w, h]) = size {
-                        data["resize_to"] = json!([w, h]);
-                    }
-                    changed = true;
-                }
-            }
-        });
-        ui.separator();
         ui.label(egui::RichText::new(t("Places")).strong());
         let list = places(data);
         let mut remove = None;
@@ -646,6 +624,29 @@ impl DeskWidget for Weather {
                 changed = true;
             }
         });
+        ui.separator();
+        // The look: picking one also gives the box a size that fits it.
+        ui.label(egui::RichText::new(t("Look")).strong());
+        changed |= crate::widgets::accent_setting(ui, data);
+        changed |= crate::widgets::text_size_setting(ui, data);
+        let view = data["view"].as_str().unwrap_or("").to_string();
+        ui.horizontal_wrapped(|ui| {
+            for (key, label, size) in [
+                ("compact", t("Compact"), Some([300.0, 92.0])),
+                ("standard", t("Standard"), Some([330.0, 170.0])),
+                ("detailed", t("Detailed"), Some([340.0, 450.0])),
+                ("", t("Adapts to the box size"), None),
+            ] {
+                if ui.radio(view == key, label).clicked() && view != key {
+                    data["view"] = json!(key);
+                    if let Some([w, h]) = size {
+                        data["resize_to"] = json!([w, h]);
+                    }
+                    changed = true;
+                }
+            }
+        });
+        ui.separator();
         ui.label(egui::RichText::new(t("Weather data by Open-Meteo.com, updated every 30 minutes while the widget is shown.")).size(11.0).color(crate::theme::faint()));
         changed
     }

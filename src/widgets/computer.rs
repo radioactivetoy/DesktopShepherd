@@ -452,16 +452,28 @@ impl DeskWidget for Laptop {
     }
 
     fn settings(&self, ui: &mut Ui, data: &mut Value) -> bool {
-        let mut changed = look_settings(ui, data, true);
-        ui.add_space(6.0);
-        ui.label(egui::RichText::new(t("Show")).size(13.0).color(crate::theme::soft()));
+        let mut changed = false;
+        ui.label(egui::RichText::new(t("Show")).strong());
         for (key, label, default) in COMPUTER_LINES {
+            // Small headings, so the long list reads in parts.
+            let heading = match key {
+                "show_name" => Some("Computer"),
+                "show_power" => Some("Power and battery"),
+                "show_network" => Some("Network"),
+                "show_screens" => Some("Screens and devices"),
+                _ => None,
+            };
+            if let Some(h) = heading {
+                ui.label(egui::RichText::new(t(h)).size(13.0).color(crate::theme::soft()));
+            }
             let mut v = data_bool(data, key, default);
             if ui.checkbox(&mut v, t(label)).changed() {
                 data[key] = json!(v);
                 changed = true;
             }
         }
+        ui.separator();
+        changed |= look_settings(ui, data, true);
         changed
     }
 }

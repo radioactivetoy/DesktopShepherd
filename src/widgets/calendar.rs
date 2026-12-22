@@ -80,12 +80,14 @@ impl DeskWidget for Calendar {
     }
 
     fn settings(&self, ui: &mut Ui, data: &mut Value) -> bool {
-        let mut changed = look_settings(ui, data, true);
+        let mut changed = false;
         let mut sunday = first_day(data) == 6;
         if ui.checkbox(&mut sunday, t("Week starts on Sunday")).changed() {
             data["sunday"] = json!(sunday);
             changed = true;
         }
+        ui.separator();
+        changed |= look_settings(ui, data, true);
         changed
     }
 }

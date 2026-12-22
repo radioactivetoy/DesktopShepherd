@@ -314,6 +314,7 @@ pub(super) static CA: &[(&str, &str)] = &[
     ("Personalize", "Personalitza"),
     ("Look", "Aspecte"),
     ("Widget settings", "Configuració del widget"),
+    ("Screens and devices", "Pantalles i dispositius"),
     ("{} since {}, trying again at {}", "{} des de {}, nou intent a les {}"),
     ("No connection", "Sense connexió"),
     ("Weather not updated", "El temps no s'ha actualitzat"),

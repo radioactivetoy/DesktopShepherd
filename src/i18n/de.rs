@@ -314,6 +314,7 @@ pub(super) static DE: &[(&str, &str)] = &[
     ("Personalize", "Anpassen"),
     ("Look", "Aussehen"),
     ("Widget settings", "Widget-Einstellungen"),
+    ("Screens and devices", "Bildschirme und Geräte"),
     ("{} since {}, trying again at {}", "{} seit {}, neuer Versuch um {}"),
     ("No connection", "Keine Verbindung"),
     ("Weather not updated", "Wetter nicht aktualisiert"),

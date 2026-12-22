@@ -262,13 +262,14 @@ impl DeskWidget for Media {
     fn settings(&self, ui: &mut Ui, data: &mut Value) -> bool {
         let mut app = data.get("volume_scope").and_then(|v| v.as_str()) != Some("system");
         let mut changed = false;
-        changed |= look_settings(ui, data, true);
         ui.label(t("Volume slider controls:"));
         changed |= ui.radio_value(&mut app, true, t("The playing app")).changed();
         changed |= ui.radio_value(&mut app, false, t("The whole PC")).changed();
         if changed {
             data["volume_scope"] = json!(if app { "app" } else { "system" });
         }
+        ui.separator();
+        changed |= look_settings(ui, data, true);
         changed
     }
 
