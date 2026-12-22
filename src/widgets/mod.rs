@@ -91,6 +91,11 @@ pub const REGISTRY: &[WidgetKind] = &[
 ];
 
 
+/// The graphics device was reset: textures the widgets keep outside egui are made again.
+pub fn textures_lost() {
+    links::reset_textures();
+}
+
 /// The page dots every multi-view widget shares (agenda views, weather places, players): one dot per
 /// page centred on `centre_x` at height `y`, the shown one bigger and brighter. Returns the page
 /// clicked this frame. `base` keeps the click ids of different widgets apart; `names` are the tooltips.

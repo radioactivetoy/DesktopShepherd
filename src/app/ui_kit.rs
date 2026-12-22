@@ -320,6 +320,13 @@ pub(super) fn look_cards_idle() {
     }
 }
 
+/// After a graphics reset: the card textures belonged to the old device, make them again.
+pub(super) fn look_cards_reset() {
+    if let Ok(mut w) = WALL_TEX.lock() {
+        *w = None;
+    }
+}
+
 /// The wallpaper textures (sharp id, blurred id, average colour of the crop), or None while the
 /// helper has not made them yet (a repaint is asked for then).
 fn look_wall(ctx: &egui::Context) -> Option<(egui::TextureId, egui::TextureId, [u8; 3])> {
