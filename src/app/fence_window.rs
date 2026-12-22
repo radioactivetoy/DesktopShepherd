@@ -121,7 +121,7 @@ pub(super) fn fence_window(
             let GridMetrics { details, cell, group, style, icon, manual, paged } = grid_metrics(fence, desk.spacing, a.content.width());
             let group_runs: &[(usize, String)] = tabs_data.runs.get(sel).map(|r| r.as_slice()).unwrap_or(&[]);
             let mut content = a.content;
-            back_row(ui, fence, actions, &mut content, a.content);
+            path_row(ui, fence, actions, &mut content, a.content);
             if details && details_header_row(ui, fence, &mut content) {
                 dirty = true;
             }
@@ -341,7 +341,7 @@ pub(super) fn fence_window(
                             }
                         }
                         if resp.double_clicked() {
-                            if fence.folder.is_some() && it.is_dir && !desktop::is_virtual(&it.path) {
+                            if fence.folder.is_some() && !fence.open_in_explorer && it.is_dir && !desktop::is_virtual(&it.path) {
                                 // A folder in a folder box opens inside the box, like in a File Explorer window.
                                 actions.push(Act::Browse { id: fence.id, to: Some(it.path.clone()) });
                             } else {
@@ -1292,22 +1292,74 @@ fn group_row(ctx: &egui::Context, ui: &mut egui::Ui, id: u64, (tab_style, dots):
     }
 }
 
-/// A folder box showing a subfolder: a Back row on top ("‹ Downloads › Photos"), like a
-/// File Explorer window. Back goes up one folder, ending at the box's own folder. Takes the row's
-/// height off the top of `content`; `area` is the whole content area of the box.
-fn back_row(ui: &mut egui::Ui, fence: &Fence, actions: &mut Vec<Act>, content: &mut Rect, area: Rect) {
-    if let (Some(root), Some(now)) = (fence.folder.clone(), fence.browse.clone()) {
-        let row = Rect::from_min_size(content.min, Vec2::new(content.width(), 24.0));
-        content.min.y += 26.0;
-        let rel = now.strip_prefix(root.as_str()).unwrap_or(&now).trim_start_matches(['\\', '/']).replace('\\', " › ");
-        let root_name = std::path::Path::new(&root).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(root.clone());
-        let label = format!("‹  {root_name} › {rel}");
-        let back = ui.put(row, egui::Button::new(egui::RichText::new(label).size(12.5).color(crate::ink::text())).frame(false)).on_hover_text(t("Back (up one folder)"));
-        let side_back = ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Extra1)) && ui.rect_contains_pointer(area);
-        if back.clicked() || side_back {
-            let to = fence_logic::back_target(&root, &now);
-            actions.push(Act::Browse { id: fence.id, to });
+/// A folder box showing a subfolder: its path on top ("‹  Downloads › Photos › 2026"), like the
+/// address bar of a File Explorer window. A click on a part goes to that folder; "‹" goes up one.
+/// Nothing leads above the box's own folder. Takes the row's height off the top of `content`;
+/// `area` is the whole content area of the box.
+fn path_row(ui: &mut egui::Ui, fence: &Fence, actions: &mut Vec<Act>, content: &mut Rect, area: Rect) {
+    let (Some(root), Some(now)) = (fence.folder.as_deref(), fence.browse.as_deref()) else { return };
+    let row = Rect::from_min_size(content.min, Vec2::new(content.width(), 24.0));
+    content.min.y += 26.0;
+    let parts = fence_logic::path_parts(root, now);
+    let font = FontId::proportional(12.5);
+    let col = crate::ink::text();
+    let painter = ui.painter().with_clip_rect(row.intersect(ui.clip_rect()));
+    let line = |text: &str| painter.layout_no_wrap(text.to_owned(), font.clone(), col);
+    let mut go: Option<Option<String>> = None;
+    // One clickable piece of the row, with a soft patch under the mouse.
+    let piece = |ui: &mut egui::Ui, key: usize, rect: Rect, tip: &str| {
+        let resp = ui.interact(rect, ui.id().with(("path", fence.id, key)), Sense::click()).on_hover_text(tip);
+        if resp.hovered() {
+            painter.rect_filled(rect.shrink2(Vec2::new(0.0, 2.0)), egui::CornerRadius::same(3), if crate::ink::is_dark() { Color32::from_black_alpha(16) } else { Color32::from_white_alpha(16) });
         }
+        resp.clicked()
+    };
+    let put = |x: f32, g: std::sync::Arc<egui::Galley>, colour: Color32| painter.galley(Pos2::new(x, row.center().y - g.size().y / 2.0), g, colour);
+
+    let back = Rect::from_min_size(row.min, Vec2::new(20.0, row.height()));
+    if piece(ui, usize::MAX, back, t("Back (up one folder)")) {
+        go = Some(fence_logic::back_target(root, now));
+    }
+    let arrow = line("‹");
+    put(back.center().x - arrow.size().x / 2.0, arrow, col);
+
+    let sep = line(" › ");
+    let widths: Vec<f32> = parts.iter().map(|p| line(&p.0).size().x + 6.0).collect();
+    let avail = (row.max.x - back.max.x - 2.0).max(0.0);
+    let shown = fence_logic::crumbs_shown(&widths, sep.size().x, line("…").size().x + 6.0, avail);
+    // Still too wide: the first and the last name share what is left and end in "…".
+    let width_of = |i: &Option<usize>| i.map_or(line("…").size().x + 6.0, |i| widths[i]);
+    let total: f32 = shown.iter().map(width_of).sum::<f32>() + sep.size().x * shown.len().saturating_sub(1) as f32;
+    let (first, last) = (0, parts.len() - 1);
+    let fixed = total - widths[first] - widths[last];
+    let (first_w, last_w) = fence_logic::share_width(widths[first], widths[last], avail - fixed);
+    let mut x = back.max.x + 2.0;
+    for (n, i) in shown.iter().enumerate() {
+        if n > 0 {
+            put(x, sep.clone(), col.linear_multiply(0.6));
+            x += sep.size().x;
+        }
+        // "…" stands for the folders left out; a click goes to the deepest of them.
+        let (at, name, w) = match *i {
+            Some(i) => (i, parts[i].0.as_str(), if i == first { first_w } else if i == last { last_w } else { widths[i] }),
+            None => (shown.get(n + 1).copied().flatten().unwrap_or(last).saturating_sub(1), "…", width_of(&None)),
+        };
+        let mut job = egui::text::LayoutJob::simple_singleline(name.to_owned(), font.clone(), col);
+        job.wrap = egui::text::TextWrapping::truncate_at_width((w - 6.0).max(12.0));
+        let g = painter.layout_job(job);
+        let rect = Rect::from_min_size(Pos2::new(x, row.min.y), Vec2::new(g.size().x + 6.0, row.height()));
+        // The folder shown now is only a label.
+        if at != last && piece(ui, at, rect, &parts[at].0) {
+            go = Some(parts[at].1.clone());
+        }
+        put(x + 3.0, g, col);
+        x = rect.max.x;
+    }
+    if ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Extra1)) && ui.rect_contains_pointer(area) {
+        go = Some(fence_logic::back_target(root, now));
+    }
+    if let Some(to) = go {
+        actions.push(Act::Browse { id: fence.id, to });
     }
 }
 

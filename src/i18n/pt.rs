@@ -86,6 +86,8 @@ pub(super) static PT: &[(&str, &str)] = &[
     ("After a short pause", "Após uma breve pausa"),
     ("Only on click", "Só com um clique"),
     ("Only on double-click", "Só com duplo clique"),
+    ("Open folders in File Explorer", "Abrir pastas no Explorador de Ficheiros"),
+    ("A double-clicked folder opens in a File Explorer window, not inside the box", "Um duplo clique numa pasta abre-a numa janela do Explorador de Ficheiros, não dentro da caixa"),
     ("Set as default", "Definir como predefinido"),
     ("Not the default", "Deixar de ser predefinido"),
     ("Appearance", "Aspeto"),

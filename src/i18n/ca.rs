@@ -86,6 +86,8 @@ pub(super) static CA: &[(&str, &str)] = &[
     ("After a short pause", "Després d'una breu pausa"),
     ("Only on click", "Només amb un clic"),
     ("Only on double-click", "Només amb doble clic"),
+    ("Open folders in File Explorer", "Obrir les carpetes a l'Explorador de fitxers"),
+    ("A double-clicked folder opens in a File Explorer window, not inside the box", "En fer doble clic en una carpeta s'obre en una finestra de l'Explorador de fitxers, no dins de la caixa"),
     ("Set as default", "Usa per defecte"),
     ("Not the default", "Treu com a predeterminat"),
     ("Appearance", "Aspecte"),

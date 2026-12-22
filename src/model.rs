@@ -146,6 +146,9 @@ pub struct Fence {
     /// Not saved: after a restart the box shows its own folder again.
     #[serde(skip)]
     pub browse: Option<String>,
+    /// Folder boxes: a double-clicked folder opens in File Explorer instead of inside the box.
+    #[serde(default)]
+    pub open_in_explorer: bool,
     /// The page this box is on (0 = the first). Only the current page's boxes are shown.
     pub page: u32,
     /// When the icons don't fit: 0 = scroll up/down, 1 = pages with dots (wheel or dots flip).
@@ -508,6 +511,7 @@ impl Default for Fence {
             folder: None,
             smart: None,
             browse: None,
+            open_in_explorer: false,
             page: 0,
             overflow: 0,
             hotkey: 0,
