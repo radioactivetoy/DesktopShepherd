@@ -118,7 +118,7 @@ pub(super) static CA: &[(&str, &str)] = &[
     ("Box", "Caixa"),
     ("Folder box…", "Caixa de carpeta…"),
     ("A box that shows what is in a folder, live", "Una caixa que mostra el contingut d'una carpeta en temps real"),
-    ("{} widget", "Widget {}"),
+    ("Widgets", "Widgets"),
     ("Rename tab", "Canvia el nom de la pestanya"),
     ("Delete tab", "Elimina la pestanya"),
     ("Its items go back to the desktop", "Els seus elements tornen a l'escriptori"),

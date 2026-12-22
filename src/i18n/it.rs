@@ -118,7 +118,7 @@ pub(super) static IT: &[(&str, &str)] = &[
     ("Box", "Riquadro"),
     ("Folder box…", "Riquadro cartella…"),
     ("A box that shows what is in a folder, live", "Un riquadro che mostra in tempo reale il contenuto di una cartella"),
-    ("{} widget", "Widget {}"),
+    ("Widgets", "Widget"),
     ("Rename tab", "Rinomina scheda"),
     ("Delete tab", "Elimina scheda"),
     ("Its items go back to the desktop", "I suoi elementi tornano sul desktop"),
