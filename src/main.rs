@@ -24,6 +24,8 @@ mod ink;
 mod d3d;
 #[cfg(windows)]
 mod host;
+#[cfg(windows)]
+mod frost;
 mod desktop;
 mod fence_view;
 mod fence_layout;

@@ -566,7 +566,7 @@ fn more_card(ui: &mut egui::Ui, listed: &str, more: &mut More, add: impl FnOnce(
 /// ones always shown, and the ones under "More options". Every option of a look is on exactly one
 /// page or in `NOT_ON_A_PAGE` (a test checks it).
 const PAGE_FIELDS: &[(PTab, &[&str], &[&str])] = &[
-    (PTab::Colour, &["color", "alpha", "wallpaper_tint", "blur", "bg_image", "bg_dim", "bg_blur"], &["blur_bright", "blur_gray", "gradient", "texture", "texture_strength"]),
+    (PTab::Colour, &["color", "alpha", "wallpaper_tint", "blur", "frost", "frost_blur", "frost_colour", "bg_image", "bg_dim", "bg_blur"], &["blur_bright", "blur_gray", "gradient", "texture", "texture_strength"]),
     (PTab::Shape, &["corner", "border_width", "border_style", "border_color", "shadow", "raised"], &["square_corners", "wallpaper_border", "border_gradient", "shadow_size", "shadow_strength"]),
     (
         PTab::Title,
@@ -773,7 +773,16 @@ fn tab_colour(ui: &mut egui::Ui, fence: &mut Fence, more: &mut More) -> bool {
         dirty |= slider_line(ui, t("Opacity"), None, alpha_pct, |ui| ui.add(egui::Slider::new(&mut fence.alpha, 0..=255).show_value(false)));
         // Blur in percent; the last notch is the frosted look (a steady blurred copy of the wallpaper).
         let blur_txt = format!("{}%", fence.blur as u32 * 100 / crate::model::MAX_BLUR as u32);
-        dirty |= slider_line(ui, t("Blur"), None, blur_txt, |ui| ui.add(egui::Slider::new(&mut fence.blur, 0..=crate::model::MAX_BLUR).show_value(false)));
+        ui.add_enabled_ui(!(fence.frost && fence.frost_shown), |ui| {
+            dirty |= slider_line(ui, t("Blur"), None, blur_txt, |ui| ui.add(egui::Slider::new(&mut fence.blur, 0..=crate::model::MAX_BLUR).show_value(false)));
+        });
+        dirty |= switch_line(ui, t("Real frosted glass (trial)"), None, &mut fence.frost);
+        if fence.frost {
+            let strength = format!("{}", fence.frost_blur);
+            dirty |= slider_line(ui, t("Blur strength"), Some(t("Added on top of Windows' own blur.")), strength, |ui| ui.add(egui::Slider::new(&mut fence.frost_blur, 0..=crate::model::MAX_FROST_BLUR).show_value(false)));
+            let colour = format!("{}%", fence.frost_colour);
+            dirty |= slider_line(ui, t("Colour intensity"), None, colour, |ui| ui.add(egui::Slider::new(&mut fence.frost_colour, 0..=200).show_value(false)));
+        }
         dirty |= picture_options(ui, fence);
     });
     more_card(ui, t("Frosted (still picture), brightness, greyer background, colour fade, grain"), more, |ui| {
@@ -812,15 +821,18 @@ fn background_more(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
     // The frosted look is the Blur slider at its end; switching it off goes back to the Blur there was.
     let was_id = egui::Id::new(("blur-before-frosted", fence.id));
     let mut frosted = fence.uses_wall_blur();
-    if switch_line(ui, t("Frosted (still picture)"), Some(t("At 100 % blur the box shows a still, frosted picture of the wallpaper.")), &mut frosted) {
-        if frosted {
-            ui.data_mut(|d| d.insert_temp(was_id, fence.blur));
-            fence.blur = crate::model::MAX_BLUR;
-        } else {
-            fence.blur = ui.data(|d| d.get_temp(was_id)).unwrap_or_else(|| Fence::default().blur);
+    // Real frosted glass takes the still picture's place.
+    ui.add_enabled_ui(!(fence.frost && fence.frost_shown), |ui| {
+        if switch_line(ui, t("Frosted (still picture)"), Some(t("At 100 % blur the box shows a still, frosted picture of the wallpaper.")), &mut frosted) {
+            if frosted {
+                ui.data_mut(|d| d.insert_temp(was_id, fence.blur));
+                fence.blur = crate::model::MAX_BLUR;
+            } else {
+                fence.blur = ui.data(|d| d.get_temp(was_id)).unwrap_or_else(|| Fence::default().blur);
+            }
+            dirty = true;
         }
-        dirty = true;
-    }
+    });
     ui.add_enabled_ui(fence.uses_wall_blur(), |ui| {
         // Lighter or darker wallpaper behind the tint, like Windows' own luminosity.
         let bright = format!("{:+}", fence.blur_bright);

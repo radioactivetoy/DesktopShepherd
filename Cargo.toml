@@ -91,6 +91,10 @@ windows = { version = "0.58", features = [
     "Win32_Devices_DeviceAndDriverInstallation",
     "ApplicationModel",
     "Win32_System_IO",
+    "Graphics_Effects",
+    "Win32_System_WinRT_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
 ] }
 
 [profile.dev]
