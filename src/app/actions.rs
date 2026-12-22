@@ -397,6 +397,13 @@ impl DeskApp {
     }
 
     pub(super) fn act_item_menu(&mut self, from: u64, path: String, extended: bool) {
+        // A game found by a store has no file for Windows' menu: our own menu (Play, Hide...).
+        #[cfg(windows)]
+        if crate::games::is_game_path(&path) {
+            let at = desktop::cursor_points(desktop::system_scale()).unwrap_or_default();
+            self.ui.menu = Some(OpenMenu::new(MenuTarget::Item(from, path), at, OpenMenu::START_SIZE));
+            return;
+        }
         #[cfg(windows)]
         {
             let (paths, extras, targets) = self.item_menu_parts(from, &path);
@@ -442,7 +449,7 @@ impl DeskApp {
 
     pub(super) fn act_prepare_menu(&mut self, from: u64, path: String, extended: bool) {
         #[cfg(windows)]
-        {
+        if !crate::games::is_game_path(&path) {
             let (paths, extras, _) = self.item_menu_parts(from, &path);
             crate::shellmenu::prepare(&paths, &extras, extended);
         }
@@ -465,6 +472,32 @@ impl DeskApp {
                     crate::runloop::wake_after(Duration::ZERO);
                 }
             });
+        }
+    }
+
+    /// A Games box: no folder to pick, it starts with every store on (Battle.net off) and fills itself.
+    pub(super) fn act_new_games_box(&mut self) {
+        let id = self.layout.new_id();
+        let rect = self.new_fence_rect([520.0, 340.0]);
+        let page = self.layout.current_page;
+        let mut f = self.layout.with_default_look(Fence { id, rect, name: t("Games").into(), sort: SortKind::Name, games: Some(crate::model::GamesSpec::default()), page, ..Fence::default() });
+        // Tabs along the top: one per store.
+        f.title_pos = crate::model::TitlePos::Top;
+        f.tab_pos = crate::model::TabPos::Top;
+        self.layout.fences.push(f);
+        self.mark_dirty();
+        self.refresh_watched_paths();
+    }
+
+    pub(super) fn act_hide_game(&mut self, from: u64, path: String) {
+        if let Some(g) = self.layout.fences.iter_mut().find(|f| f.id == from).and_then(|f| f.games.as_mut()) {
+            if !g.hidden.iter().any(|h| h.eq_ignore_ascii_case(&path)) {
+                g.hidden.push(path);
+            }
+            self.ui.selected = None;
+            self.ui.selection.clear();
+            self.redraw_all = true;
+            self.mark_dirty();
         }
     }
 

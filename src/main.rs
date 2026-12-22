@@ -42,6 +42,7 @@ mod shortcuts;
 mod settings_links;
 #[cfg(windows)]
 mod fileops;
+mod games;
 #[cfg(windows)]
 mod droptarget;
 #[cfg(windows)]

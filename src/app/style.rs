@@ -156,6 +156,7 @@ pub(super) mod icon {
     pub const CHECK: char = '\u{E73E}';
     pub const BACK: char = '\u{E72B}';
     pub const SEARCH: char = '\u{E721}';
+    pub const GAME: char = '\u{E7FC}';
 }
 
 /// The tray icon and its menu's lines, kept so their texts can follow a change of language (the

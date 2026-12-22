@@ -65,6 +65,14 @@ Release notes live in `docs/release-notes/<tag>.md`; after the workflow finishes
 the release page and the release is made "Latest" by hand so it shows on the repo main page:
 `gh release edit <tag> --title "DesktopShepherd X.Y.Z" --notes-file docs/release-notes/<tag>.md --prerelease=false --latest`.
 
+Unreleased: **Games box** (built and compile-checked, not yet tried on a real PC with the stores). `src/games.rs` reads what Steam
+(appmanifest .acf + libraryfolders.vdf), Epic (`ProgramData\Epic\...\Manifests\*.item`), GOG, Ubisoft, EA and Battle.net (registry) and the Xbox
+app (Appx repository entries whose folder has `MicrosoftGame.config`) have installed; no sign-in, read-only. A game is a `DeskItem` with path
+`game:<store>:<id>` that `desktop::scan` adds for the extra `games:<store mask>`; `desktop::open_item` starts it through the store; the icon loader
+(`icons.rs` `game_icon`) uses the exe or the store's picture, else a drawn tile. Box: `Fence.games: Option<GamesSpec>` (stores, hidden, labels);
+tabs All / per store / "Added by me" (the box's own `tabs`, programs dropped on it) in `fence_view::games_tabs`; settings page "Games" in Personalize.
+Re-reads only when a store folder/registry list changed (`games::stamp_of`) or after 10 min. Log line "games found: ..." shows what was found.
+
 Unreleased: box look features (not yet tried on a live desktop; built, unit-tested, and the settings screenshot renders).
 (1) Details view: `Fence.view` 1, rows with icon / name / date modified / size and a column header whose click sets
 `Fence.sort` (`SortKind` has no direction, so a second click does nothing); rows and icons share `fence_layout::layout_grid` and

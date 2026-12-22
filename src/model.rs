@@ -142,6 +142,10 @@ pub struct Fence {
     /// are the searches, one tab each, and only what a rule takes is shown.
     #[serde(default)]
     pub smart: Option<SmartSpec>,
+    /// A Games box: it fills itself with the games the stores have installed (see games.rs).
+    /// The box's own tabs hold the programs the person added by hand ("Mine").
+    #[serde(default)]
+    pub games: Option<GamesSpec>,
     /// A folder box showing one of its subfolders now (opened by double-clicking it; Back returns).
     /// Not saved: after a restart the box shows its own folder again.
     #[serde(skip)]
@@ -395,6 +399,41 @@ impl SmartSpec {
     pub const MAX_DEPTH: u8 = 6;
 }
 
+/// What a Games box shows: the stores that are on (keys from `games::Store::key`), the games the
+/// person hid, and whether each icon carries a small store label.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub struct GamesSpec {
+    pub stores: Vec<String>,
+    /// Item paths (`game:steam:220`) of the games hidden from this box.
+    #[serde(default)]
+    pub hidden: Vec<String>,
+    #[serde(default = "default_true")]
+    pub labels: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for GamesSpec {
+    fn default() -> Self {
+        Self { stores: crate::games::STORES.iter().filter(|s| s.on_by_default()).map(|s| s.key().to_string()).collect(), hidden: Vec::new(), labels: true }
+    }
+}
+
+impl GamesSpec {
+    pub fn has_store(&self, store: crate::games::Store) -> bool {
+        self.stores.iter().any(|k| k == store.key())
+    }
+
+    pub fn set_store(&mut self, store: crate::games::Store, on: bool) {
+        self.stores.retain(|k| k != store.key());
+        if on {
+            self.stores.push(store.key().to_string());
+        }
+    }
+}
+
 /// Radius of each corner (top left, top right, bottom right, bottom left) for a box with corner
 /// radius `corner` whose corners in the bitmask `square` are square.
 pub fn corner_radii(corner: f32, square: u8) -> [f32; 4] {
@@ -516,6 +555,7 @@ impl Default for Fence {
             icon_spacing: 0.0,
             folder: None,
             smart: None,
+            games: None,
             browse: None,
             open_in_explorer: false,
             page: 0,
@@ -2177,6 +2217,29 @@ mod rule_tests {
         v.as_object_mut().unwrap().remove("smart");
         let old: Fence = serde_json::from_value(v).unwrap();
         assert!(old.smart.is_none());
+    }
+
+    #[test]
+    fn a_games_box_saves_and_old_layouts_have_none() {
+        let f = Fence { games: Some(GamesSpec::default()), ..Fence::default() };
+        let back: Fence = serde_json::from_str(&serde_json::to_string(&f).unwrap()).unwrap();
+        assert_eq!(back.games, f.games);
+        let spec = back.games.unwrap();
+        // A new box reads every store but Battle.net, and shows the store labels.
+        assert!(spec.has_store(crate::games::Store::Steam) && spec.has_store(crate::games::Store::Xbox));
+        assert!(!spec.has_store(crate::games::Store::Battlenet));
+        assert!(spec.labels && spec.hidden.is_empty());
+        // Only the stores are needed to read one; the rest has its usual values.
+        let min: GamesSpec = serde_json::from_str(r#"{"stores":["gog"]}"#).unwrap();
+        assert!(min.labels && min.hidden.is_empty() && min.has_store(crate::games::Store::Gog));
+        let mut v = serde_json::to_value(Fence::default()).unwrap();
+        v.as_object_mut().unwrap().remove("games");
+        let old: Fence = serde_json::from_value(v).unwrap();
+        assert!(old.games.is_none());
+        let mut s2 = GamesSpec::default();
+        s2.set_store(crate::games::Store::Battlenet, true);
+        s2.set_store(crate::games::Store::Steam, false);
+        assert!(s2.has_store(crate::games::Store::Battlenet) && !s2.has_store(crate::games::Store::Steam));
     }
 
     use super::*;

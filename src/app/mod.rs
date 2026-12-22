@@ -195,6 +195,10 @@ enum Act {
     NewFolderBox,
     /// Pick a folder and make a smart box (a live search through it) for it.
     NewSmartBox,
+    /// Make a Games box: it fills itself with the games the stores have installed.
+    NewGamesBox,
+    /// Hide a game (its item path) from a Games box.
+    HideGame { from: u64, path: String },
     /// The folders boxes read changed (a smart box searches deeper): tell the reader.
     RefreshWatched,
     /// Right-click on an item: Windows' own menu (and the other selected items with it), with
@@ -617,7 +621,7 @@ fn layout_fingerprint(layout: &Layout) -> (u64, bool) {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for f in &layout.fences {
-        (f.id, f.auto_sort, f.kind_tabs, f.widget.is_some(), &f.name, &f.folder, &f.browse, f.hide_when_empty, &f.smart).hash(&mut h);
+        (f.id, f.auto_sort, f.kind_tabs, f.widget.is_some(), &f.name, &f.folder, &f.browse, f.hide_when_empty, &f.smart, &f.games).hash(&mut h);
         if let Some(rs) = &f.categories {
             for r in rs {
                 (&r.name, &r.exts, &r.pattern, r.days, &r.target, r.min_mb, r.max_mb, r.kind, r.sort, r.sort_reverse).hash(&mut h);
@@ -646,6 +650,12 @@ fn clean_paths(layout: &Layout) -> Vec<String> {
     // Folder boxes: the scanner lists these folders too.
     v.extend(layout.fences.iter().filter_map(|f| f.shown_folder()).map(|d| format!("dir:{d}")));
     v.extend(layout.fences.iter().filter_map(|f| f.smart.as_ref()).map(|s| format!("smart:{}:{}", s.depth, s.root)));
+    // Games boxes: one entry holding every store any of them has on (nothing is read for a store
+    // that is off everywhere).
+    let games = layout.fences.iter().filter_map(|f| f.games.as_ref()).fold(0, |m, g| m | crate::games::mask_of(&g.stores));
+    if games != 0 {
+        v.push(format!("games:{games}"));
+    }
     v
 }
 
@@ -759,6 +769,10 @@ impl DeskApp {
                         dirs.extend(e.iter().filter_map(|p| p.strip_prefix("dir:")).map(|d| (std::path::PathBuf::from(d), false)));
                         // A smart box also hears about changes in the folders inside its folder.
                         dirs.extend(e.iter().filter_map(|p| p.strip_prefix("smart:")).filter_map(|r| r.split_once(':')).map(|(_, d)| (std::path::PathBuf::from(d), true)));
+                        // A Games box also hears about games installed or removed (the stores' folders).
+                        if e.iter().any(|p| p.starts_with("games:")) {
+                            dirs.extend(crate::games::watch_dirs().into_iter().map(|d| (d, false)));
+                        }
                     }
                     dirs
                 },
@@ -1085,6 +1099,8 @@ impl DeskApp {
                 Act::PrepareMenu { from, path, extended } => self.act_prepare_menu(from, path, extended),
                 Act::NewFolderBox => self.act_new_folder_box(false),
                 Act::NewSmartBox => self.act_new_folder_box(true),
+                Act::NewGamesBox => self.act_new_games_box(),
+                Act::HideGame { from, path } => self.act_hide_game(from, path),
                 Act::RefreshWatched => self.refresh_watched_paths(),
                 Act::Personalize(id) => {
                     // A window already open (for another box) keeps its page.

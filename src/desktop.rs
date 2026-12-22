@@ -195,6 +195,13 @@ pub fn scan(extra: &[String]) -> HashMap<String, DeskItem> {
         }
     }
     for p in extra {
+        // "games:<stores>": a Games box; the games the stores have installed (see games.rs).
+        if let Some(mask) = p.strip_prefix("games:") {
+            for it in crate::games::scan_items(mask.parse().unwrap_or(0)) {
+                out.insert(it.path.to_lowercase(), it);
+            }
+            continue;
+        }
         // "smart:<depth>:<folder>": a smart box searches this folder and the ones inside it.
         if let Some(rest) = p.strip_prefix("smart:") {
             if let Some((depth, dir)) = rest.split_once(':') {
@@ -266,7 +273,17 @@ fn scan_tree(root: &Path, depth: u8, out: &mut HashMap<String, DeskItem>) {
 /// Opens a file, folder or shortcut the way a double-click on the desktop would, on its own
 /// thread so a slow program start never freezes the boxes.
 pub fn open_item(path: &str) {
-    let path = path.to_string();
+    let mut path = path.to_string();
+    // A game found by a store starts the way the store starts it.
+    if crate::games::is_game_path(&path) {
+        match crate::games::launch_target(&path) {
+            Some(target) => path = target,
+            None => {
+                crate::storage::log_line(&format!("could not start {path}: the game is no longer listed"));
+                return;
+            }
+        }
+    }
     let started = std::thread::Builder::new().name("open-item".into()).spawn(move || {
         #[cfg(windows)]
         unsafe {
@@ -282,7 +299,7 @@ pub fn open_item(path: &str) {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
             // The Recycle Bin (a shell item, no file) opens through its shell name.
             let file = if is_virtual(&path) { HSTRING::from(format!("shell:{path}")) } else { HSTRING::from(path.as_str()) };
-            let dir = if is_virtual(&path) || crate::settings_links::is_setting(&path) || path.starts_with("https://") || path.starts_with("http://") { HSTRING::new() } else { Path::new(&path).parent().map(|p| HSTRING::from(p.as_os_str())).unwrap_or_default() };
+            let dir = if is_virtual(&path) || crate::settings_links::is_setting(&path) || path.contains("://") || path.starts_with("shell:") { HSTRING::new() } else { Path::new(&path).parent().map(|p| HSTRING::from(p.as_os_str())).unwrap_or_default() };
             let r = ShellExecuteW(
                 HWND::default(),
                 w!("open"),
@@ -2521,7 +2538,8 @@ pub const RECYCLE_BIN: &str = "::{645FF040-5081-101B-9F08-00AA002F954E}";
 /// Whether a desktop item is a shell item without a file behind it (Recycle Bin, This PC...): file
 /// operations (rename, delete, copy, drag out) don't apply to it.
 pub fn is_virtual(path: &str) -> bool {
-    path.starts_with("::{")
+    // (A game found by a store is no file either: nothing to rename, copy or delete.)
+    path.starts_with("::{") || crate::games::is_game_path(path)
 }
 
 /// Windows' own desktop icons (Settings > Personalization > Themes > Desktop icon settings):
