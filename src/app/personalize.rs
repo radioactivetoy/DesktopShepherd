@@ -330,6 +330,7 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
     if let Some(k) = delete_own {
         if k < presets.len() {
             if settings.default_look_name.as_deref() == Some(presets[k].name.as_str()) {
+                settings.default_look = None;
                 settings.default_look_name = None;
             }
             presets.remove(k);
