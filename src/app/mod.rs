@@ -1273,6 +1273,8 @@ pub struct OpenMenu {
     tall: bool,
     /// The page drawn last, to start a new one at its top.
     shown_page: MenuPage,
+    /// The keyboard's highlight.
+    nav: menus::MenuNav,
 }
 
 impl OpenMenu {
@@ -1281,7 +1283,7 @@ impl OpenMenu {
 
     /// A menu for `target` on its main page, opened at `at` (screen points) with a first `size`.
     fn new(target: MenuTarget, at: Pos2, size: Vec2) -> Self {
-        OpenMenu { target, page: MenuPage::Main, at, size, frames: 0, was_focused: false, rounded: false, tall: false, shown_page: MenuPage::Main }
+        OpenMenu { target, page: MenuPage::Main, at, size, frames: 0, was_focused: false, rounded: false, tall: false, shown_page: MenuPage::Main, nav: Default::default() }
     }
 }
 
