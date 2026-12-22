@@ -18,6 +18,14 @@ impl Poller {
         Poller { asked: std::sync::Mutex::new(None), wake: std::sync::Mutex::new(false), cv: std::sync::Condvar::new(), started: std::sync::atomic::AtomicBool::new(false) }
     }
 
+    /// Runs the job now instead of at the next period (after `ask`: something new is waiting).
+    pub(crate) fn wake(&self) {
+        if let Ok(mut w) = self.wake.lock() {
+            *w = true;
+            self.cv.notify_one();
+        }
+    }
+
     /// A widget wants fresh readings: start the thread the first time, wake it if it was asleep.
     pub(crate) fn ask(&'static self, name: &'static str, every: Duration, job: fn()) {
         use std::sync::atomic::Ordering;
