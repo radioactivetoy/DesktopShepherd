@@ -303,11 +303,13 @@ fn fence_menu(ui: &mut egui::Ui, nav: &mut MenuNav, fence: &mut Fence, st: &mut 
     match *page {
         MenuPage::Main => {
             let has_settings = fence.widget.as_ref().and_then(|w| widgets::find(&w.kind)).map(|k| (k.make)().has_settings()).unwrap_or(false);
-            if has_settings && row(ui, nav, icon::SETTINGS, t("Widget settings…"), None, true).clicked() {
-                actions.push(Act::WidgetSettings(fence.id));
-                close = true;
-            }
-            if row(ui, nav, icon::COLOR, t("Personalize…"), None, true).clicked() {
+            // One entry: a widget's window opens on its own options and lists the look pages beside them.
+            if has_settings {
+                if row(ui, nav, icon::SETTINGS, t("Widget settings…"), None, true).clicked() {
+                    actions.push(Act::WidgetSettings(fence.id));
+                    close = true;
+                }
+            } else if row(ui, nav, icon::COLOR, t("Personalize…"), None, true).clicked() {
                 actions.push(Act::Personalize(fence.id));
                 close = true;
             }

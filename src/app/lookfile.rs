@@ -26,7 +26,7 @@ const LOOK_KEYS: &[&str] = &[
     "shadow_dir", "raised", "header_style", "title_align", "title_icon", "title_color", "title_weight", "show_count", "title_on_hover", "title_hover_pill", "title_caps", "gradient", "texture",
     "texture_strength", "hover_lift", "accent_border", "name_backing", "hover_zoom", "calm_icons", "bg_dim", "bg_blur", "hover_glow", "mouse_light", "inner_glow", "inner_glow_color",
     "inner_glow_size", "inner_glow_strength", "tab_style", "group_dots", "tabs_in_title", "tab_icons", "side_tabs", "tab_align", "border_style", "square_corners", "night_dim", "text_mode",
-    "item_hover", "sel_color", "caption_lines", "name_alpha", "blur_bright", "blur_gray", "border_gradient", "caption_pos", "name_color", "border_hover_color",
+    "item_hover", "sel_color", "caption_lines", "name_alpha", "blur_bright", "blur_gray", "border_gradient", "caption_pos", "name_color", "border_hover_color", "icon_tint", "icon_tint_color",
 ];
 
 /// Why a look could not be saved or loaded.

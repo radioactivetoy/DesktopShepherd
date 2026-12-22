@@ -610,6 +610,9 @@ pub(super) fn sanitize(layout: &mut Layout) {
         f.icon_spacing = fix(f.icon_spacing, 0.0, 300.0, 0.0);
         f.shadow_size = f.shadow_size.clamp(50, 400);
         f.shadow_strength = f.shadow_strength.clamp(25, 300);
+        if f.icon_tint > 3 {
+            f.icon_tint = 0;
+        }
         if f.shadow_from > 3 {
             f.shadow_from = 0;
         }
