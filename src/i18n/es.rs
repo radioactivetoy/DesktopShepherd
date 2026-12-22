@@ -498,6 +498,7 @@ pub(super) static ES: &[(&str, &str)] = &[
     ("The downloaded update could not be verified; opening the release page instead.", "No se pudo verificar la actualización descargada; se abre la página de la versión."),
     ("The calendar is too large; only the first events are shown.", "El calendario es demasiado grande; solo se muestran los primeros eventos."),
     ("Weather: no connection, trying again in a few minutes.", "Tiempo: sin conexión, se reintentará en unos minutos."),
+    ("Updated {}", "Actualizado: {}"),
     ("Other time zones", "Otras zonas horarias"),
     ("Choose a time zone…", "Elige una zona horaria…"),
     ("Short label (optional)", "Etiqueta corta (opcional)"),

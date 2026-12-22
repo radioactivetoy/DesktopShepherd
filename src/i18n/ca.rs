@@ -498,6 +498,7 @@ pub(super) static CA: &[(&str, &str)] = &[
     ("The downloaded update could not be verified; opening the release page instead.", "No s\x27ha pogut verificar l\x27actualització baixada; s\x27obre la pàgina de la versió."),
     ("The calendar is too large; only the first events are shown.", "El calendari és massa gran; només es mostren els primers esdeveniments."),
     ("Weather: no connection, trying again in a few minutes.", "Temps: sense connexió, es tornarà a provar d\x27aquí a uns minuts."),
+    ("Updated {}", "Actualitzat: {}"),
     ("Other time zones", "Altres zones horàries"),
     ("Choose a time zone…", "Tria una zona horària…"),
     ("Short label (optional)", "Etiqueta curta (opcional)"),
