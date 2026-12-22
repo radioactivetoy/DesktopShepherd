@@ -40,9 +40,6 @@ fn page_name(page: Page) -> &'static str {
     }
 }
 
-/// Width of the "Contents" column of the Boxes page.
-const CONTENTS_W: f32 = 190.0;
-
 /// What an icon box holds, for the Boxes page; tabs are only mentioned when there are several.
 fn count_text(items: usize, tabs: usize) -> String {
     match (items, tabs > 1) {
@@ -53,10 +50,149 @@ fn count_text(items: usize, tabs: usize) -> String {
     }
 }
 
-/// The last part of a folder's path ("C:\\Users\\me\\Music" gives "Music"); a drive stays whole.
-fn folder_name(path: &str) -> &str {
-    let name = path.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().unwrap_or("");
-    if name.is_empty() || name.ends_with(':') { path } else { name }
+/// The grey line under a box's name: its kind and what it holds (items, a folder). A kind that
+/// only repeats the name ("Clock" under "Clock") is left out.
+fn box_subtitle(kind: &str, holds: Option<&str>, name: &str) -> String {
+    match holds {
+        Some(h) => format!("{kind}, {h}"),
+        None if kind.to_lowercase() == name.trim().to_lowercase() => String::new(),
+        None => kind.to_string(),
+    }
+}
+
+/// What was clicked on a line of the Boxes page.
+#[derive(Default)]
+struct LineClicks {
+    renamed: bool,
+    personalize: bool,
+    roll: bool,
+    lock: bool,
+    ask_delete: bool,
+    delete: bool,
+}
+
+/// A quiet icon button of the Boxes page; filled with the accent colour while `on`.
+fn icon_button(ui: &mut egui::Ui, glyph: char, on: bool, tip: &str) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(32.0, 30.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, on, tip));
+    let p = ui.painter();
+    let radius = egui::CornerRadius::same(5);
+    if on {
+        p.rect_filled(rect, radius, accent().linear_multiply(0.35));
+    } else if resp.hovered() {
+        p.rect_filled(rect, radius, crate::theme::hover());
+    }
+    if on || resp.has_focus() {
+        p.rect_stroke(rect, radius, egui::Stroke::new(1.0_f32, accent()), egui::StrokeKind::Inside);
+    }
+    let color = if on || resp.hovered() { crate::theme::strong() } else { crate::theme::soft() };
+    p.text(rect.center(), egui::Align2::CENTER_CENTER, glyph, FontId::proportional(16.0), color);
+    resp.on_hover_text(tip).clicked()
+}
+
+/// One line of text, cut with "…" at `width`.
+fn cut_line(ui: &egui::Ui, text: &str, size: f32, color: Color32, width: f32) -> Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), FontId::proportional(size), color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(20.0));
+    ui.painter().layout_job(job)
+}
+
+/// The icon of a plain box: a little window with its title bar (the icon font has none like it).
+fn paint_box_icon(p: &egui::Painter, centre: Pos2, color: Color32) {
+    let r = Rect::from_center_size(centre, Vec2::new(16.0, 14.0));
+    let stroke = egui::Stroke::new(1.4_f32, color);
+    p.rect_stroke(r, egui::CornerRadius::same(3), stroke, egui::StrokeKind::Middle);
+    p.hline(r.x_range(), r.top() + 4.0, stroke);
+}
+
+/// One box or widget on the Boxes page: kind icon, name (click it to rename in place), grey line,
+/// and at the right Personalize, roll up, lock and delete. `glyph` None = a plain box.
+fn box_line(ui: &mut egui::Ui, f: &Fence, name: &mut String, glyph: Option<char>, (sub, sub_tip): (&str, Option<&str>), confirm: bool, last: bool) -> LineClicks {
+    let mut out = LineClicks::default();
+    let (rect, first) = ui_kit::card_line(ui, 54.0);
+    // The highlight and the dividers reach the card's edges (its inner margin is 14).
+    let full = rect.expand2(Vec2::new(13.0, 0.0));
+    let hovered = ui.rect_contains_pointer(full);
+    if hovered {
+        let (top, bottom) = (if first { 6 } else { 0 }, if last { 6 } else { 0 });
+        ui.painter().rect_filled(full, egui::CornerRadius { nw: top, ne: top, sw: bottom, se: bottom }, crate::theme::hover());
+    }
+    if !first {
+        ui.painter().hline(full.x_range(), full.top(), egui::Stroke::new(1.0_f32, crate::theme::line()));
+    }
+    let icon_at = Pos2::new(rect.left() + 8.0, rect.center().y);
+    match glyph {
+        Some(g) => {
+            ui.painter().text(icon_at, egui::Align2::CENTER_CENTER, g, FontId::proportional(18.0), ui_kit::accent_text());
+        }
+        None => paint_box_icon(ui.painter(), icon_at, ui_kit::accent_text()),
+    }
+    // The buttons first: the texts get what is left, so a long name never pushes them out.
+    let mut buttons = ui.new_child(egui::UiBuilder::new().id_salt(("box-buttons", f.id)).max_rect(rect).layout(egui::Layout::right_to_left(egui::Align::Center)));
+    buttons.spacing_mut().item_spacing.x = 8.0;
+    if confirm {
+        out.delete = buttons.button(egui::RichText::new(t("Confirm delete")).color(crate::theme::warn())).clicked();
+    } else {
+        out.ask_delete = icon_button(&mut buttons, icon::DELETE, false, t("Delete box"));
+    }
+    out.lock = icon_button(&mut buttons, icon::LOCK, f.locked, t("Lock position and size"));
+    let (chevron, tip) = if f.expanded { (icon::UP, t("Roll up")) } else { (icon::DOWN, t("Unroll")) };
+    out.roll = icon_button(&mut buttons, chevron, !f.expanded, tip);
+    out.personalize = icon_button(&mut buttons, '\u{E771}', false, t("Personalize"));
+
+    let x = rect.left() + 30.0;
+    let width = buttons.min_rect().left() - 12.0 - x;
+    let sub_line = (!sub.is_empty()).then(|| cut_line(ui, sub, 12.0, crate::theme::faint(), width));
+    let name_y = if sub_line.is_some() { rect.center().y - 9.0 } else { rect.center().y };
+
+    // Renaming: the box's name follows the typing; Esc puts the old one back, anything that takes
+    // the keyboard away (Enter, a click elsewhere, leaving the page) keeps it.
+    let edit_id = egui::Id::new("boxes-rename");
+    let editing: Option<(u64, String, bool)> = ui.data(|d| d.get_temp(edit_id));
+    match editing.filter(|e| e.0 == f.id) {
+        Some((id, old, fresh)) => {
+            let r = Rect::from_min_size(Pos2::new(x - 4.0, name_y - 11.0), Vec2::new(width.min(300.0), 22.0));
+            let resp = ui.put(r, egui::TextEdit::singleline(name).id(egui::Id::new(("boxes-name", id))).vertical_align(egui::Align::Center));
+            out.renamed = resp.changed();
+            if fresh {
+                resp.request_focus();
+                ui.data_mut(|d| d.insert_temp(edit_id, (id, old, false)));
+            } else if !resp.has_focus() {
+                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    *name = old;
+                    out.renamed = true;
+                }
+                ui.data_mut(|d| d.remove::<(u64, String, bool)>(edit_id));
+                ui.ctx().request_repaint(); // draw the name instead of the field
+            }
+        }
+        None => {
+            let (shown, color) = if name.trim().is_empty() { (t("(no name)"), crate::theme::faint()) } else { (name.as_str(), crate::theme::text()) };
+            let g = cut_line(ui, shown, 14.5, color, width - 22.0);
+            let (size, cut) = (g.size(), g.elided);
+            let at = Pos2::new(x, name_y - size.y / 2.0);
+            ui.painter().galley(at, g, color);
+            if hovered {
+                ui.painter().text(Pos2::new(x + size.x + 12.0, name_y), egui::Align2::CENTER_CENTER, '\u{E70F}', FontId::proportional(12.0), crate::theme::faint());
+            }
+            let area = Rect::from_min_size(at, size + Vec2::new(22.0, 0.0));
+            let tip = if cut { shown } else { t("Rename") };
+            if ui.interact(area, egui::Id::new(("boxes-title", f.id)), Sense::click()).on_hover_cursor(egui::CursorIcon::Text).on_hover_text(tip).clicked() {
+                ui.data_mut(|d| d.insert_temp(edit_id, (f.id, name.clone(), true)));
+                ui.ctx().request_repaint();
+            }
+        }
+    }
+    if let Some(g) = sub_line {
+        let (size, cut) = (g.size(), g.elided);
+        let at = Pos2::new(x, rect.center().y + 10.0 - size.y / 2.0);
+        ui.painter().galley(at, g, crate::theme::faint());
+        let tip = sub_tip.or(cut.then_some(sub));
+        if let Some(tip) = tip {
+            ui.interact(Rect::from_min_size(at, size), egui::Id::new(("boxes-sub", f.id)), Sense::hover()).on_hover_text(tip);
+        }
+    }
+    out
 }
 
 /// Something on a settings page that asks before it is done.
@@ -174,8 +310,7 @@ impl DeskApp {
                 }
                 let page = self.page;
                 if page == Page::Boxes {
-                    // Its list scrolls on its own, under the buttons.
-                    ui_kit::page_title(ui, t(page_name(page)));
+                    // Draws its own title (the buttons are beside it); its list scrolls under them.
                     self.page_boxes(ui);
                     ui_kit::jump_to(ctx, None);
                     return;
@@ -236,27 +371,46 @@ impl DeskApp {
     }
 
     pub(super) fn page_boxes(&mut self, ui: &mut egui::Ui) {
-        // A short row: the kinds of box, and every widget behind one "Add widget" gallery.
-        ui.horizontal_wrapped(|ui| {
-            if ui.button(t("➕ New box")).clicked() {
-                self.actions.push(Act::NewFence { auto: false });
-            }
-            if ui.button(t("➕ New auto-sort box")).on_hover_text(t("Collects every desktop item no other box holds, sorted into tabs by kind")).clicked() {
-                self.actions.push(Act::NewFence { auto: true });
-            }
-            if ui.button(t("➕ New folder box…")).on_hover_text(t("A box that shows what is in a folder, live")).clicked() {
-                self.actions.push(Act::NewFolderBox);
-            }
-            if ui.button(t("➕ New smart box…")).on_hover_text(t("A box that searches a folder and the folders inside it, live")).clicked() {
-                self.actions.push(Act::NewSmartBox);
-            }
-            ui.separator();
-            if ui.button(t("➕ Add widget…")).clicked() {
-                // No spot to put it in from here: the usual one.
-                self.ui.new_place = None;
-                self.actions.push(Act::OpenGallery);
-            }
+        // The title, with the kinds of box and every widget (one "Add widget" gallery) beside it.
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(t(page_name(Page::Boxes))).size(28.0).strong().color(crate::theme::strong()));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().button_padding = Vec2::new(12.0, 5.0);
+                if ui.button(format!("{}  {}", icon::ADD, t("Add widget…"))).clicked() {
+                    // No spot to put it in from here: the usual one.
+                    self.ui.new_place = None;
+                    self.actions.push(Act::OpenGallery);
+                }
+                ui.menu_button(format!("{}  {}  {}", icon::ADD, t("New box"), icon::DOWN), |ui| {
+                    let kinds = [
+                        (t("Box"), None, Act::NewFence { auto: false }),
+                        (t("Auto-sort box"), Some(t("Collects every desktop item no other box holds, sorted into tabs by kind")), Act::NewFence { auto: true }),
+                        (t("Folder box…"), Some(t("A box that shows what is in a folder, live")), Act::NewFolderBox),
+                        (t("Smart box…"), Some(t("A box that searches a folder and the folders inside it, live")), Act::NewSmartBox),
+                    ];
+                    for (label, tip, act) in kinds {
+                        let mut r = ui.button(label);
+                        if let Some(tip) = tip {
+                            r = r.on_hover_text(tip);
+                        }
+                        if r.clicked() {
+                            self.actions.push(act);
+                            ui.close_menu();
+                        }
+                    }
+                });
+            });
         });
+        let claimed: HashSet<String> = self
+            .layout
+            .fences
+            .iter()
+            .filter(|f| !f.auto_sort)
+            .flat_map(|f| f.tabs.iter().flat_map(|t| t.items.iter().map(|p| p.to_lowercase())))
+            .collect();
+        let unsorted = self.items.iter().filter(|(k, v)| v.on_desktop && !claimed.contains(*k)).count();
+        let total = self.items.values().filter(|v| v.on_desktop).count();
+        ui.label(egui::RichText::new(tf("{} items on the desktop, {} not in a box yet.", &[&total, &unsorted])).size(12.5).color(crate::theme::faint()));
         if !self.deleted.is_empty() {
             ui.add_space(4.0);
             let mut restore = None;
@@ -272,85 +426,64 @@ impl DeskApp {
                 self.actions.push(Act::RestoreDeleted(id));
             }
         }
-        ui.add_space(8.0);
-        let claimed: HashSet<String> = self
-            .layout
-            .fences
-            .iter()
-            .filter(|f| !f.auto_sort)
-            .flat_map(|f| f.tabs.iter().flat_map(|t| t.items.iter().map(|p| p.to_lowercase())))
-            .collect();
-        let unsorted = self.items.iter().filter(|(k, v)| v.on_desktop && !claimed.contains(*k)).count();
-        ui.label(
-            egui::RichText::new(tf(
-                "{} items on the desktop, {} not in a box yet. Tip: right-click a box for its options; double-click its title to roll it up.",
-                &[&self.items.values().filter(|v| v.on_desktop).count(), &unsorted],
-            ))
-            .color(crate::theme::soft()),
-        );
-        ui.add_space(8.0);
         let mut dirty = false;
-        ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
-            egui::Grid::new("boxes").num_columns(5).spacing([16.0, 8.0]).striped(true).show(ui, |ui| {
-                ui.strong(t("Name"));
-                ui.strong(t("Kind"));
-                ui.strong(t("Contents"));
-                ui.strong(t("State"));
-                ui.strong("");
-                ui.end_row();
-                for f in self.layout.fences.iter_mut() {
-                    // A fixed size: in a grid, a text field otherwise keeps the column's first
-                    // (tiny) width forever.
-                    dirty |= ui.add_sized([170.0, 26.0], egui::TextEdit::singleline(&mut f.name).vertical_align(egui::Align::Center)).changed();
-                    let kind = match &f.widget {
-                        Some(w) => t(widgets::find(&w.kind).map(|k| k.label).unwrap_or("Widget")).to_string(),
-                        None if f.auto_sort => t("Auto-sort box").into(),
-                        None if f.smart.is_some() => t("Smart box").into(),
-                        None if f.folder.is_some() => t("Folder box").into(),
-                        None => t("Box").into(),
-                    };
-                    ui.label(kind);
-                    // A fixed width, so long explanations and folder names don't widen the table.
-                    ui.vertical(|ui| {
-                        ui.set_width(CONTENTS_W);
-                        if f.widget.is_some() || f.smart.is_some() {
-                            ui.label("—");
-                        } else if let Some(folder) = &f.folder {
-                            ui.add(egui::Label::new(folder_name(folder)).truncate()).on_hover_text(folder.as_str());
-                        } else if f.auto_sort {
-                            ui.label(count_text(unsorted, 1));
-                            let hint = egui::RichText::new(t("Auto-sort: gathers everything not in another box")).size(12.0).color(crate::theme::faint());
-                            ui.add(egui::Label::new(hint).wrap());
-                        } else {
-                            let n: usize = f.tabs.iter().map(|t| t.items.len()).sum();
-                            ui.add(egui::Label::new(count_text(n, f.tabs.len())).wrap());
-                        }
-                    });
-                    // Stacked: side by side the two would not fit beside the other columns in German.
-                    ui.vertical(|ui| {
-                        ui.horizontal(|ui| {
-                            let mut rolled = !f.expanded;
-                            if ui_kit::switch(ui, &mut rolled).changed() {
-                                f.expanded = !rolled;
-                                let h = if f.expanded { f.rect[3] } else { ROLLED_HEIGHT };
-                                self.ui.box_cmds.push((f.id, ViewportCommand::InnerSize(Vec2::new(f.rect[2], h))));
-                                dirty = true;
+        ScrollArea::vertical().id_salt("settings-boxes").auto_shrink([false, false]).show(ui, |ui| {
+            for (widgets_group, heading) in [(false, t("Icon boxes")), (true, t("Widgets"))] {
+                let count = self.layout.fences.iter().filter(|f| f.widget.is_some() == widgets_group).count();
+                if count == 0 {
+                    continue;
+                }
+                ui_kit::group_heading(ui, heading);
+                ui_kit::section(ui, |ui| {
+                    for (i, f) in self.layout.fences.iter_mut().filter(|f| f.widget.is_some() == widgets_group).enumerate() {
+                        let mut sub_tip = None;
+                        let (glyph, sub) = match &f.widget {
+                            Some(w) => {
+                                let kind = widgets::find(&w.kind);
+                                let label = t(kind.map(|k| k.label).unwrap_or("Widget"));
+                                (Some(kind.map(|k| k.icon).unwrap_or(icon::VIEW)), box_subtitle(label, None, &f.name))
                             }
-                            ui.label(t("Rolled up"));
-                        });
-                        dirty |= ui.checkbox(&mut f.locked, t("Locked")).changed();
-                    });
-                    if self.ui.confirm_delete == Some(f.id) {
-                        if ui.button(egui::RichText::new(t("Confirm delete")).color(crate::theme::warn())).clicked() {
+                            None if f.auto_sort => {
+                                sub_tip = Some(t("Auto-sort: gathers everything not in another box"));
+                                (Some('\u{E71C}'), box_subtitle(t("Auto-sort box"), Some(&count_text(unsorted, 1)), &f.name))
+                            }
+                            None => match (&f.smart, &f.folder) {
+                                (Some(sm), _) => (Some(icon::SEARCH), box_subtitle(t("Smart box"), Some(&sm.root), &f.name)),
+                                (None, Some(folder)) => (Some(icon::AUTO), box_subtitle(t("Folder box"), Some(folder), &f.name)),
+                                (None, None) => {
+                                    let n: usize = f.tabs.iter().map(|t| t.items.len()).sum();
+                                    (None, box_subtitle(t("Box"), Some(&count_text(n, f.tabs.len())), &f.name))
+                                }
+                            },
+                        };
+                        let confirm = self.ui.confirm_delete == Some(f.id);
+                        let mut name = std::mem::take(&mut f.name);
+                        let clicks = box_line(ui, f, &mut name, glyph, (&sub, sub_tip), confirm, i + 1 == count);
+                        f.name = name;
+                        dirty |= clicks.renamed;
+                        if clicks.personalize {
+                            self.actions.push(Act::Personalize(f.id));
+                        }
+                        if clicks.roll {
+                            f.expanded = !f.expanded;
+                            let h = if f.expanded { f.rect[3] } else { ROLLED_HEIGHT };
+                            self.ui.box_cmds.push((f.id, ViewportCommand::InnerSize(Vec2::new(f.rect[2], h))));
+                            dirty = true;
+                        }
+                        if clicks.lock {
+                            f.locked = !f.locked;
+                            dirty = true;
+                        }
+                        if clicks.ask_delete {
+                            self.ui.confirm_delete = Some(f.id);
+                        }
+                        if clicks.delete {
                             self.actions.push(Act::DeleteFence(f.id));
                             self.ui.confirm_delete = None;
                         }
-                    } else if ui.button(t("Delete")).clicked() {
-                        self.ui.confirm_delete = Some(f.id);
                     }
-                    ui.end_row();
-                }
-            });
+                });
+            }
         });
         if dirty {
             self.mark_dirty();
@@ -1614,11 +1747,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn folder_names() {
-        assert_eq!(folder_name("C:\\Users\\me\\Music"), "Music");
-        assert_eq!(folder_name("C:\\Users\\me\\Music\\"), "Music");
-        assert_eq!(folder_name("D:\\"), "D:\\");
-        assert_eq!(folder_name("\\\\server\\share"), "share");
+    fn box_subtitles() {
+        assert_eq!(box_subtitle("Box", Some("20 items"), "Apps"), "Box, 20 items");
+        assert_eq!(box_subtitle("Folder box", Some("C:\\Work"), "Folder box"), "Folder box, C:\\Work");
+        assert_eq!(box_subtitle("Sticky note", None, "Note"), "Sticky note");
+        assert_eq!(box_subtitle("Clock", None, " clock "), "");
     }
 }
 
