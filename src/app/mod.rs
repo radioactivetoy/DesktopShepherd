@@ -86,7 +86,6 @@ use nav::nav_list;
 /// The saved looks, the default look and its name (what Personalize's Cancel puts back).
 type LookSnapshot = (Vec<crate::model::LookPreset>, Option<Box<Fence>>, Option<String>);
 
-use menus::{check_row, color_row, corner_toggles, effect_options, header_options, heading, hint, icon_options, pick_row, LABEL_W, sep, slider_row};
 pub(crate) use panel_ids::*;
 pub use style::{accent, TrayCmd};
 use style::{icon, make_tray, refresh_accent, setup_style};
@@ -400,6 +399,12 @@ pub struct DeskApp {
     /// Widget settings the Personalize window changed (Cancel undoes only these, not what was
     /// typed into the widget meanwhile, like a note's text).
     personalize_touched: HashSet<String>,
+    /// "Apply this look to all boxes…" was clicked once and waits for the second click.
+    personalize_ask_all: bool,
+    /// Every box's look as it was before it was given to all boxes (empty = it wasn't), for Cancel.
+    personalize_before_all: Vec<(u64, Fence)>,
+    /// The pages of that window whose "More options" are open (one bit per page).
+    personalize_more: u16,
     /// Shared data changed (files, icons, layout, selection): every box draws on the next pass.
     /// Otherwise a DirectX box draws only for its own reasons (see `HostSystem::frame`).
     redraw_all: bool,
@@ -783,10 +788,13 @@ impl DeskApp {
             focus_settings: false,
             personalize: None,
             focus_personalize: false,
-            personalize_tab: personalize::PTab::Colour,
+            personalize_tab: personalize::PTab::Looks,
             personalize_before: None,
             personalize_before_looks: None,
             personalize_touched: HashSet::new(),
+            personalize_ask_all: false,
+            personalize_before_all: Vec::new(),
+            personalize_more: 0,
             redraw_all: true,
             icon_sizes: Vec::new(),
             cfg_fp: None,
@@ -1038,8 +1046,11 @@ impl DeskApp {
                 Act::NewSmartBox => self.act_new_folder_box(true),
                 Act::RefreshWatched => self.refresh_watched_paths(),
                 Act::Personalize(id) => {
+                    // A window already open (for another box) keeps its page.
+                    if self.personalize.is_none() {
+                        self.personalize_tab = personalize::PTab::Looks;
+                    }
                     self.personalize = Some(id);
-                    self.personalize_tab = personalize::PTab::Colour;
                     self.focus_personalize = true;
                 }
                 Act::SetBoxHotkey(id, n) => self.act_set_box_hotkey(id, n),

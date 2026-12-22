@@ -30,7 +30,7 @@ impl DeskWidget for Sketch {
                     out.changed = true;
                 }
             }
-            if ui.small_button(t("Clear")).clicked() {
+            if ui.small_button(t("Erase all")).clicked() {
                 data["strokes"] = json!([]);
                 out.changed = true;
             }

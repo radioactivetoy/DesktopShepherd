@@ -564,3 +564,52 @@ pub(super) fn look_card(ui: &mut egui::Ui, look: &Fence, name: &str, selected: b
     }
     resp.on_hover_text(name)
 }
+
+// ---- Lines of the Personalize window (same cards; no icon column, not touched by "Find a setting") ---
+
+/// One line of a card: texts at the left, a control `control_w` wide at the right; in a window too
+/// narrow for both the control goes under the texts, so nothing overlaps. Returns the line's place.
+pub(super) fn fit_row(ui: &mut egui::Ui, title: &str, hint: Option<&str>, control_w: f32, control: impl FnOnce(&mut egui::Ui)) -> Rect {
+    let before = count_line(ui);
+    let w = ui.available_width();
+    let painter = ui.painter().clone();
+    let one_line = painter.layout_no_wrap(title.to_owned(), FontId::proportional(14.5), crate::theme::text()).size().x;
+    let room = w - control_w - 16.0;
+    let beside = room >= one_line.min(190.0);
+    let text_w = if beside { room } else { w };
+    let tg = painter.layout(title.to_owned(), FontId::proportional(14.5), crate::theme::text(), text_w);
+    let hg = hint.map(|h| painter.layout(h.to_owned(), FontId::proportional(12.0), crate::theme::faint(), text_w));
+    let block = tg.size().y + hg.as_ref().map(|g| 3.0 + g.size().y).unwrap_or(0.0);
+    let height = if beside { block.max(24.0) + 20.0 } else { block + 20.0 + 32.0 };
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, height), Sense::hover());
+    if before > 0 {
+        painter.hline(rect.x_range(), rect.top(), egui::Stroke::new(1.0_f32, crate::theme::line()));
+    }
+    let top = if beside { rect.center().y - block / 2.0 } else { rect.top() + 10.0 };
+    let title_h = tg.size().y;
+    painter.galley(Pos2::new(rect.left(), top), tg, crate::theme::text());
+    if let Some(g) = hg {
+        painter.galley(Pos2::new(rect.left(), top + title_h + 3.0), g, crate::theme::faint());
+    }
+    let area = if beside {
+        egui::Rect::from_min_max(Pos2::new(rect.right() - control_w, rect.top()), rect.right_bottom())
+    } else {
+        egui::Rect::from_min_max(Pos2::new(rect.left(), top + block + 4.0), rect.right_bottom())
+    };
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    control(&mut child);
+    rect
+}
+
+/// A line of a card with any content, wrapping at the card's width.
+pub(super) fn block_row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    if count_line(ui) > 0 {
+        ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), egui::Stroke::new(1.0_f32, crate::theme::line()));
+    }
+    ui.add_space(9.0);
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+        ui.horizontal_wrapped(add);
+    });
+    ui.add_space(9.0);
+}
