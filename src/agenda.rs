@@ -84,6 +84,64 @@ pub struct CalView {
     pub truncated: bool,
 }
 
+/// The calendars of the agenda widgets there are now, with their colours (the Calendar widget
+/// marks their events).
+static LINKED: Mutex<Vec<(String, [u8; 3])>> = Mutex::new(Vec::new());
+
+/// A download brought different events: boxes that show them must be drawn again.
+static CHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn take_changed() -> bool {
+    CHANGED.swap(false, std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Says which calendars the agenda widgets hold now. True when that is new.
+pub fn set_linked(links: Vec<(String, [u8; 3])>) -> bool {
+    let Ok(mut g) = LINKED.lock() else { return false };
+    let new = *g != links;
+    if new {
+        *g = links;
+    }
+    new
+}
+
+/// What the agenda has loaded so far, per linked calendar with its colour. Never downloads.
+pub fn loaded() -> Vec<([u8; 3], std::sync::Arc<Vec<Occurrence>>)> {
+    let Ok(linked) = LINKED.lock() else { return Vec::new() };
+    let Ok(g) = STATE.lock() else { return Vec::new() };
+    let Some(map) = g.as_ref() else { return Vec::new() };
+    linked.iter().filter_map(|(url, colour)| map.get(url).map(|st| (*colour, st.events.clone()))).collect()
+}
+
+/// The events touching each of `count` days from `first`, each with its calendar's mark, built in
+/// one pass over the events: all-day ones first, then by start time, then title.
+pub fn by_day<'a, K: Copy>(calendars: impl Iterator<Item = (K, &'a [Occurrence])>, first: NaiveDate, count: usize) -> Vec<Vec<(K, &'a Occurrence)>> {
+    let mut days: Vec<Vec<(K, &'a Occurrence)>> = vec![Vec::new(); count];
+    if count == 0 {
+        return days;
+    }
+    let last = first + CDuration::days(count as i64 - 1);
+    for (mark, events) in calendars {
+        for e in events {
+            // Only the days the event can touch (and that are shown), each checked exactly.
+            let mut day = e.start.date().max(first);
+            let hi = e.end.date().max(e.start.date()).min(last);
+            while day <= hi {
+                let (d0, d1) = (day.and_time(NaiveTime::MIN), (day + CDuration::days(1)).and_time(NaiveTime::MIN));
+                let touches = if e.all_day { e.start < d1 && e.end > d0 } else { (e.start >= d0 && e.start < d1) || (e.start < d0 && e.end > d0) };
+                if touches {
+                    days[(day - first).num_days() as usize].push((mark, e));
+                }
+                day += CDuration::days(1);
+            }
+        }
+    }
+    for v in days.iter_mut() {
+        v.sort_by(|a, b| b.1.all_day.cmp(&a.1.all_day).then(a.1.start.cmp(&b.1.start)).then(a.1.title.cmp(&b.1.title)));
+    }
+    days
+}
+
 /// Starts downloads that are due (never twice at once) and returns what is known now, in the
 /// order of `urls`. `force` downloads everything again (Refresh now).
 pub fn view(urls: &[String], force: bool) -> Vec<CalView> {
@@ -130,6 +188,9 @@ fn start_download(url: String) {
                 Ok((name, events, truncated)) => {
                     st.name = name;
                     st.truncated = truncated;
+                    if *st.events != events {
+                        CHANGED.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
                     st.events = std::sync::Arc::new(events);
                     st.error = None;
                     st.trouble = None;

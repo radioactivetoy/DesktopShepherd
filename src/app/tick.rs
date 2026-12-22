@@ -834,6 +834,14 @@ impl DeskApp {
         for (path, to, tab) in pasted {
             self.actions.push(Act::MoveItem { path, to, tab });
         }
+        // The Calendar widget marks the days of what the agenda widgets have loaded.
+        let links = self.layout.fences.iter().filter_map(|f| f.widget.as_ref()).filter(|w| w.kind == "agenda").flat_map(|w| crate::widgets::linked_calendars(&w.data)).collect();
+        let new_links = crate::agenda::set_linked(links);
+        if crate::agenda::take_changed() || new_links {
+            self.redraw_all = true;
+            #[cfg(windows)]
+            crate::runloop::wake_after(Duration::ZERO);
+        }
         // Timers chime on time even when their box isn't drawn.
         let mut timers = self.layout.fences.iter_mut().filter_map(|f| f.widget.as_mut()).filter(|w| w.kind == "timer").map(|w| &mut w.data);
         if crate::timer::ring_due(&mut timers) {

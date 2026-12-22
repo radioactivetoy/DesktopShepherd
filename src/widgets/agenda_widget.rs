@@ -80,6 +80,18 @@ fn find_links(text: &str) -> Vec<String> {
     out
 }
 
+/// The calendar links of one agenda widget, each with the colour of its events' mark.
+pub(crate) fn linked_calendars(data: &Value) -> Vec<(String, [u8; 3])> {
+    agenda_urls(data)
+        .into_iter()
+        .enumerate()
+        .map(|(i, u)| {
+            let c = calendar_colour(data, &u, i);
+            (u, [c.r(), c.g(), c.b()])
+        })
+        .collect()
+}
+
 impl DeskWidget for Agenda {
     fn needs_setup(&self) -> bool {
         true
@@ -310,34 +322,8 @@ type AgendaDetails = (String, Vec<(usize, crate::agenda::Occurrence)>);
 /// One day's events for a view: (calendar index, event).
 type DayEvents<'a> = Vec<(usize, &'a crate::agenda::Occurrence)>;
 
-/// The events touching each of `count` days from `first`, built in one pass over the events: all-day
-/// ones first, then by start time, then title.
 fn agenda_days(cals: &[crate::agenda::CalView], first: chrono::NaiveDate, count: usize) -> Vec<DayEvents<'_>> {
-    use chrono::NaiveTime;
-    let mut days: Vec<DayEvents<'_>> = vec![Vec::new(); count];
-    if count == 0 {
-        return days;
-    }
-    let last = first + chrono::Duration::days(count as i64 - 1);
-    for (ci, c) in cals.iter().enumerate() {
-        for e in c.events.iter() {
-            // Only the days the event can touch (and that are shown), each checked exactly.
-            let mut day = e.start.date().max(first);
-            let hi = e.end.date().max(e.start.date()).min(last);
-            while day <= hi {
-                let (d0, d1) = (day.and_time(NaiveTime::MIN), (day + chrono::Duration::days(1)).and_time(NaiveTime::MIN));
-                let touches = if e.all_day { e.start < d1 && e.end > d0 } else { (e.start >= d0 && e.start < d1) || (e.start < d0 && e.end > d0) };
-                if touches {
-                    days[(day - first).num_days() as usize].push((ci, e));
-                }
-                day += chrono::Duration::days(1);
-            }
-        }
-    }
-    for v in days.iter_mut() {
-        v.sort_by(|a, b| b.1.all_day.cmp(&a.1.all_day).then(a.1.start.cmp(&b.1.start)).then(a.1.title.cmp(&b.1.title)));
-    }
-    days
+    crate::agenda::by_day(cals.iter().enumerate().map(|(ci, c)| (ci, c.events.as_slice())), first, count)
 }
 
 /// Owned copies, for the details view.

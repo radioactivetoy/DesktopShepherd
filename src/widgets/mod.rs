@@ -23,6 +23,7 @@ mod sketch;
 mod sysmon;
 mod todo;
 
+pub(crate) use agenda_widget::linked_calendars;
 pub(crate) use media::media_wake;
 pub(crate) use poller::Poller;
 
