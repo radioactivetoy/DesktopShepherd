@@ -94,7 +94,11 @@ pub fn load() -> Option<Layout> {
         }
         log_line("layout.json was damaged; trying backups");
     }
-    for b in list_backups().into_iter().rev() {
+    let backups = list_backups().into_iter().map(|p| {
+        let t = fs::metadata(&p).and_then(|m| m.modified()).ok();
+        (p, t)
+    });
+    for b in backup_order(backups.collect()) {
         if let Ok(text) = fs::read_to_string(&b) {
             if let Some(l) = parse(&text) {
                 log_line(&format!("restored layout from {}", b.display()));
@@ -103,6 +107,18 @@ pub fn load() -> Option<Layout> {
         }
     }
     None
+}
+
+/// The order in which backups are tried when the layout can't be used: the program's own dated
+/// ones, newest first; then every other file (snapshots, hand-named copies), last changed first.
+/// Names alone would try an old `snapshot-…` before yesterday's `layout-…`.
+fn backup_order(mut v: Vec<(PathBuf, Option<std::time::SystemTime>)>) -> Vec<PathBuf> {
+    v.sort_by(|(a, at), (b, bt)| match (is_auto_backup(a), is_auto_backup(b)) {
+        (true, true) => b.cmp(a),
+        (false, false) => bt.cmp(at).then_with(|| b.cmp(a)),
+        (a_auto, b_auto) => b_auto.cmp(&a_auto),
+    });
+    v.into_iter().map(|(p, _)| p).collect()
 }
 
 pub fn list_backups() -> Vec<PathBuf> {
@@ -274,6 +290,28 @@ mod backup_name_tests {
         assert!(!is_auto_backup(Path::new("layout-before-tabs.json")));
         assert!(!is_auto_backup(Path::new("layout-2026121101300.json")));
         assert!(!is_auto_backup(Path::new("mine.json")));
+    }
+}
+
+#[cfg(test)]
+mod backup_order_tests {
+    use super::backup_order;
+    use std::path::PathBuf;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    #[test]
+    fn dated_backups_come_first_then_the_rest_by_time() {
+        let at = |s: u64| Some(UNIX_EPOCH + Duration::from_secs(s));
+        let f = |n: &str, t: u64| (PathBuf::from(n), at(t));
+        let got = backup_order(vec![
+            f("layout-20261201000000.json", 900),
+            f("snapshot-work.json", 500),
+            f("layout-20261220000000.json", 100),
+            f("mine.json", 700),
+            f("snapshot-old.json", 200),
+        ]);
+        let want = ["layout-20261220000000.json", "layout-20261201000000.json", "mine.json", "snapshot-work.json", "snapshot-old.json"];
+        assert_eq!(got, want.map(PathBuf::from));
     }
 }
 
