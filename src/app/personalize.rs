@@ -639,11 +639,11 @@ fn switch_line(ui: &mut egui::Ui, title: &str, hint: Option<&str>, on: &mut bool
 }
 
 /// A row with a drop-down list; `current` past the end = none of them. The one picked, if another.
-fn list_line(ui: &mut egui::Ui, title: &str, hint: Option<&str>, salt: &str, options: &[&str], current: usize) -> Option<usize> {
+fn list_line(ui: &mut egui::Ui, title: &str, hint: Option<&str>, name: &str, options: &[&str], current: usize) -> Option<usize> {
     let mut picked = None;
     ui_kit::fit_row(ui, title, hint, COMBO_W, |ui| {
         let shown = options.get(current).copied().unwrap_or(t("Choose…"));
-        egui::ComboBox::from_id_salt(salt).selected_text(shown).width(COMBO_W).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt(name).selected_text(shown).width(COMBO_W).show_ui(ui, |ui| {
             for (i, name) in options.iter().enumerate() {
                 if ui.selectable_label(i == current, *name).clicked() && i != current {
                     picked = Some(i);
@@ -680,8 +680,8 @@ fn picker_line(ui: &mut egui::Ui, color: &mut Color32, alpha: bool) -> bool {
 
 /// A row with a colour: its square and a button that opens the picker under the row. `label` may
 /// end in "…" (the texts of the old colour buttons), which the row's title drops.
-fn colour_line(ui: &mut egui::Ui, label: &str, salt: &str, color: &mut Color32, alpha: bool) -> bool {
-    let id = egui::Id::new(("look-colour", salt));
+fn colour_line(ui: &mut egui::Ui, label: &str, name: &str, color: &mut Color32, alpha: bool) -> bool {
+    let id = egui::Id::new(("look-colour", name));
     let mut open: bool = ui.data(|d| d.get_temp(id)).unwrap_or(false);
     let button = t("Choose…");
     let width = 22.0 + 8.0 + button_width(ui, button);

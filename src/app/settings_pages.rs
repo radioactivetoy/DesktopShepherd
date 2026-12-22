@@ -1493,13 +1493,13 @@ fn parse_types(text: &str) -> Vec<String> {
 /// up / down and remove; a click opens its controls below (one at a time). Returns true when
 /// anything changed. `items`: the desktop items these rules would sort now, to show how many
 /// each takes (with the first names on hover).
-pub(super) fn rules_editor(ui: &mut egui::Ui, salt: &str, rules: &mut Vec<crate::model::CategoryRule>, items: &[&DeskItem], each: bool) -> bool {
+pub(super) fn rules_editor(ui: &mut egui::Ui, name: &str, rules: &mut Vec<crate::model::CategoryRule>, items: &[&DeskItem], each: bool) -> bool {
     let mut dirty = false;
     let mut remove = None;
     let mut moved: Option<(usize, usize)> = None;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let preview = if each { crate::model::rule_preview_each(rules, items.iter().copied(), now) } else { crate::model::rule_preview(rules, items.iter().copied(), now) };
-    let editor_id = egui::Id::new(("rules-editor", salt));
+    let editor_id = egui::Id::new(("rules-editor", name));
     let (open_id, confirm_id, len_id) = (editor_id.with("open"), editor_id.with("confirm"), editor_id.with("len"));
     let mut open: Option<usize> = ui.data(|d| d.get_temp(open_id));
     let mut confirm: Option<usize> = ui.data(|d| d.get_temp(confirm_id));
