@@ -475,4 +475,54 @@ impl DeskApp {
             self.mark_dirty();
         }
     }
+
+    pub(super) fn act_paste_look(&mut self, id: u64) {
+        let Some(look) = self.ui.copied_look.as_deref().cloned() else { return };
+        if self.wear_look(id, look) {
+            self.redraw_all = true;
+            self.mark_dirty();
+        }
+    }
+
+    /// Gives box `id` a look that comes without a picture: like a built-in one, so the box keeps its
+    /// own picture (and, per the "keep" options, its title symbol and placement).
+    fn wear_look(&mut self, id: u64, look: Fence) -> bool {
+        let (icon, pos) = (self.layout.settings.look_keep_title_icon, self.layout.settings.look_keep_title_pos);
+        let Some(f) = self.layout.fences.iter_mut().find(|f| f.id == id) else { return false };
+        personalize::apply_look_entry(f, &[crate::model::LookPreset { name: String::new(), look }], &[], 0, icon, pos);
+        true
+    }
+
+    /// What the look file window came back with: a loaded look joins the saved ones, and the box
+    /// whose Looks page asked for it tries it on (if that window is still open).
+    pub(super) fn take_look_file(&mut self) {
+        let Some(done) = lookfile::take() else { return };
+        match done {
+            lookfile::Done::Failed(problem) => {
+                let text = match problem {
+                    lookfile::Problem::NotSaved => t("Couldn't save the look to that file."),
+                    lookfile::Problem::Unreadable => t("Couldn't load the look: the file can't be read."),
+                    lookfile::Problem::NotALook => t("Couldn't load the look: this is not a DesktopShepherd look file."),
+                };
+                self.note = Some((text.to_string(), Instant::now()));
+            }
+            lookfile::Done::Loaded { box_id, name, look } => {
+                let max = crate::model::MAX_LOOK_PRESETS;
+                if self.layout.look_presets.len() >= max {
+                    self.note = Some((tf("Couldn't load the look: you already have {} saved looks. Delete one first.", &[&max]), Instant::now()));
+                } else {
+                    let builtin = crate::model::BUILTIN_LOOK_NAMES.iter().map(|n| t(n).to_string());
+                    let taken: Vec<String> = self.layout.look_presets.iter().map(|p| p.name.clone()).chain(builtin).collect();
+                    let name = lookfile::unique_look_name(&name, t("Look"), &taken);
+                    let preset = crate::model::LookPreset::from_fence(&name, &look);
+                    if self.personalize == Some(box_id) && self.wear_look(box_id, preset.look.clone()) {
+                        self.loaded_look = Some(name);
+                    }
+                    self.layout.look_presets.push(preset);
+                    self.mark_dirty();
+                }
+            }
+        }
+        self.redraw_all = true;
+    }
 }

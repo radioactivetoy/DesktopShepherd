@@ -92,6 +92,7 @@ pub(crate) mod panel_ids {
     }
 }
 
+mod lookfile;
 use layout_plan::{bind_to_monitor, dedupe_items, default_layout, sanitize};
 use nav::nav_list;
 /// The saved looks, the default look and its name (what Personalize's Cancel puts back).
@@ -170,6 +171,8 @@ enum Act {
     RestoreBackup(PathBuf),
     /// Give every box the look of this one (Personalize > Apply this look to all boxes).
     ApplyLookToAll(u64),
+    /// Box menu > Paste look: the copied look, on this box.
+    PasteLook(u64),
     /// Open the Personalize window for this box.
     Personalize(u64),
     /// Open the settings window of this widget box on its "Widget settings" tab.
@@ -307,6 +310,8 @@ struct UiState {
     /// Each box's icons as last drawn (paths, in order), how many fit in a row and where each one sits, for the arrow
     /// keys and Ctrl+A.
     grid_order: HashMap<u64, (Vec<String>, usize, Vec<Rect>)>,
+    /// The look taken with "Copy look" in a box menu, until the program closes.
+    copied_look: Option<Box<Fence>>,
     /// Commands for box windows from elsewhere (menus, monitor changes): box id, command.
     box_cmds: Vec<(u64, ViewportCommand)>,
     /// Boxes whose next position update comes from a move or resize by the person.
@@ -422,6 +427,8 @@ pub struct DeskApp {
     /// Widget settings the Personalize window changed (Cancel undoes only these, not what was
     /// typed into the widget meanwhile, like a note's text).
     personalize_touched: HashSet<String>,
+    /// The name of a look just loaded from a file, for the Looks page to show as picked.
+    loaded_look: Option<String>,
     /// "Apply this look to all boxes…" was clicked once and waits for the second click.
     personalize_ask_all: bool,
     /// Every box's look as it was before it was given to all boxes (empty = it wasn't), for Cancel.
@@ -818,6 +825,7 @@ impl DeskApp {
             personalize_before: None,
             personalize_before_looks: None,
             personalize_touched: HashSet::new(),
+            loaded_look: None,
             personalize_ask_all: false,
             personalize_before_all: Vec::new(),
             personalize_more: 0,
@@ -1088,6 +1096,7 @@ impl DeskApp {
                     self.focus_personalize = true;
                 }
                 Act::ApplyLookToAll(id) => self.act_apply_look_to_all(id),
+                Act::PasteLook(id) => self.act_paste_look(id),
                 Act::Quit => {
                     self.save_now();
                     // Ends the run loop cleanly (exit code 0: the supervisor stops too).
@@ -1120,6 +1129,7 @@ impl DeskApp {
         self.schedule_update_check();
         self.check_onedrive_sync();
         self.take_picked_layout();
+        self.take_look_file();
         self.handle_new_box_requests();
         // The box settings the shortcut, icon size and font lists come from: those lists are only
         // worked out again when this fingerprint changes.

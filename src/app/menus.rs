@@ -311,6 +311,14 @@ fn fence_menu(ui: &mut egui::Ui, nav: &mut MenuNav, fence: &mut Fence, st: &mut 
                 actions.push(Act::Personalize(fence.id));
                 close = true;
             }
+            if row(ui, nav, icon::COPY, t("Copy look"), None, true).clicked() {
+                st.copied_look = Some(Box::new(crate::model::LookPreset::from_fence("", fence).look));
+                close = true;
+            }
+            if row(ui, nav, icon::PASTE, t("Paste look"), None, st.copied_look.is_some()).clicked() {
+                actions.push(Act::PasteLook(fence.id));
+                close = true;
+            }
             if row(ui, nav, icon::RENAME, t("Rename"), None, true).clicked() {
                 st.renaming = Some((fence.id, None, fence.name.clone()));
                 st.box_cmds.push((fence.id, ViewportCommand::Focus));
