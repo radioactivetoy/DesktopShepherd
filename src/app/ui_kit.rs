@@ -475,9 +475,12 @@ pub(super) fn look_card(ui: &mut egui::Ui, look: &Fence, name: &str, selected: b
     if f.shadow {
         let k = (f.shadow_strength as f32 / 100.0).clamp(0.3, 2.0);
         let size = (f.shadow_size as f32 / 100.0).clamp(0.5, 3.0) * 7.0 * scale;
+        let accent = crate::app::style::accent();
+        let [r, g, b] = f.shadow_rgb([accent.r(), accent.g(), accent.b()], Some(avg));
+        let (dx, dy) = crate::shadow::direction(f.shadow_dir);
         for i in 0..6 {
             let t = i as f32 / 6.0;
-            p.rect_filled(bx.translate(Vec2::new(0.0, size * 0.35)).expand(size * (1.0 - t)), egui::CornerRadius::same(((size * (1.0 - t)) + 6.0) as u8), Color32::from_black_alpha(((14.0 * k) as u8).max(3)));
+            p.rect_filled(bx.translate(Vec2::new(dx, dy) * size * 0.35).expand(size * (1.0 - t)), egui::CornerRadius::same(((size * (1.0 - t)) + 6.0) as u8), Color32::from_rgba_unmultiplied(r, g, b, ((14.0 * k) as u8).max(3)));
         }
     }
     // The wallpaper behind the box: sharp, softened as much as the look's Blur says (acrylic = fully).

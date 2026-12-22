@@ -280,7 +280,15 @@ impl DeskApp {
                     // Optional drop shadow: its own window below the box (only exists while on).
                     // (No shadow while the box rolls: redrawing it at every step would be too slow.)
                     let rolling = self.ui.rolls.get(&id).is_some_and(|r| r.busy);
-                    crate::shadow::sync(hw, fence.shadow && !rolling, fence.corner_radii(), fence.shadow_size, fence.shadow_strength);
+                    // The wallpaper's colour in its intense shade, like the accents taken from it.
+                    let accent = crate::app::style::accent();
+                    let wall = fence.wall_rgb.map(|c| {
+                        let v = fv::vivid(c);
+                        [v.r(), v.g(), v.b()]
+                    });
+                    crate::ink::set_night(night_dim);
+                    let rgb = crate::ink::night_rgb(fence.shadow_rgb([accent.r(), accent.g(), accent.b()], wall));
+                    crate::shadow::sync(hw, fence.shadow && !rolling, fence.corner_radii(), fence.shadow_size, fence.shadow_strength, rgb, fence.shadow_dir);
                     if fence.shadow {
                         crate::shadow::set_lift(hw, fence.hover_lift, self.ui.hot_boxes.contains(&id));
                     }

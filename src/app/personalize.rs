@@ -567,7 +567,7 @@ fn more_card(ui: &mut egui::Ui, listed: &str, more: &mut More, add: impl FnOnce(
 /// page or in `NOT_ON_A_PAGE` (a test checks it).
 const PAGE_FIELDS: &[(PTab, &[&str], &[&str])] = &[
     (PTab::Colour, &["color", "alpha", "wallpaper_tint", "blur", "bg_image", "bg_dim", "bg_blur"], &["blur_bright", "blur_gray", "gradient", "texture", "texture_strength"]),
-    (PTab::Shape, &["corner", "border_width", "border_style", "border_color", "shadow", "raised"], &["square_corners", "wallpaper_border", "border_gradient", "shadow_size", "shadow_strength"]),
+    (PTab::Shape, &["corner", "border_width", "border_style", "border_color", "shadow", "raised"], &["square_corners", "wallpaper_border", "border_gradient", "shadow_size", "shadow_strength", "shadow_from", "shadow_color", "shadow_dir"]),
     (
         PTab::Title,
         &["title_pos", "title_size", "tab_pos", "tab_style"],
@@ -921,6 +921,24 @@ fn shape_more(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
                 *value = (lo + v / 100.0 * (hi - lo)).round() as u16;
                 dirty = true;
             }
+        }
+        if let Some(i) = list_line(ui, t("Shadow colour"), None, "shadow-colour", &[t("Black"), t("Own colour"), t("Accent colour"), t("Wallpaper colour")], fence.shadow_from as usize) {
+            fence.shadow_from = i as u8;
+            dirty = true;
+        }
+        if fence.shadow_from == 1 {
+            let [r, g, b] = fence.shadow_color;
+            let mut c = Color32::from_rgb(r, g, b);
+            if colour_line(ui, t("Colour"), "shadow-own-colour", &mut c, false) {
+                let [r, g, b, _] = c.to_srgba_unmultiplied();
+                fence.shadow_color = [r, g, b];
+                dirty = true;
+            }
+        }
+        let directions = [t("Below"), t("All round (glow)"), t("Below right"), t("Below left"), t("Above right"), t("Above left")];
+        if let Some(i) = list_line(ui, t("Shadow direction"), None, "shadow-direction", &directions, fence.shadow_dir as usize) {
+            fence.shadow_dir = i as u8;
+            dirty = true;
         }
     });
     dirty
