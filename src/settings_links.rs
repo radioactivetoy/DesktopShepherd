@@ -33,7 +33,7 @@ pub static LINKS: &[(&str, &str)] = &[
     ("Themes", "ms-settings:themes"),
     ("Lock screen", "ms-settings:lockscreen"),
     ("Taskbar", "ms-settings:taskbar"),
-    ("Start", "ms-settings:personalization-start"),
+    ("Start menu", "ms-settings:personalization-start"),
     ("Installed apps", "ms-settings:appsfeatures"),
     ("Default apps", "ms-settings:defaultapps"),
     ("Startup apps", "ms-settings:startupapps"),

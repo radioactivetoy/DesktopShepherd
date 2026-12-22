@@ -170,7 +170,7 @@ pub(super) fn header_options(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
         fence.title_align = i as u8;
         dirty = true;
     }
-    if let Some(i) = pick_row(ui, t("Weight"), &[t("Normal"), t("Bold"), t("Light")], fence.title_weight as usize, 60.0) {
+    if let Some(i) = pick_row(ui, t("Weight"), &[t("Normal"), t("Bold"), t("Thin")], fence.title_weight as usize, 60.0) {
         fence.title_weight = i as u8;
         dirty = true;
     }
