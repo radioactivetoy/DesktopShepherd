@@ -2046,9 +2046,11 @@ fn open_watch(d: &WatchKey) -> Option<[windows::Win32::Foundation::HANDLE; 2]> {
         FindCloseChangeNotification, FindFirstChangeNotificationW, FILE_NOTIFY_CHANGE, FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE,
         FILE_NOTIFY_CHANGE_SIZE,
     };
-    let one = |filter: u32| unsafe { FindFirstChangeNotificationW(&HSTRING::from(d.0.as_os_str()), BOOL(d.1 as i32), FILE_NOTIFY_CHANGE(filter)) }.ok().filter(|h| !h.is_invalid());
-    let names = one(FILE_NOTIFY_CHANGE_FILE_NAME.0 | FILE_NOTIFY_CHANGE_DIR_NAME.0)?;
-    let Some(content) = one(FILE_NOTIFY_CHANGE_SIZE.0 | FILE_NOTIFY_CHANGE_LAST_WRITE.0) else {
+    let one = |deep: bool, filter: u32| unsafe { FindFirstChangeNotificationW(&HSTRING::from(d.0.as_os_str()), BOOL(deep as i32), FILE_NOTIFY_CHANGE(filter)) }.ok().filter(|h| !h.is_invalid());
+    let names = one(d.1, FILE_NOTIFY_CHANGE_FILE_NAME.0 | FILE_NOTIFY_CHANGE_DIR_NAME.0)?;
+    // Never for the folders inside: somewhere in a big tree a program is always writing, and a smart
+    // box would read the whole tree every few seconds for it (its once-a-minute read is enough).
+    let Some(content) = one(false, FILE_NOTIFY_CHANGE_SIZE.0 | FILE_NOTIFY_CHANGE_LAST_WRITE.0) else {
         let _ = unsafe { FindCloseChangeNotification(names) };
         return None;
     };

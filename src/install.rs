@@ -78,7 +78,17 @@ fn is_running() -> bool {
 
 /// Starts the installed copy.
 fn start_installed(exe: &Path, dir: &Path) -> std::io::Result<()> {
-    std::process::Command::new(exe).current_dir(dir).env("DESKTOPSHEPHERD_INSTALLED", "1").spawn().map(|_| ())
+    use std::process::Stdio;
+    // No handles of the caller: a program that reads the silent setup's output (winget, a script)
+    // would otherwise wait for as long as the desktop runs.
+    std::process::Command::new(exe)
+        .current_dir(dir)
+        .env("DESKTOPSHEPHERD_INSTALLED", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
 }
 
 /// Starts the installed copy again after the setup stopped a running program and no message will
