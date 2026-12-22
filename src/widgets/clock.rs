@@ -303,7 +303,7 @@ impl DeskWidget for Clock {
                 let id = z.get("id").and_then(|v| v.as_str()).unwrap_or("");
                 let label = z.get("label").and_then(|v| v.as_str()).unwrap_or("").trim();
                 let shown = tz::list().iter().find(|x| x.key == id).map(|x| x.display.clone()).unwrap_or_else(|| id.to_string());
-                if ui.small_button(t("Remove")).clicked() {
+                if ui.button(t("Remove")).clicked() {
                     remove = Some(i);
                 }
                 ui.label(if label.is_empty() { shown } else { format!("{label}  ({shown})") });

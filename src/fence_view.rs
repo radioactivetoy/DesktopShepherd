@@ -965,8 +965,31 @@ fn text_color(fence: &Fence, f: f32) -> Color32 {
 /// Text rotated a quarter turn clockwise, centred in `strip`, read top to bottom
 /// (like the original's vertical titles and tabs).
 pub fn vertical_text(painter: &egui::Painter, strip: Rect, text: &str, font: FontId, color: Color32) {
-    let galley = painter.layout_no_wrap(text.to_string(), font, color);
+    // A name longer than its strip ends in "…" instead of being cut through a letter.
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width((strip.height() - 6.0).max(1.0));
+    let galley = painter.layout_job(job);
     vertical_galley(painter, strip, galley, color, Vec2::ZERO);
+}
+
+/// How tall each side tab is: at least the usual height and as tall as its name needs while they all
+/// fit in the strip; when they don't, short names keep what they need and the long ones share the rest.
+fn side_tab_heights(avail: f32, usual: f32, needs: &[f32]) -> Vec<f32> {
+    let n = needs.len().max(1) as f32;
+    let avail = avail.max(0.0);
+    let base = (avail / n).min(usual);
+    let mut h: Vec<f32> = needs.iter().map(|w| w.max(base)).collect();
+    if h.iter().sum::<f32>() > avail {
+        let mut order: Vec<usize> = (0..needs.len()).collect();
+        order.sort_by(|a, b| needs[*a].total_cmp(&needs[*b]));
+        let mut left = avail;
+        for (k, i) in order.iter().enumerate() {
+            let share = left / (needs.len() - k) as f32;
+            h[*i] = needs[*i].min(share);
+            left -= h[*i];
+        }
+    }
+    h
 }
 
 fn vertical_galley(painter: &egui::Painter, strip: Rect, galley: std::sync::Arc<egui::Galley>, color: Color32, nudge: Vec2) {
@@ -1151,12 +1174,27 @@ pub fn paint_tabs(painter: &egui::Painter, fence: &Fence, strip: Rect, names: &[
     } else {
         Vec::new()
     };
+    // Tabs along the side: the same idea, for the turned names (the short labels and letters fit anyway).
+    let heights: Vec<f32> = if fence.tab_pos == TabPos::Right {
+        let turned = !matches!(fence.side_tabs, 1 | 2);
+        let icon_h = if fence.tab_icons { 16.0 * scale } else { 0.0 };
+        let needs: Vec<f32> = names
+            .iter()
+            .map(|nm| if turned { painter.layout_no_wrap(nm.clone(), font.clone(), Color32::WHITE).size().x + icon_h + 14.0 * scale } else { 0.0 })
+            .collect();
+        if turned { side_tab_heights(strip.height(), 70.0 * scale, &needs) } else { vec![(strip.height() / n).min(70.0 * scale); names.len()] }
+    } else {
+        Vec::new()
+    };
     let mut x_acc = 0.0f32;
+    let mut y_acc = 0.0f32;
     for (i, name) in names.iter().enumerate() {
         let r = match fence.tab_pos {
             TabPos::Right => {
-                let h = (strip.height() / n).min(70.0 * scale);
-                Rect::from_min_size(Pos2::new(strip.min.x, strip.min.y + i as f32 * h), Vec2::new(strip.width(), h))
+                let h = heights.get(i).copied().unwrap_or(1.0);
+                let r = Rect::from_min_size(Pos2::new(strip.min.x, strip.min.y + y_acc), Vec2::new(strip.width(), h));
+                y_acc += h;
+                r
             }
             TabPos::Top => {
                 // Shaped tabs use the same side insets as the header's separator line (8), so the row
@@ -1382,6 +1420,22 @@ pub fn installed_fonts() -> &'static [&'static str] {
         let dir = fonts_dir();
         FONTS.iter().filter(|(n, f)| *n == "Segoe UI" || dir.join(f).exists()).map(|(n, _)| *n).collect()
     })
+}
+
+#[cfg(test)]
+mod side_tab_tests {
+    use super::side_tab_heights;
+
+    #[test]
+    fn a_long_name_gets_the_room_it_needs() {
+        // Room for all: the usual height, and more for the long name.
+        assert_eq!(side_tab_heights(400.0, 70.0, &[50.0, 95.0, 60.0]), [70.0, 95.0, 70.0]);
+        // Tight: the short names give up their spare room before the long one is shortened.
+        assert_eq!(side_tab_heights(210.0, 70.0, &[50.0, 95.0, 60.0]), [50.0, 95.0, 60.0]);
+        assert_eq!(side_tab_heights(170.0, 70.0, &[50.0, 95.0, 60.0]), [50.0, 60.0, 60.0]);
+        assert_eq!(side_tab_heights(-5.0, 70.0, &[50.0]), [0.0]);
+        assert!(side_tab_heights(100.0, 70.0, &[]).is_empty());
+    }
 }
 
 #[cfg(test)]

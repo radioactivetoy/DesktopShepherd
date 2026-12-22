@@ -384,7 +384,7 @@ impl DeskWidget for Quotes {
         let list_id = ui.make_persistent_id("quotes-symbols");
         let moved = crate::reorder::rows(ui, list_id, syms.len(), |ui, i| {
             let (sym, name) = &syms[i];
-            if ui.small_button(t("Remove")).clicked() {
+            if ui.button(t("Remove")).clicked() {
                 remove = Some(i);
             }
             ui.label(if name.is_empty() { sym.clone() } else { format!("{name}  ({sym})") });

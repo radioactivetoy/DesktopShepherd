@@ -1,15 +1,15 @@
-# Status (2.0.0, 2026-12-22)
+# Status (2.0.1, 2026-12-23)
 
-Current version: **2.0.0** (what changed: `docs/release-notes/v2.0.0.md`). It collects a full review of 1.0.32: fixes in
+Current version: **2.0.1** (`docs/release-notes/v2.0.1.md`): stronger drop shadows (`shadow.rs`), full names on side tabs
+(`fence_view::side_tab_heights`), even button sizes in the widget settings. 2.0.0 (`docs/release-notes/v2.0.0.md`) collects a full review of 1.0.32: fixes in
 saving, setup, drawing and sync; Settings, Personalize and menus reorganized; every widget reworked; the box edge drawn by
 its own shader (`edge.rs`) with inner glow and mouse light; copy / paste / save a look, redo, clickable folder paths. Tried by the
-owner on a laptop, build by build. Not tried live: sync between two PCs, the picture frame's new formats, and real frosted
-glass (`frost.rs`, a trial, off by default) over a real picture. Left out by the owner's choice: the review's CPU and memory ideas.
+owner, build by build, also the sync fix, the picture frame and real frosted glass (`frost.rs`, a trial, off by default) over a
+picture. Left out by the owner's choice: the review's CPU and memory ideas.
 Known limits: the desktop reader thread reads folder boxes on network drives itself; the System monitor shows no
 graphics-card use; Ctrl+Y doesn't cover deleted boxes or tasks. Pull requests are checked by `.github/workflows/checks.yml`
 (clippy, tests, known security notices). `tools/compare_versions.ps1` compares memory and CPU of two versions.
-Released 2026-12-22; the README pictures were retaken the same day (`tools/pictures/`).
-Known flaw: tabs on the side are at most 70 points long, so a longer name ("Spreadsheets") is cut (`paint_tabs`, `TabPos::Right`).
+2.0.0 was released 2026-12-22; the README pictures were retaken the same day (`tools/pictures/`).
 
 The notes below were written version by version, oldest facts included.
 
