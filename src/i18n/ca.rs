@@ -351,7 +351,6 @@ pub(super) static CA: &[(&str, &str)] = &[
     ("Weather", "Temps"),
     ("Calendar", "Calendari"),
     ("To-do list", "Llista de tasques"),
-    ("Agenda (online calendars)", "Agenda (calendaris en línia)"),
     ("Picture frame", "Marc de fotos"),
     ("Search box", "Quadre de cerca"),
     ("Graphite", "Grafit"),

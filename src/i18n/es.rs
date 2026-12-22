@@ -351,7 +351,6 @@ pub(super) static ES: &[(&str, &str)] = &[
     ("Weather", "Tiempo"),
     ("Calendar", "Calendario"),
     ("To-do list", "Lista de tareas"),
-    ("Agenda (online calendars)", "Agenda (calendarios en línea)"),
     ("Picture frame", "Marco de fotos"),
     ("Search box", "Cuadro de búsqueda"),
     ("Graphite", "Grafito"),
