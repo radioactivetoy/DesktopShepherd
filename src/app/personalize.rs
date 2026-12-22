@@ -173,6 +173,35 @@ fn place_beside(bx: [i32; 4], size: [i32; 2], areas: &[[i32; 4]], gap: i32) -> O
     }
 }
 
+/// Every box's look as it is now, kept before giving one look to all boxes.
+fn looks_of(fences: &[Fence]) -> Vec<(u64, Fence)> {
+    fences
+        .iter()
+        .map(|f| {
+            let mut look = Fence::default();
+            look.copy_look_from(f);
+            (f.id, look)
+        })
+        .collect()
+}
+
+/// Puts back the looks kept by `looks_of`, and nothing but the looks; boxes made or deleted since
+/// are left alone. Box `skip` (the one in the window, which Cancel puts back itself) too. True when
+/// a box changed.
+fn restore_looks(fences: &mut [Fence], looks: &[(u64, Fence)], skip: u64) -> bool {
+    let mut changed = false;
+    for f in fences.iter_mut().filter(|f| f.id != skip) {
+        let Some((_, look)) = looks.iter().find(|(id, _)| *id == f.id) else { continue };
+        let mut back = f.clone();
+        back.copy_look_from(look);
+        if serde_json::to_value(&back).ok() != serde_json::to_value(&*f).ok() {
+            *f = back;
+            changed = true;
+        }
+    }
+    changed
+}
+
 /// How long (seconds) the first Esc, after changes, waits for a second one.
 const ESC_ASK_SECS: f64 = 6.0;
 
@@ -203,7 +232,7 @@ pub(super) enum PTab {
 
 /// The Looks page of the Personalize window: pick a built-in or saved look for this box, save the current one under a
 /// name, delete one of the person's own. Returns true if the box's look changed or presets changed.
-fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::model::LookPreset>, actions: &mut Vec<Act>, settings: &mut crate::model::Settings) -> bool {
+fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::model::LookPreset>, actions: &mut Vec<Act>, settings: &mut crate::model::Settings, ask_all: &mut bool) -> bool {
     use crate::model::{builtin_look_presets, LookPreset, MAX_LOOK_PRESETS};
     let mut dirty = false;
     let builtin = builtin_look_presets();
@@ -328,6 +357,7 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
         };
         cards(ui);
     if let Some(i) = picked {
+        *ask_all = false;
         apply_look_entry(fence, &builtin, presets, i, settings.look_keep_title_icon, settings.look_keep_title_pos);
         sel = Some(i);
         base = Some(i);
@@ -391,8 +421,13 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
             dirty = true;
         }
         ui.add_space(8.0);
-        if ui.button(t("Apply this look to all boxes")).on_hover_text(t("Gives every other box the look of this one")).clicked() {
-            actions.push(Act::ApplyLookToAll(fence.id));
+        // Changes every box, so it asks first.
+        let label = if *ask_all { t("Really give it to every box?") } else { t("Apply this look to all boxes…") };
+        if ui.button(label).on_hover_text(t("Gives every other box the look of this one")).clicked() {
+            if *ask_all {
+                actions.push(Act::ApplyLookToAll(fence.id));
+            }
+            *ask_all = !*ask_all;
         }
     });
     }
@@ -452,6 +487,7 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
             }
         });
     }
+    ui.label(egui::RichText::new(t("Applying to all boxes asks first, and Cancel undoes it.")).size(12.0).color(crate::theme::faint()));
     ui.data_mut(|d| {
         match sel {
             Some(s) => d.insert_temp(sel_id, s),
@@ -919,6 +955,8 @@ impl DeskApp {
                 self.personalize_before = self.layout.fences.iter().find(|f| f.id == id).cloned();
                 self.personalize_before_looks = Some((self.layout.look_presets.clone(), self.layout.settings.default_look.clone(), self.layout.settings.default_look_name.clone()));
                 self.personalize_touched.clear();
+                self.personalize_before_all.clear();
+                self.personalize_ask_all = false;
             }
             let mut close = false;
             let mut cancel = false;
@@ -938,6 +976,8 @@ impl DeskApp {
             let mut resize = false;
             let default_rules = settings.categories.clone();
             let touched = &mut self.personalize_touched;
+            let before_all = &self.personalize_before_all;
+            let ask_all = &mut self.personalize_ask_all;
             hosts.panel(PERSONALIZE_PANEL, crate::host::PanelKind::Settings, "Personalize", rect_px, false, force, |pctx| {
                 // The window's close button keeps the changes (like Done); Esc cancels them.
                 if pctx.input(|i| i.viewport().close_requested()) {
@@ -950,7 +990,8 @@ impl DeskApp {
                 let armed = pctx.data(|d| d.get_temp::<f64>(armed_id)).is_some_and(|t| now - t < ESC_ASK_SECS);
                 if pctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                     let changed = fences.iter().find(|f| f.id == id).zip(before_box).is_some_and(|(f, b)| cancel_would_change(f, b, touched))
-                        || serde_json::to_value((&*presets, &settings.default_look, &settings.default_look_name)).ok() != before_looks;
+                        || serde_json::to_value((&*presets, &settings.default_look, &settings.default_look_name)).ok() != before_looks
+                        || restore_looks(&mut fences.clone(), before_all, id);
                     if changed && !armed {
                         pctx.data_mut(|d| d.insert_temp(armed_id, now));
                         pctx.request_repaint_after(std::time::Duration::from_secs_f64(ESC_ASK_SECS + 0.2));
@@ -1038,7 +1079,7 @@ impl DeskApp {
                             }
                             (PTab::Looks, _, _) => {
                                 ui.spacing_mut().item_spacing.y = 8.0;
-                                dirty |= presets_row(ui, fence, presets, actions, settings);
+                                dirty |= presets_row(ui, fence, presets, actions, settings, ask_all);
                             }
                             (PTab::Kinds, _, _) if kind_tab_ok => {
                                 ui.spacing_mut().item_spacing.y = 8.0;
@@ -1137,6 +1178,10 @@ impl DeskApp {
                 });
             });
             self.personalize_tab = tab;
+            // The boxes' looks before the first "give it to all" (which runs after this window).
+            if self.personalize_before_all.is_empty() && self.actions.iter().any(|a| matches!(a, Act::ApplyLookToAll(_))) {
+                self.personalize_before_all = looks_of(&self.layout.fences);
+            }
             if std::mem::take(&mut self.focus_personalize) {
                 hosts.apply(PERSONALIZE_PANEL, &ViewportCommand::Focus);
             }
@@ -1157,6 +1202,8 @@ impl DeskApp {
                     self.layout.settings.default_look_name = default_name;
                     dirty = true;
                 }
+                // And the other boxes, if the look was given to all of them.
+                dirty |= restore_looks(&mut self.layout.fences, &self.personalize_before_all, id);
                 close = true;
             }
             if close {
@@ -1164,6 +1211,8 @@ impl DeskApp {
                 self.personalize = None;
                 self.personalize_before = None;
                 self.personalize_before_looks = None;
+                self.personalize_before_all.clear();
+                self.personalize_ask_all = false;
             }
             self.hosts = Some(hosts);
             if resize {
@@ -1189,6 +1238,21 @@ mod cancel_tests {
 
     fn widget_box() -> Fence {
         Fence { widget: Some(WidgetConfig { kind: "timer".into(), data: json!({ "len": 5, "end": 0 }) }), ..Fence::default() }
+    }
+
+    #[test]
+    fn cancel_puts_every_box_look_back_and_nothing_else() {
+        let a = Fence { id: 1, corner: 2.0, ..Fence::default() };
+        let b = Fence { id: 2, corner: 4.0, color: [9, 9, 9], ..Fence::default() };
+        let gone = Fence { id: 3, ..Fence::default() };
+        let before = super::looks_of(&[a.clone(), b.clone(), gone]);
+        // The look went to all boxes; box 2 was also moved, and box 4 made meanwhile.
+        let new = Fence { id: 4, corner: 20.0, ..Fence::default() };
+        let mut now = vec![a.clone(), Fence { corner: 2.0, color: a.color, rect: [1.0, 2.0, 3.0, 4.0], ..b.clone() }, new];
+        assert!(super::restore_looks(&mut now, &before, 1));
+        assert_eq!((now[1].corner, now[1].color, now[1].rect), (4.0, [9, 9, 9], [1.0, 2.0, 3.0, 4.0]));
+        assert_eq!((now.len(), now[2].corner), (3, 20.0));
+        assert!(!super::restore_looks(&mut now, &before, 1));
     }
 
     #[test]
