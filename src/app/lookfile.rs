@@ -247,8 +247,8 @@ mod tests {
     fn every_look_option_of_the_pages_goes_in_the_file() {
         // Not part of a saved look (`copy_look_from` leaves them), and the picture's path.
         let not_carried = ["bg_image", "view", "group_by", "previews", "no_widget_icon"];
-        for (_, main, more) in super::super::personalize::PAGE_FIELDS {
-            for key in main.iter().chain(more.iter()) {
+        for (_, fields) in super::super::personalize::PAGE_FIELDS {
+            for key in fields.iter() {
                 assert!(LOOK_KEYS.contains(key) || not_carried.contains(key), "{key} is missing from LOOK_KEYS");
             }
         }

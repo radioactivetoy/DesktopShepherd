@@ -1004,7 +1004,7 @@ impl LookPreset {
 }
 
 /// The looks that come with the program (not saved in the layout, can't be deleted).
-pub const BUILTIN_LOOK_NAMES: [&str; 18] = [
+pub const BUILTIN_LOOK_NAMES: [&str; 26] = [
     "Glass",
     "Solid dark",
     "Minimal",
@@ -1023,6 +1023,14 @@ pub const BUILTIN_LOOK_NAMES: [&str; 18] = [
     "Neon edge",
     "Soft well",
     "Kraft paper",
+    "Midnight",
+    "Rose gold",
+    "Aurora",
+    "Ember",
+    "Graphite",
+    "Pearl",
+    "Lavender",
+    "Sea glass",
 ];
 
 pub fn builtin_look_presets() -> Vec<LookPreset> {
@@ -1217,9 +1225,176 @@ pub fn builtin_look_presets() -> Vec<LookPreset> {
         text_color: [44, 30, 18],
         text_shadow: false,
         text_mode: 2,
+        ..base.clone()
+    };
+    // Eight quiet looks made with the inner light, two-colour borders, soft coloured shadows and the
+    // light that follows the mouse. Like the four above, each fixes its text colour.
+    // Deep navy with a hairline that runs from silver to blue.
+    let midnight = Fence {
+        color: [12, 20, 40],
+        alpha: 225,
+        blur: 20,
+        corner: 14.0,
+        border_color: [190, 208, 240, 150],
+        border_gradient: Some([60, 96, 170]),
+        border_width: 1.0,
+        gradient: Some(Gradient { color2: [28, 44, 84], alpha2: 110, angle: 0, wallpaper: false }),
+        inner_glow: 1,
+        inner_glow_color: Some([120, 160, 235]),
+        inner_glow_size: 60,
+        inner_glow_strength: 22,
+        shadow: true,
+        shadow_size: 170,
+        shadow_strength: 110,
+        mouse_light: true,
+        text_mode: 1,
+        ..base.clone()
+    };
+    // Dark plum with a thin rose-gold line and a breath of warm light.
+    let rose_gold = Fence {
+        color: [38, 28, 34],
+        alpha: 230,
+        blur: 16,
+        corner: 16.0,
+        border_color: [240, 198, 178, 210],
+        border_gradient: Some([170, 112, 104]),
+        border_width: 1.0,
+        inner_glow: 1,
+        inner_glow_color: Some([232, 176, 160]),
+        inner_glow_size: 55,
+        inner_glow_strength: 20,
+        shadow: true,
+        shadow_size: 160,
+        shadow_strength: 100,
+        header_style: 2,
+        mouse_light: true,
+        text_color: [246, 232, 226],
+        text_mode: 1,
+        ..base.clone()
+    };
+    // Dark teal fading to violet; the border and the light inside follow the same colours.
+    let aurora = Fence {
+        color: [10, 38, 44],
+        alpha: 225,
+        blur: 20,
+        corner: 18.0,
+        border_color: [94, 234, 200, 190],
+        border_gradient: Some([150, 110, 240]),
+        border_width: 1.0,
+        gradient: Some(Gradient { color2: [44, 28, 84], alpha2: 215, angle: 2, wallpaper: false }),
+        inner_glow: 1,
+        inner_glow_size: 80,
+        inner_glow_strength: 32,
+        shadow: true,
+        shadow_size: 170,
+        shadow_strength: 100,
+        text_mode: 1,
+        ..base.clone()
+    };
+    // Warm near-black with the glow of embers rising from below.
+    let ember = Fence {
+        color: [26, 18, 16],
+        alpha: 235,
+        blur: 10,
+        corner: 12.0,
+        border_color: [255, 196, 120, 130],
+        border_gradient: Some([226, 84, 40]),
+        border_width: 1.0,
+        gradient: Some(Gradient { color2: [74, 32, 20], alpha2: 95, angle: 0, wallpaper: false }),
+        inner_glow: 1,
+        inner_glow_size: 55,
+        inner_glow_strength: 25,
+        shadow: true,
+        shadow_size: 150,
+        shadow_strength: 100,
+        mouse_light: true,
+        text_color: [250, 236, 224],
+        text_mode: 1,
+        ..base.clone()
+    };
+    // Neutral dark grey with a very fine grain; grey icons that take their colours under the mouse.
+    let graphite = Fence {
+        color: [34, 35, 38],
+        alpha: 235,
+        blur: 12,
+        corner: 10.0,
+        border_color: [255, 255, 255, 38],
+        border_width: 1.0,
+        texture: true,
+        texture_strength: 14,
+        inner_glow: 1,
+        inner_glow_color: Some([255, 255, 255]),
+        inner_glow_size: 45,
+        inner_glow_strength: 10,
+        shadow: true,
+        shadow_size: 170,
+        shadow_strength: 120,
+        calm_icons: true,
+        tab_style: 2,
+        text_mode: 1,
+        ..base.clone()
+    };
+    // Warm white with a hairline and a soft shadow, dark text.
+    let pearl = Fence {
+        color: [248, 246, 242],
+        alpha: 238,
+        blur: 20,
+        corner: 16.0,
+        border_color: [255, 255, 255, 255],
+        border_gradient: Some([206, 198, 188]),
+        border_width: 1.0,
+        inner_glow: 2,
+        inner_glow_size: 45,
+        inner_glow_strength: 7,
+        shadow: true,
+        shadow_size: 190,
+        shadow_strength: 80,
+        text_color: [48, 46, 44],
+        text_shadow: false,
+        text_mode: 2,
+        ..base.clone()
+    };
+    // Pale lavender with a light inner edge, dark text.
+    let lavender = Fence {
+        color: [218, 210, 240],
+        alpha: 236,
+        blur: 24,
+        corner: 18.0,
+        border_color: [255, 255, 255, 230],
+        border_gradient: Some([164, 146, 214]),
+        border_width: 1.0,
+        inner_glow: 1,
+        inner_glow_color: Some([255, 255, 255]),
+        inner_glow_size: 50,
+        inner_glow_strength: 55,
+        shadow: true,
+        shadow_size: 180,
+        shadow_strength: 80,
+        text_color: [48, 40, 72],
+        text_shadow: false,
+        text_mode: 2,
+        ..base.clone()
+    };
+    // Green-blue glass with a cut-glass edge.
+    let sea_glass = Fence {
+        color: [18, 62, 66],
+        alpha: 205,
+        blur: 30,
+        corner: 20.0,
+        border_color: [214, 255, 246, 255],
+        border_style: 4,
+        border_width: 1.0,
+        gradient: Some(Gradient { color2: [12, 44, 62], alpha2: 170, angle: 0, wallpaper: false }),
+        inner_glow: 1,
+        inner_glow_color: Some([140, 232, 214]),
+        inner_glow_size: 65,
+        inner_glow_strength: 20,
+        mouse_light: true,
+        text_color: [236, 250, 247],
+        text_mode: 1,
         ..base
     };
-    [glass, solid_dark, minimal, light_frost, accent, paper, neon, soft_shadow, wallpaper, blueprint, glow_edge, dark_card, acrylic, bright_edge, frosted, neon_edge, soft_well, kraft_paper]
+    [glass, solid_dark, minimal, light_frost, accent, paper, neon, soft_shadow, wallpaper, blueprint, glow_edge, dark_card, acrylic, bright_edge, frosted, neon_edge, soft_well, kraft_paper, midnight, rose_gold, aurora, ember, graphite, pearl, lavender, sea_glass]
         .into_iter()
         .zip(BUILTIN_LOOK_NAMES)
         .map(|(f, n)| LookPreset::from_fence(n, &f))
@@ -2367,8 +2542,8 @@ mod move_tests {
             let l = c.map(|v| if v / 255.0 <= 0.04045 { v / 255.0 / 12.92 } else { ((v / 255.0 + 0.055) / 1.055).powf(2.4) });
             0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2]
         };
-        for name in ["Frosted", "Neon edge", "Soft well", "Kraft paper"] {
-            let look = builtin_look_presets().into_iter().find(|p| p.name == name).expect("look").look;
+        for name in &BUILTIN_LOOK_NAMES[14..] {
+            let look = builtin_look_presets().into_iter().find(|p| p.name == *name).expect("look").look;
             // Text mode 1: the box's own (light) colour. 2: dark ink.
             let ink = if look.text_mode == 2 { [20.0; 3] } else { look.text_color.map(f32::from) };
             let a = look.alpha as f32 / 255.0;

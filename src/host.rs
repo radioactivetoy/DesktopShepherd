@@ -630,6 +630,8 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
 struct Glass {
     _target: DesktopWindowTarget,
     container: ContainerVisual,
+    /// Holds the backdrop and the tint and is cut to the box's shape.
+    pane: ContainerVisual,
     backdrop: SpriteVisual,
     tint: SpriteVisual,
     tint_brush: CompositionColorBrush,
@@ -640,13 +642,22 @@ struct Glass {
     /// rounded-rectangle clip has a single radius for all four corners. Made the first time it is
     /// needed; `quad_mode` says which of the two ways the glass is drawn now.
     quads: Option<[Quad; 4]>,
-    /// The clip of `container` for the one-radius way (put back when leaving quad mode).
+    /// The clip of `container` for the one-radius way (put back when leaving quad mode), and its
+    /// shape. It cuts the contents a little outside the box's corners: the box paints its own smooth
+    /// corners, and a second cut along the same curve thinned the border there and made it rough.
     clip: CompositionGeometricClip,
+    outer: CompositionRoundedRectangleGeometry,
     quad_mode: bool,
     /// Windows' own blur brush (put back when frosted glass is switched off), and the box's own
     /// frosted glass brush (see frost.rs).
     plain: CompositionBackdropBrush,
     frost: Option<CompositionEffectBrush>,
+}
+
+/// The corner radius of the cut round the contents of a box whose corners have radius `r` (pixels): 4 less, which
+/// lies 1.7 pixels outside the box's own curve at 45 degrees, clear of its smoothed edge.
+fn outer_radius(r: f32) -> f32 {
+    (r - 4.0).max(0.0)
 }
 
 /// One quadrant of the glass of a box with different corner radii (see `Glass::quads`).
@@ -687,6 +698,8 @@ impl Glass {
         let (blur, shown) = if frost.is_some() { (1.0, true) } else { (blur.clamp(0.0, 1.0), blur > 0.0) };
         let size = Vector2 { X: w, Y: h };
         self.container.SetSize(size)?;
+        self.pane.SetSize(size)?;
+        self.outer.SetSize(size)?;
         self.backdrop.SetSize(size)?;
         self.tint.SetSize(size)?;
         self.content.SetSize(Vector2 { X: w, Y: window_h })?;
@@ -765,6 +778,8 @@ impl Glass {
                     self.quad_mode = false;
                 }
                 self.geo.SetCornerRadius(Vector2 { X: radii[0], Y: radii[0] })?;
+                let r = outer_radius(radii[0]);
+                self.outer.SetCornerRadius(Vector2 { X: r, Y: r })?;
                 self.tint_brush.SetColor(tint)?;
                 match frost {
                     Some(f) => self.backdrop.SetBrush(f)?,
@@ -1121,16 +1136,23 @@ impl HostSystem {
             v.SetSize(size)?;
         }
         container.SetSize(size)?;
+        let pane = c.CreateContainerVisual()?;
+        pane.SetSize(size)?;
+        let glass = pane.Children()?;
+        glass.InsertAtTop(&backdrop)?;
+        glass.InsertAtTop(&tint)?;
         let kids = container.Children()?;
-        kids.InsertAtTop(&backdrop)?;
-        kids.InsertAtTop(&tint)?;
+        kids.InsertAtTop(&pane)?;
         kids.InsertAtTop(&content)?;
         let geo = c.CreateRoundedRectangleGeometry()?;
         geo.SetSize(size)?;
-        let clip = c.CreateGeometricClipWithGeometry(&geo)?;
+        pane.SetClip(&c.CreateGeometricClipWithGeometry(&geo)?)?;
+        let outer = c.CreateRoundedRectangleGeometry()?;
+        outer.SetSize(size)?;
+        let clip = c.CreateGeometricClipWithGeometry(&outer)?;
         container.SetClip(&clip)?;
         target.SetRoot(&container)?;
-        Ok((swapchain, Glass { _target: target, container, backdrop, tint, tint_brush, content, geo, quads: None, clip, quad_mode: false, plain, frost: None }))
+        Ok((swapchain, Glass { _target: target, container, pane, backdrop, tint, tint_brush, content, geo, quads: None, clip, outer, quad_mode: false, plain, frost: None }))
     }
 
     /// Boxes have Windows' frosted glass (false = no-glass fallback: solid backgrounds).

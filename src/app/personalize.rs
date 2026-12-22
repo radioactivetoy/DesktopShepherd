@@ -571,52 +571,41 @@ fn page_head(ui: &mut egui::Ui, title: &str, sub: Option<&str>) {
     }
 }
 
-/// The "More options" card of a page: whether it is open, and whether something in it is not as
-/// the default look has it.
-#[derive(Clone, Copy)]
-struct More {
-    open: bool,
-    changed: bool,
-}
-
-/// The card with a page's less used options, closed until its line is clicked; it opens in place.
-fn more_card(ui: &mut egui::Ui, listed: &str, more: &mut More, add: impl FnOnce(&mut egui::Ui)) {
-    ui_kit::section(ui, |ui| {
-        let title = if more.changed { format!("{} · {}", t("More options"), t("changed")) } else { t("More options").to_string() };
-        let mark = if more.open { icon::UP } else { icon::DOWN };
-        let line = ui_kit::fit_row(ui, &title, Some(listed), 24.0, |ui| {
-            ui.label(egui::RichText::new(mark.to_string()).size(13.0).color(crate::theme::soft()));
-        });
-        if ui.interact(line, ui.id().with("more-options"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).clicked() {
-            more.open = !more.open;
-        }
-        if more.open {
-            add(ui);
-        }
-    });
+/// A named group of a page: a small heading and one card. A line that only matters while another is
+/// on (the size of a shadow, say) is shown right under it and only then, so there is nothing greyed
+/// out and nothing hidden behind a "more".
+fn group(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
+    ui_kit::group_heading(ui, title);
+    ui_kit::section(ui, add);
 }
 
 // ---- Which option belongs to which page ------------------------------------------------------------
 
-/// The options of each page that has a "Reset this page", by their names in the saved layout: the
-/// ones always shown, and the ones under "More options". Every option of a look is on exactly one
-/// page or in `NOT_ON_A_PAGE` (a test checks it).
-pub(super) const PAGE_FIELDS: &[(PTab, &[&str], &[&str])] = &[
-    (PTab::Colour, &["color", "alpha", "wallpaper_tint", "blur", "frost", "frost_blur", "frost_colour", "bg_image", "bg_dim", "bg_blur"], &["blur_bright", "blur_gray", "gradient", "texture", "texture_strength"]),
+/// The options of each page that has a "Reset this page", by their names in the saved layout.
+/// Every option of a look is on exactly one page or in `NOT_ON_A_PAGE` (a test checks it).
+pub(super) const PAGE_FIELDS: &[(PTab, &[&str])] = &[
+    (
+        PTab::Colour,
+        &["color", "alpha", "wallpaper_tint", "gradient", "blur", "frost", "frost_blur", "frost_colour", "blur_bright", "blur_gray", "bg_image", "bg_dim", "bg_blur", "texture", "texture_strength"],
+    ),
     (
         PTab::Shape,
-        &["corner", "border_width", "border_style", "border_color", "shadow", "raised", "inner_glow", "inner_glow_size", "inner_glow_strength"],
-        &["square_corners", "wallpaper_border", "border_gradient", "shadow_size", "shadow_strength", "shadow_from", "shadow_color", "shadow_dir", "inner_glow_color"],
+        &[
+            "corner", "square_corners", "raised", "border_width", "border_style", "border_color", "wallpaper_border", "border_gradient", "shadow", "shadow_size", "shadow_strength", "shadow_from",
+            "shadow_color", "shadow_dir", "inner_glow", "inner_glow_size", "inner_glow_strength", "inner_glow_color",
+        ],
     ),
     (
         PTab::Title,
-        &["title_pos", "title_size", "tab_pos", "tab_style"],
-        &["side_tabs", "tab_align", "tab_icons", "tabs_in_title", "group_dots", "header_style", "title_align", "title_weight", "title_color", "title_icon", "title_caps", "no_widget_icon", "show_count"],
+        &[
+            "title_pos", "title_size", "title_weight", "title_align", "title_color", "title_icon", "title_caps", "header_style", "no_widget_icon", "show_count", "tab_pos", "tab_style", "side_tabs",
+            "tab_align", "tab_icons", "tabs_in_title", "group_dots",
+        ],
     ),
-    (PTab::Text, &["text_color", "text_mode", "text_shadow", "caption_size", "font", "show_captions"], &["name_color", "name_alpha", "caption_lines", "caption_pos", "name_backing"]),
-    (PTab::Icons, &["view", "group_by", "icon_size", "icon_spacing", "previews", "icon_tint", "icon_tint_color"], &["sel_color"]),
-    (PTab::Hover, &["accent_border", "border_hover_color", "hover_glow", "mouse_light", "hover_lift", "hover_zoom", "calm_icons", "title_on_hover"], &["item_hover", "title_hover_pill"]),
-    (PTab::Evening, &["night_dim"], &[]),
+    (PTab::Text, &["text_color", "text_mode", "text_shadow", "caption_size", "font", "show_captions", "name_color", "name_alpha", "caption_lines", "caption_pos", "name_backing"]),
+    (PTab::Icons, &["view", "group_by", "icon_size", "icon_spacing", "previews", "icon_tint", "icon_tint_color", "sel_color"]),
+    (PTab::Hover, &["accent_border", "border_hover_color", "hover_glow", "mouse_light", "hover_lift", "hover_zoom", "calm_icons", "title_on_hover", "item_hover", "title_hover_pill"]),
+    (PTab::Evening, &["night_dim"]),
 ];
 
 /// What a saved look also carries but no page resets: the box itself (its name is not part of a
@@ -628,8 +617,8 @@ const NOT_ON_A_PAGE: &[&str] = &[
     "overflow", "hotkey", "categories", "kind_tabs", "open_in_explorer", "hide_when_empty", "wall_blur", "day_look", "before_group",
 ];
 
-fn page_fields(tab: PTab) -> Option<(&'static [&'static str], &'static [&'static str])> {
-    PAGE_FIELDS.iter().find(|p| p.0 == tab).map(|p| (p.1, p.2))
+fn page_fields(tab: PTab) -> Option<&'static [&'static str]> {
+    PAGE_FIELDS.iter().find(|p| p.0 == tab).map(|p| p.1)
 }
 
 /// Box `f` with the options of page `tab`, and only those, as the default look has them (the
@@ -641,9 +630,9 @@ fn page_reset(f: &Fence, tab: PTab, settings: &crate::model::Settings) -> Fence 
     if let Some(look) = &settings.default_look {
         base.copy_look_from(look);
     }
-    let (Some((main, more)), Ok(mut now), Ok(base)) = (page_fields(tab), serde_json::to_value(f), serde_json::to_value(&base)) else { return f.clone() };
+    let (Some(fields), Ok(mut now), Ok(base)) = (page_fields(tab), serde_json::to_value(f), serde_json::to_value(&base)) else { return f.clone() };
     let Some(object) = now.as_object_mut() else { return f.clone() };
-    for key in main.iter().chain(more) {
+    for key in fields {
         let kept = (settings.default_look.is_none() && matches!(*key, "bg_image" | "bg_dim" | "bg_blur"))
             || (settings.look_keep_title_icon && *key == "title_icon")
             || (settings.look_keep_title_pos && matches!(*key, "title_pos" | "title_align" | "title_on_hover"));
@@ -660,16 +649,9 @@ fn page_reset(f: &Fence, tab: PTab, settings: &crate::model::Settings) -> Fence 
 
 /// Whether "Reset this page" would change anything on page `tab`.
 fn page_changed(f: &Fence, tab: PTab, settings: &crate::model::Settings) -> bool {
-    let Some((main, more)) = page_fields(tab) else { return false };
+    let Some(fields) = page_fields(tab) else { return false };
     let (Ok(now), Ok(reset)) = (serde_json::to_value(f), serde_json::to_value(page_reset(f, tab, settings))) else { return false };
-    main.iter().chain(more).any(|k| now.get(*k) != reset.get(*k))
-}
-
-/// Whether something under the page's "More options" is not as "Reset this page" would leave it.
-fn more_changed(f: &Fence, tab: PTab, settings: &crate::model::Settings) -> bool {
-    let Some((_, more)) = page_fields(tab) else { return false };
-    let (Ok(now), Ok(reset)) = (serde_json::to_value(f), serde_json::to_value(page_reset(f, tab, settings))) else { return false };
-    more.iter().any(|k| now.get(*k) != reset.get(*k))
+    fields.iter().any(|k| now.get(*k) != reset.get(*k))
 }
 
 /// The width of a button showing `text`.
@@ -754,14 +736,14 @@ fn button_line(ui: &mut egui::Ui, text: &str) -> bool {
 // ---- The pages -------------------------------------------------------------------------------------
 
 /// Personalize > Background: colour, opacity, blur, picture, colour fade and grain.
-fn tab_colour(ui: &mut egui::Ui, fence: &mut Fence, more: &mut More) -> bool {
+fn tab_colour(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
     let mut dirty = false;
     if let Some(p) = crate::boxpic::take_picked(fence.id) {
         fence.bg_image = Some(p);
         dirty = true;
     }
     page_head(ui, t("Background"), None);
-    ui_kit::section(ui, |ui| {
+    group(ui, t("Colour"), |ui| {
         // While the colour comes from the wallpaper the swatches are not used, so they are shown
         // dimmed and a swatch click turns the switch off.
         let from_wallpaper = fence.wallpaper_tint;
@@ -818,22 +800,16 @@ fn tab_colour(ui: &mut egui::Ui, fence: &mut Fence, more: &mut More) -> bool {
         dirty |= switch_line(ui, t("Colour from the wallpaper"), None, &mut fence.wallpaper_tint);
         let alpha_pct = format!("{}%", (fence.alpha as f32 / 2.55).round());
         dirty |= slider_line(ui, t("Opacity"), None, alpha_pct, |ui| ui.add(egui::Slider::new(&mut fence.alpha, 0..=255).show_value(false)));
-        // Blur in percent; the last notch is the frosted look (a steady blurred copy of the wallpaper).
-        let blur_txt = format!("{}%", fence.blur as u32 * 100 / crate::model::MAX_BLUR as u32);
-        ui.add_enabled_ui(!(fence.frost && fence.frost_shown), |ui| {
-            dirty |= slider_line(ui, t("Blur"), None, blur_txt, |ui| ui.add(egui::Slider::new(&mut fence.blur, 0..=crate::model::MAX_BLUR).show_value(false)));
-        });
-        dirty |= switch_line(ui, t("Real frosted glass (trial)"), None, &mut fence.frost);
-        if fence.frost {
-            let strength = format!("{}", fence.frost_blur);
-            dirty |= slider_line(ui, t("Blur strength"), Some(t("Added on top of Windows' own blur.")), strength, |ui| ui.add(egui::Slider::new(&mut fence.frost_blur, 0..=crate::model::MAX_FROST_BLUR).show_value(false)));
-            let colour = format!("{}%", fence.frost_colour);
-            dirty |= slider_line(ui, t("Colour intensity"), None, colour, |ui| ui.add(egui::Slider::new(&mut fence.frost_colour, 0..=200).show_value(false)));
-        }
-        dirty |= picture_options(ui, fence);
+        dirty |= colour_fade(ui, fence);
     });
-    more_card(ui, t("Frosted (still picture), brightness, greyer background, colour fade, grain"), more, |ui| {
-        dirty |= background_more(ui, fence);
+    group(ui, t("Blur"), |ui| dirty |= blur_options(ui, fence));
+    group(ui, t("Picture and grain"), |ui| {
+        dirty |= picture_options(ui, fence);
+        dirty |= switch_line(ui, t("Grain texture"), None, &mut fence.texture);
+        if fence.texture {
+            let pct = format!("{}%", fence.texture_strength);
+            dirty |= slider_line(ui, t("Grain strength"), None, pct, |ui| ui.add(egui::Slider::new(&mut fence.texture_strength, 0..=100).show_value(false)));
+        }
     });
     dirty
 }
@@ -862,14 +838,17 @@ fn picture_options(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
     dirty
 }
 
-/// Background > More options.
-fn background_more(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
+/// Background > Blur: Windows' own blur, the still picture of the wallpaper, real frosted glass.
+fn blur_options(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
     let mut dirty = false;
     // The frosted look is the Blur slider at its end; switching it off goes back to the Blur there was.
     let was_id = egui::Id::new(("blur-before-frosted", fence.id));
     let mut frosted = fence.uses_wall_blur();
-    // Real frosted glass takes the still picture's place.
-    ui.add_enabled_ui(!(fence.frost && fence.frost_shown), |ui| {
+    // Real frosted glass takes the place of the slider and the still picture.
+    if !(fence.frost && fence.frost_shown) {
+        // Blur in percent; the last notch is the frosted look (a steady blurred copy of the wallpaper).
+        let blur_txt = format!("{}%", fence.blur as u32 * 100 / crate::model::MAX_BLUR as u32);
+        dirty |= slider_line(ui, t("Blur"), None, blur_txt, |ui| ui.add(egui::Slider::new(&mut fence.blur, 0..=crate::model::MAX_BLUR).show_value(false)));
         if switch_line(ui, t("Frosted (still picture)"), Some(t("At 100 % blur the box shows a still, frosted picture of the wallpaper.")), &mut frosted) {
             if frosted {
                 ui.data_mut(|d| d.insert_temp(was_id, fence.blur));
@@ -879,15 +858,28 @@ fn background_more(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
             }
             dirty = true;
         }
-    });
-    ui.add_enabled_ui(fence.uses_wall_blur(), |ui| {
-        // Lighter or darker wallpaper behind the tint, like Windows' own luminosity.
-        let bright = format!("{:+}", fence.blur_bright);
-        dirty |= slider_line(ui, t("Brightness"), None, bright, |ui| ui.add(egui::Slider::new(&mut fence.blur_bright, -100..=100).show_value(false)));
-        // How much of the wallpaper's colour is taken out (100 % = a grey, frosted look).
-        let gray = format!("{}%", fence.blur_gray);
-        dirty |= slider_line(ui, t("Greyer background"), None, gray, |ui| ui.add(egui::Slider::new(&mut fence.blur_gray, 0..=100).show_value(false)));
-    });
+        if fence.uses_wall_blur() {
+            // Lighter or darker wallpaper behind the tint, like Windows' own luminosity.
+            let bright = format!("{:+}", fence.blur_bright);
+            dirty |= slider_line(ui, t("Brightness"), None, bright, |ui| ui.add(egui::Slider::new(&mut fence.blur_bright, -100..=100).show_value(false)));
+            // How much of the wallpaper's colour is taken out (100 % = a grey, frosted look).
+            let gray = format!("{}%", fence.blur_gray);
+            dirty |= slider_line(ui, t("Greyer background"), None, gray, |ui| ui.add(egui::Slider::new(&mut fence.blur_gray, 0..=100).show_value(false)));
+        }
+    }
+    dirty |= switch_line(ui, t("Real frosted glass (trial)"), None, &mut fence.frost);
+    if fence.frost {
+        let strength = format!("{}", fence.frost_blur);
+        dirty |= slider_line(ui, t("Blur strength"), Some(t("Added on top of Windows' own blur.")), strength, |ui| ui.add(egui::Slider::new(&mut fence.frost_blur, 0..=crate::model::MAX_FROST_BLUR).show_value(false)));
+        let colour = format!("{}%", fence.frost_colour);
+        dirty |= slider_line(ui, t("Colour intensity"), None, colour, |ui| ui.add(egui::Slider::new(&mut fence.frost_colour, 0..=200).show_value(false)));
+    }
+    dirty
+}
+
+/// Background > Colour: the fade to a second colour.
+fn colour_fade(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
+    let mut dirty = false;
     let mut fade = fence.gradient.is_some();
     if switch_line(ui, t("Colour fade"), None, &mut fade) {
         fence.gradient = if fade { Some(crate::model::Gradient::default()) } else { None };
@@ -899,7 +891,7 @@ fn background_more(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
         dirty |= switch_line(ui, t("Fade colour from the wallpaper"), None, &mut g.wallpaper);
         let mut c = Color32::from_rgb(g.color2[0], g.color2[1], g.color2[2]);
         let wallpaper_fade = g.wallpaper;
-        if ui.add_enabled_ui(!wallpaper_fade, |ui| colour_line(ui, t("Fade colour…"), "fade-colour", &mut c, false)).inner {
+        if !wallpaper_fade && colour_line(ui, t("Fade colour…"), "fade-colour", &mut c, false) {
             let [r, gg, b, _] = c.to_srgba_unmultiplied();
             g.color2 = [r, gg, b];
             dirty = true;
@@ -912,79 +904,119 @@ fn background_more(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
             dirty = true;
         }
     }
-    dirty |= switch_line(ui, t("Grain texture"), None, &mut fence.texture);
-    if fence.texture {
-        let pct = format!("{}%", fence.texture_strength);
-        dirty |= slider_line(ui, t("Grain strength"), None, pct, |ui| ui.add(egui::Slider::new(&mut fence.texture_strength, 0..=100).show_value(false)));
-    }
     dirty
 }
 
 /// Personalize > Shape, border and shadow.
-fn tab_shape(ui: &mut egui::Ui, fence: &mut Fence, more: &mut More) -> bool {
+fn tab_shape(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
     let mut dirty = false;
     page_head(ui, t("Shape, border and shadow"), None);
-    ui_kit::section(ui, |ui| {
+    group(ui, t("Corners"), |ui| {
         let corner_txt = format!("{}", fence.corner.round());
-        dirty |= slider_line(ui, t("Corners"), None, corner_txt, |ui| ui.add(egui::Slider::new(&mut fence.corner, 0.0..=32.0).step_by(1.0).show_value(false)));
-        let bw = format!("{}", fence.border_width);
-        dirty |= slider_line(ui, t("Border thickness"), None, bw, |ui| ui.add(egui::Slider::new(&mut fence.border_width, 0.0..=6.0).step_by(0.5).show_value(false)));
+        dirty |= slider_line(ui, t("Roundness"), None, corner_txt, |ui| ui.add(egui::Slider::new(&mut fence.corner, 0.0..=32.0).step_by(1.0).show_value(false)));
+        if fence.corner > 0.0 {
+            ui_kit::fit_row(ui, t("Round corners"), Some(t("Click a corner to make it square or round.")), 4.0 * CORNER_BUTTON + 3.0 * 6.0, |ui| dirty |= corner_toggles(ui, fence));
+        }
+    });
+    group(ui, t("Border"), |ui| dirty |= border_options(ui, fence));
+    group(ui, t("Drop shadow"), |ui| dirty |= shadow_options(ui, fence));
+    group(ui, t("Inner glow or shadow"), |ui| dirty |= inner_glow_options(ui, fence));
+    dirty
+}
+
+/// Shape, border and shadow > Border.
+fn border_options(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
+    let mut dirty = false;
+    let bw = if fence.border_width > 0.0 { format!("{}", fence.border_width) } else { t("None").to_string() };
+    dirty |= slider_line(ui, t("Border thickness"), None, bw, |ui| ui.add(egui::Slider::new(&mut fence.border_width, 0.0..=6.0).step_by(0.5).show_value(false)));
+    if fence.border_width > 0.0 {
         if let Some(i) = list_line(ui, t("Border style"), None, "border-style", &[t("Solid"), t("Dashed"), t("Dotted"), t("Double"), t("Glass")], fence.border_style as usize) {
             fence.border_style = i as u8;
             dirty = true;
         }
-        // Greyed out while the colour comes from the wallpaper (More options).
-        let [r, g, b, a] = fence.border_color;
-        let mut border = Color32::from_rgba_unmultiplied(r, g, b, a);
-        if ui.add_enabled_ui(!fence.wallpaper_border, |ui| colour_line(ui, t("Border colour…"), "border-colour", &mut border, true)).inner {
-            fence.border_color = border.to_srgba_unmultiplied();
+        dirty |= switch_line(ui, t("Border colour from the wallpaper"), None, &mut fence.wallpaper_border);
+        let [r, g, b, _] = fence.border_color;
+        let mut border = Color32::from_rgb(r, g, b);
+        if !fence.wallpaper_border && colour_line(ui, t("Border colour…"), "border-colour", &mut border, false) {
+            fence.border_color[..3].copy_from_slice(&border.to_array()[..3]);
             dirty = true;
         }
-        dirty |= switch_line(ui, t("Drop shadow"), None, &mut fence.shadow);
-        dirty |= switch_line(ui, t("3D edge"), None, &mut fence.raised);
-        if let Some(i) = list_line(ui, t("Inner glow or shadow"), None, "inner-glow", &[t("None"), t("Soft light"), t("Sunken")], fence.inner_glow as usize) {
-            fence.inner_glow = i as u8;
-            dirty = true;
-        }
-        if fence.inner_glow != 0 {
-            for (label, value) in [(t("Size"), &mut fence.inner_glow_size), (t("Strength"), &mut fence.inner_glow_strength)] {
-                let shown = format!("{value}%");
-                dirty |= slider_line(ui, label, None, shown, |ui| ui.add(egui::Slider::new(value, 0..=100).show_value(false)));
+        let ba = format!("{}%", (fence.border_color[3] as f32 / 2.55).round());
+        dirty |= slider_line(ui, t("Border opacity"), None, ba, |ui| ui.add(egui::Slider::new(&mut fence.border_color[3], 0..=255).show_value(false)));
+        // The border fading from its colour to a second one (a solid border in its own colour only).
+        if fence.border_style == 0 && fence.accent_border == 0 {
+            let mut fade = fence.border_gradient.is_some();
+            if switch_line(ui, t("Border colour fade"), None, &mut fade) {
+                fence.border_gradient = if fade { Some([fence.border_color[0], fence.border_color[1], fence.border_color[2]].map(|v| 255 - v)) } else { None };
+                dirty = true;
+            }
+            if let Some([r, g, b]) = fence.border_gradient {
+                let mut c = Color32::from_rgb(r, g, b);
+                if colour_line(ui, t("Fade to colour…"), "border-fade-colour", &mut c, false) {
+                    let [r, g, b, _] = c.to_srgba_unmultiplied();
+                    fence.border_gradient = Some([r, g, b]);
+                    dirty = true;
+                }
             }
         }
-    });
-    more_card(ui, t("Which corners are round, border colour fade and opacity, shadow size"), more, |ui| {
-        dirty |= shape_more(ui, fence);
-    });
+    }
+    dirty | switch_line(ui, t("3D edge"), None, &mut fence.raised)
+}
+
+/// Shape, border and shadow > Drop shadow.
+fn shadow_options(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
+    let mut dirty = switch_line(ui, t("Show a shadow"), None, &mut fence.shadow);
+    if !fence.shadow {
+        return dirty;
+    }
+    // Shown as 0..100 like the other sliders; stored as a percentage of the standard shadow (size
+    // 50..400 %, intensity 25..300 %).
+    for (label, value, lo, hi) in [(t("Size"), &mut fence.shadow_size, 50.0f32, 400.0f32), (t("Strength"), &mut fence.shadow_strength, 25.0, 300.0)] {
+        let mut v = ((*value as f32 - lo) / (hi - lo) * 100.0).round().clamp(0.0, 100.0);
+        if slider_line(ui, label, None, format!("{v}%"), |ui| ui.add(egui::Slider::new(&mut v, 0.0..=100.0).step_by(1.0).show_value(false))) {
+            *value = (lo + v / 100.0 * (hi - lo)).round() as u16;
+            dirty = true;
+        }
+    }
+    if let Some(i) = list_line(ui, t("Colour"), None, "shadow-colour", &[t("Black"), t("Own colour"), t("Accent colour"), t("Wallpaper colour")], fence.shadow_from as usize) {
+        fence.shadow_from = i as u8;
+        dirty = true;
+    }
+    if fence.shadow_from == 1 {
+        let [r, g, b] = fence.shadow_color;
+        let mut c = Color32::from_rgb(r, g, b);
+        if colour_line(ui, t("Own colour"), "shadow-own-colour", &mut c, false) {
+            let [r, g, b, _] = c.to_srgba_unmultiplied();
+            fence.shadow_color = [r, g, b];
+            dirty = true;
+        }
+    }
+    let directions = [t("Below"), t("All round (glow)"), t("Below right"), t("Below left"), t("Above right"), t("Above left")];
+    if let Some(i) = list_line(ui, t("Direction"), None, "shadow-direction", &directions, fence.shadow_dir as usize) {
+        fence.shadow_dir = i as u8;
+        dirty = true;
+    }
     dirty
 }
 
-/// Shape, border and shadow > More options.
-fn shape_more(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
+/// Shape, border and shadow > Inner glow or shadow.
+fn inner_glow_options(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
     let mut dirty = false;
-    ui_kit::fit_row(ui, t("Round corners"), None, f32::INFINITY, |ui| dirty |= corner_toggles(ui, fence));
-    dirty |= switch_line(ui, t("Border colour from the wallpaper"), None, &mut fence.wallpaper_border);
-    // The border fading from its colour to a second one.
-    let mut fade = fence.border_gradient.is_some();
-    if switch_line(ui, t("Border colour fade"), Some(t("Solid border style only; not with the accent border.")), &mut fade) {
-        fence.border_gradient = if fade { Some([fence.border_color[0], fence.border_color[1], fence.border_color[2]].map(|v| 255 - v)) } else { None };
+    if let Some(i) = list_line(ui, t("Look"), None, "inner-glow", &[t("None"), t("Soft light"), t("Sunken")], fence.inner_glow as usize) {
+        fence.inner_glow = i as u8;
         dirty = true;
     }
-    if let Some([r, g, b]) = fence.border_gradient {
-        let mut c = Color32::from_rgb(r, g, b);
-        if colour_line(ui, t("Fade to colour…"), "border-fade-colour", &mut c, false) {
-            let [r, g, b, _] = c.to_srgba_unmultiplied();
-            fence.border_gradient = Some([r, g, b]);
-            dirty = true;
-        }
+    if fence.inner_glow == 0 {
+        return dirty;
     }
-    // How see-through the border is (its colour picker has the same value; this is the quick way).
-    let ba = format!("{}%", (fence.border_color[3] as f32 / 2.55).round());
-    dirty |= slider_line(ui, t("Border opacity"), None, ba, |ui| ui.add(egui::Slider::new(&mut fence.border_color[3], 0..=255).show_value(false)));
-    // The inner light's colour (a sunken box is always dark).
+    for (label, value) in [(t("Size"), &mut fence.inner_glow_size), (t("Strength"), &mut fence.inner_glow_strength)] {
+        let shown = format!("{value}%");
+        dirty |= slider_line(ui, label, None, shown, |ui| ui.add(egui::Slider::new(value, 0..=100).show_value(false)));
+    }
+    // The light's colour (a sunken box is always dark).
     if fence.inner_glow == 1 {
         let mut own = fence.inner_glow_color.is_some();
-        if switch_line(ui, t("Own colour"), Some(t("Inner glow or shadow")), &mut own) {
+        if switch_line(ui, t("Own colour"), Some(t("Off: the colour of the border.")), &mut own) {
             let [r, g, b, _] = fence.border_color;
             fence.inner_glow_color = own.then_some([r, g, b]);
             dirty = true;
@@ -998,56 +1030,44 @@ fn shape_more(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
             }
         }
     }
-    // Shown as 0..100 like the other sliders; stored as a percentage of the standard shadow (size
-    // 50..400 %, intensity 25..300 %).
-    ui.add_enabled_ui(fence.shadow, |ui| {
-        for (label, value, lo, hi) in [(t("Shadow size"), &mut fence.shadow_size, 50.0f32, 400.0f32), (t("Shadow intensity"), &mut fence.shadow_strength, 25.0, 300.0)] {
-            let mut v = ((*value as f32 - lo) / (hi - lo) * 100.0).round().clamp(0.0, 100.0);
-            if slider_line(ui, label, None, format!("{v}%"), |ui| ui.add(egui::Slider::new(&mut v, 0.0..=100.0).step_by(1.0).show_value(false))) {
-                *value = (lo + v / 100.0 * (hi - lo)).round() as u16;
-                dirty = true;
-            }
-        }
-        if let Some(i) = list_line(ui, t("Shadow colour"), None, "shadow-colour", &[t("Black"), t("Own colour"), t("Accent colour"), t("Wallpaper colour")], fence.shadow_from as usize) {
-            fence.shadow_from = i as u8;
-            dirty = true;
-        }
-        if fence.shadow_from == 1 {
-            let [r, g, b] = fence.shadow_color;
-            let mut c = Color32::from_rgb(r, g, b);
-            if colour_line(ui, t("Colour"), "shadow-own-colour", &mut c, false) {
-                let [r, g, b, _] = c.to_srgba_unmultiplied();
-                fence.shadow_color = [r, g, b];
-                dirty = true;
-            }
-        }
-        let directions = [t("Below"), t("All round (glow)"), t("Below right"), t("Below left"), t("Above right"), t("Above left")];
-        if let Some(i) = list_line(ui, t("Shadow direction"), None, "shadow-direction", &directions, fence.shadow_dir as usize) {
-            fence.shadow_dir = i as u8;
-            dirty = true;
-        }
-    });
     dirty
 }
 
-/// Which of the four corners are round (a ticked corner is round, an unticked one square).
+const CORNER_BUTTON: f32 = 34.0;
+
+/// Four small buttons, one per corner, each showing its corner round or square; a click changes it.
 fn corner_toggles(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
     let mut dirty = false;
-    // Bit i of `square_corners`: 0 top left, 1 top right, 2 bottom right, 3 bottom left. Shown as two
-    // rows (top, bottom), left before right.
-    ui.vertical(|ui| {
-        for row in [[(0u8, t("Top left")), (1, t("Top right"))], [(3, t("Bottom left")), (2, t("Bottom right"))]] {
-            ui.horizontal(|ui| {
-                for (bit, label) in row {
-                    let mut round = fence.square_corners >> bit & 1 == 0;
-                    if ui.checkbox(&mut round, label).changed() {
-                        fence.square_corners = (fence.square_corners & !(1 << bit)) | if round { 0 } else { 1 << bit };
-                        dirty = true;
-                    }
-                }
-            });
+    ui.spacing_mut().item_spacing.x = 6.0;
+    // Bit i of `square_corners`: 0 top left, 1 top right, 2 bottom right, 3 bottom left; shown left
+    // before right, top before bottom.
+    for (bit, label, right, bottom) in [(0u8, t("Top left"), false, false), (1, t("Top right"), true, false), (3, t("Bottom left"), false, true), (2, t("Bottom right"), true, true)] {
+        let round = fence.square_corners >> bit & 1 == 0;
+        let (r, resp) = ui.allocate_exact_size(Vec2::splat(CORNER_BUTTON), Sense::click());
+        let p = ui.painter();
+        p.rect_filled(r, egui::CornerRadius::same(5), if resp.hovered() { crate::theme::hover() } else { crate::theme::line().linear_multiply(0.5) });
+        // The corner: two sides meeting, drawn from one end to the other.
+        let c = r.center();
+        let (sx, sy) = (if right { -1.0 } else { 1.0 }, if bottom { -1.0 } else { 1.0 });
+        let at = |x: f32, y: f32| c + Vec2::new(sx * x, sy * y);
+        let (near, far, bend) = (-7.0, 8.0, 10.0);
+        let mut line = vec![at(near, far)];
+        if round {
+            line.extend((0..=10).map(|i| {
+                let a = i as f32 / 10.0 * std::f32::consts::FRAC_PI_2;
+                at(near + bend * (1.0 - a.cos()), near + bend * (1.0 - a.sin()))
+            }));
+        } else {
+            line.push(at(near, near));
         }
-    });
+        line.push(at(far, near));
+        p.add(egui::Shape::line(line, egui::Stroke::new(2.0_f32, if round { accent() } else { crate::theme::soft() })));
+        let tip = format!("{label}: {}", if round { t("round") } else { t("square") });
+        if resp.on_hover_text(tip).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+            fence.square_corners ^= 1 << bit;
+            dirty = true;
+        }
+    }
     dirty
 }
 
@@ -1100,58 +1120,69 @@ fn has_tabs(f: &Fence) -> bool {
 
 /// Personalize > Title and tabs: where the title and the tabs go, and how they look. `grouped`: the
 /// box shares its place with others, whose names make a strip that takes the tab style too.
-fn tab_title(ui: &mut egui::Ui, fence: &mut Fence, grouped: bool, more: &mut More) -> bool {
+fn tab_title(ui: &mut egui::Ui, fence: &mut Fence, grouped: bool) -> bool {
     let mut dirty = false;
     page_head(ui, t("Title and tabs"), None);
     let tabs = has_tabs(fence);
     ui_kit::section(ui, |ui| {
-        if let Some(i) = list_line(ui, t("Arrangement"), None, "title-arrangement", &[t("Classic"), t("Compact"), t("Centred line"), t("Side tabs")], usize::MAX) {
+        let hint = t("Sets the options below in one go.");
+        if let Some(i) = list_line(ui, t("Arrangement"), Some(hint), "title-arrangement", &[t("Classic"), t("Compact"), t("Centred line"), t("Side tabs")], usize::MAX) {
             apply_header_style(fence, i);
             dirty = true;
         }
+    });
+    group(ui, t("Title"), |ui| {
         const PLACES: [TitlePos; 4] = [TitlePos::Hidden, TitlePos::Left, TitlePos::Top, TitlePos::Bottom];
         let current = PLACES.iter().position(|p| *p == fence.title_pos).unwrap_or(usize::MAX);
-        if let Some(i) = list_line(ui, t("Title"), None, "title-place", &[t("Off"), t("Left"), t("Top"), t("Bottom")], current) {
+        if let Some(i) = list_line(ui, t("Position"), None, "title-place", &[t("Off"), t("Left"), t("Top"), t("Bottom")], current) {
             fence.title_pos = PLACES[i];
             dirty = true;
         }
-        ui.add_enabled_ui(fence.title_pos != TitlePos::Hidden, |ui| {
+        if fence.title_pos != TitlePos::Hidden {
             let ts = format!("{}", fence.title_size.round());
             dirty |= slider_line(ui, t("Title size"), None, ts, |ui| ui.add(egui::Slider::new(&mut fence.title_size, 8.0..=32.0).step_by(1.0).show_value(false)));
-        });
-        ui.add_enabled_ui(tabs, |ui| {
-            if let Some(i) = list_line(ui, t("Tabs"), None, "tab-place", &[t("Right side"), t("Top")], if fence.tab_pos == TabPos::Right { 0 } else { 1 }) {
-                fence.tab_pos = if i == 0 { TabPos::Right } else { TabPos::Top };
-                dirty = true;
-            }
-        });
-        ui.add_enabled_ui(tabs || grouped, |ui| {
-            if let Some(i) = list_line(ui, t("Tab style"), None, "tab-style", &[t("Underline"), t("Rounded"), t("Pill")], fence.tab_style as usize) {
-                fence.tab_style = i as u8;
-                dirty = true;
-            }
-        });
+            dirty |= header_options(ui, fence);
+        }
     });
-    more_card(ui, t("Header style, title colour and symbol, details of the tabs"), more, |ui| {
-        // Options that only matter for the chosen arrangement are greyed out otherwise.
-        let tabs_top = fence.tab_pos == TabPos::Top;
-        ui.add_enabled_ui(tabs && fence.tab_pos == TabPos::Right, |ui| {
+    if tabs || grouped {
+        group(ui, t("Tabs"), |ui| dirty |= tab_options(ui, fence, tabs, grouped));
+    }
+    dirty
+}
+
+/// Title and tabs > Tabs: only what counts for where the tabs are.
+fn tab_options(ui: &mut egui::Ui, fence: &mut Fence, tabs: bool, grouped: bool) -> bool {
+    let mut dirty = false;
+    if tabs {
+        if let Some(i) = list_line(ui, t("Position"), None, "tab-place", &[t("Right side"), t("Top")], if fence.tab_pos == TabPos::Right { 0 } else { 1 }) {
+            fence.tab_pos = if i == 0 { TabPos::Right } else { TabPos::Top };
+            dirty = true;
+        }
+    }
+    if let Some(i) = list_line(ui, t("Tab style"), None, "tab-style", &[t("Underline"), t("Rounded"), t("Pill")], fence.tab_style as usize) {
+        fence.tab_style = i as u8;
+        dirty = true;
+    }
+    if tabs {
+        if fence.tab_pos == TabPos::Right {
             if let Some(i) = list_line(ui, t("Side tab text"), None, "side-tabs", &[t("Sideways"), t("Upright short"), t("Icon only")], fence.side_tabs as usize) {
                 fence.side_tabs = i as u8;
                 dirty = true;
             }
-        });
-        ui.add_enabled_ui(tabs && tabs_top, |ui| {
+        } else {
             if let Some(i) = list_line(ui, t("Tab alignment"), None, "tab-align", &[t("Left"), t("Right")], fence.tab_align as usize) {
                 fence.tab_align = i as u8;
                 dirty = true;
             }
-        });
-        ui.add_enabled_ui(tabs, |ui| dirty |= switch_line(ui, t("Icon before each tab name"), None, &mut fence.tab_icons));
-        ui.add_enabled_ui(tabs && tabs_top && fence.title_pos == TitlePos::Top, |ui| dirty |= switch_line(ui, t("Tabs in the title row (top title, tabs on top)"), None, &mut fence.tabs_in_title));
-        ui.add_enabled_ui(grouped, |ui| dirty |= switch_line(ui, t("Dots and counter in groups"), None, &mut fence.group_dots));
-        ui.add_enabled_ui(fence.title_pos != TitlePos::Hidden, |ui| dirty |= header_options(ui, fence));
-    });
+            if fence.title_pos == TitlePos::Top {
+                dirty |= switch_line(ui, t("Tabs in the title row"), None, &mut fence.tabs_in_title);
+            }
+        }
+        dirty |= switch_line(ui, t("Icon before each tab name"), None, &mut fence.tab_icons);
+    }
+    if grouped {
+        dirty |= switch_line(ui, t("Dots and counter in groups"), None, &mut fence.group_dots);
+    }
     dirty
 }
 
@@ -1190,7 +1221,37 @@ fn header_options(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
         fence.title_color = None;
         dirty = true;
     }
-    ui_kit::fit_row(ui, t("Symbol before the title"), None, f32::INFINITY, |_| {});
+    // The symbol there is and a button that opens the choice under the row, like the colours.
+    let id = egui::Id::new("title-symbol-open");
+    let mut open: bool = ui.data(|d| d.get_temp(id)).unwrap_or(false);
+    let button = t("Choose…");
+    ui_kit::fit_row(ui, t("Symbol before the title"), None, 60.0 + 8.0 + button_width(ui, button), |ui| {
+        let shown = if fence.title_icon.is_empty() { egui::RichText::new(t("None")).size(13.0) } else { egui::RichText::new(&fence.title_icon).size(17.0) };
+        ui.add_sized([60.0, 22.0], egui::Label::new(shown.color(crate::theme::soft())).halign(Align::Max));
+        if ui.button(button).clicked() {
+            open = !open;
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(id, open));
+    if open {
+        dirty |= symbol_choice(ui, fence);
+    }
+    dirty |= switch_line(ui, t("UPPERCASE title"), None, &mut fence.title_caps);
+    if fence.widget.is_some() {
+        let mut on = !fence.no_widget_icon;
+        if switch_line(ui, t("Widget icon in the title"), None, &mut on) {
+            fence.no_widget_icon = !on;
+            dirty = true;
+        }
+    } else {
+        dirty |= switch_line(ui, t("Number of items badge"), None, &mut fence.show_count);
+    }
+    dirty
+}
+
+/// The symbols, and a field for an emoji.
+fn symbol_choice(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
+    let mut dirty = false;
     ui_kit::block_row(ui, |ui| {
         ui.spacing_mut().item_spacing = Vec2::new(3.0, 3.0);
         let none_on = fence.title_icon.is_empty();
@@ -1222,21 +1283,11 @@ fn header_options(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
             dirty = true;
         }
     });
-    dirty |= switch_line(ui, t("UPPERCASE title"), None, &mut fence.title_caps);
-    if fence.widget.is_some() {
-        let mut on = !fence.no_widget_icon;
-        if switch_line(ui, t("Widget icon in the title"), None, &mut on) {
-            fence.no_widget_icon = !on;
-            dirty = true;
-        }
-    } else {
-        dirty |= switch_line(ui, t("Number of items badge"), None, &mut fence.show_count);
-    }
     dirty
 }
 
 /// Personalize > Text: colour, brightness, shadow, size and font; then everything about icon names.
-fn tab_text(ui: &mut egui::Ui, fence: &mut Fence, more: &mut More) -> bool {
+fn tab_text(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
     let mut dirty = false;
     page_head(ui, t("Text"), None);
     ui_kit::section(ui, |ui| {
@@ -1283,20 +1334,20 @@ fn tab_text(ui: &mut egui::Ui, fence: &mut Fence, more: &mut More) -> bool {
                 }
             });
         });
-        if fence.widget.is_none() {
-            dirty |= switch_line(ui, t("Show names under the icons"), None, &mut fence.show_captions);
-        }
     });
     // A widget has no icon names.
     if fence.widget.is_none() {
-        more_card(ui, t("Icon names: colour, opacity, lines, position"), more, |ui| {
-            dirty |= name_options(ui, fence);
+        group(ui, t("Icon names"), |ui| {
+            dirty |= switch_line(ui, t("Show names under the icons"), None, &mut fence.show_captions);
+            if fence.show_captions {
+                dirty |= name_options(ui, fence);
+            }
         });
     }
     dirty
 }
 
-/// Text > More options: the icon names.
+/// Text > Icon names.
 fn name_options(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
     let mut dirty = false;
     // Own colour for the names (else the box's text colour).
@@ -1326,10 +1377,10 @@ fn name_options(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
 }
 
 /// Personalize > Icons and layout (icon boxes only): view, grouping, icon size and spacing.
-fn tab_icons(ui: &mut egui::Ui, fence: &mut Fence, more: &mut More) -> bool {
+fn tab_icons(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
     let mut dirty = false;
     page_head(ui, t("Icons and layout"), None);
-    ui_kit::section(ui, |ui| {
+    group(ui, t("Layout"), |ui| {
         if let Some(i) = list_line(ui, t("View"), None, "view", &[t("Icons"), t("Details")], fence.view as usize) {
             fence.view = if i == 1 { fv_layout::VIEW_DETAILS } else { fv_layout::VIEW_ICONS };
             dirty = true;
@@ -1340,10 +1391,13 @@ fn tab_icons(ui: &mut egui::Ui, fence: &mut Fence, more: &mut More) -> bool {
             fence.group_by = choices[i].0;
             dirty = true;
         }
+        dirty |= density_line(ui, fence);
         let is = format!("{}", fence.icon_size);
         dirty |= slider_line(ui, t("Size"), None, is, |ui| ui.add(egui::Slider::new(&mut fence.icon_size, 16..=128).step_by(4.0).show_value(false)));
         let sp = if fence.icon_spacing <= 0.0 { t("auto").to_string() } else { format!("{}", fence.icon_spacing.round()) };
         dirty |= slider_line(ui, t("Spacing"), None, sp, |ui| ui.add(egui::Slider::new(&mut fence.icon_spacing, 0.0..=200.0).step_by(2.0).show_value(false)));
+    });
+    group(ui, t("Icons"), |ui| {
         dirty |= switch_line(ui, t("Previews instead of icons"), Some(t("Pictures, PDFs, videos and documents show a small preview of their content (loaded in the background; uses a little more memory)")), &mut fence.previews);
         let tones = [t("None"), t("Grey"), t("Own colour"), t("Wallpaper colour")];
         if let Some(i) = list_line(ui, t("Icon colour"), Some(t("Full colour under the mouse and when selected")), "icon-tint", &tones, fence.icon_tint as usize) {
@@ -1359,15 +1413,13 @@ fn tab_icons(ui: &mut egui::Ui, fence: &mut Fence, more: &mut More) -> bool {
                 dirty = true;
             }
         }
-    });
-    more_card(ui, t("Density, selected icon colour"), more, |ui| {
-        dirty |= icon_options(ui, fence);
+        dirty |= selection_colour(ui, fence);
     });
     dirty
 }
 
-/// Icons and layout > More options: density presets and the patch behind selected icons.
-fn icon_options(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
+/// Icons and layout > Density: size, spacing and text size in one go.
+fn density_line(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
     let mut dirty = false;
     // (icon size, spacing, caption size); Normal is the default look.
     const DENSITY: [(u32, f32, f32); 3] = [(32, 56.0, 11.0), (48, 0.0, 12.0), (64, 104.0, 13.0)];
@@ -1379,7 +1431,12 @@ fn icon_options(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
         fence.caption_size = cs;
         dirty = true;
     }
-    // The patch behind selected icons: the usual veil, or a colour of the person's own.
+    dirty
+}
+
+/// Icons and layout > the patch behind selected icons: the usual veil, or a colour of the person's own.
+fn selection_colour(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
+    let mut dirty = false;
     let [sr, sg, sb] = fence.sel_color.unwrap_or([76, 194, 255]);
     let mut sel = Color32::from_rgb(sr, sg, sb);
     if colour_line(ui, t("Selected icon colour…"), "sel-colour", &mut sel, false) {
@@ -1421,11 +1478,11 @@ fn set_hover_border(f: &mut Fence, choice: usize) {
 }
 
 /// Personalize > When the mouse is over: every change the mouse makes, together.
-fn tab_hover(ui: &mut egui::Ui, fence: &mut Fence, more: &mut More) -> bool {
+fn tab_hover(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
     let mut dirty = false;
     page_head(ui, t("When the mouse is over"), Some(t("What changes on this box while you point at it.")));
     let icons = fence.widget.is_none();
-    ui_kit::section(ui, |ui| {
+    group(ui, t("The box"), |ui| {
         if let Some(i) = list_line(ui, t("Border colour"), None, "hover-border", &[t("Same as usual"), t("Accent colour"), t("Own colour"), t("Accent colour, always")], hover_border(fence)) {
             set_hover_border(fence, i);
             dirty = true;
@@ -1440,22 +1497,23 @@ fn tab_hover(ui: &mut egui::Ui, fence: &mut Fence, more: &mut More) -> bool {
         dirty |= switch_line(ui, t("Glow"), None, &mut fence.hover_glow);
         dirty |= switch_line(ui, t("Light that follows the mouse"), None, &mut fence.mouse_light);
         dirty |= switch_line(ui, t("Lift the box"), Some(t("A slightly bigger shadow")), &mut fence.hover_lift);
-        if icons {
-            dirty |= switch_line(ui, t("Make the icon bigger"), None, &mut fence.hover_zoom);
-            dirty |= switch_line(ui, t("Grey icons until the mouse is over"), None, &mut fence.calm_icons);
-        }
-        ui.add_enabled_ui(fence.title_pos != TitlePos::Hidden, |ui| dirty |= switch_line(ui, t("Show the title only then"), None, &mut fence.title_on_hover));
     });
-    let listed = if icons { t("Icon under the mouse, highlight on the title") } else { t("Highlight on the title") };
-    more_card(ui, listed, more, |ui| {
-        if icons {
+    if icons {
+        group(ui, t("Icons"), |ui| {
             if let Some(i) = list_line(ui, t("Icon under the mouse"), None, "item-hover", &[t("Soft"), t("Underline"), t("Outline"), t("None")], fence.item_hover as usize) {
                 fence.item_hover = i as u8;
                 dirty = true;
             }
-        }
-        ui.add_enabled_ui(fence.title_pos != TitlePos::Hidden, |ui| dirty |= switch_line(ui, t("Pill highlight and arrow when the mouse is over the title"), None, &mut fence.title_hover_pill));
-    });
+            dirty |= switch_line(ui, t("Make the icon bigger"), None, &mut fence.hover_zoom);
+            dirty |= switch_line(ui, t("Grey icons until the mouse is over"), None, &mut fence.calm_icons);
+        });
+    }
+    if fence.title_pos != TitlePos::Hidden {
+        group(ui, t("Title"), |ui| {
+            dirty |= switch_line(ui, t("Show the title only then"), None, &mut fence.title_on_hover);
+            dirty |= switch_line(ui, t("Pill highlight and arrow when the mouse is over the title"), None, &mut fence.title_hover_pill);
+        });
+    }
     dirty
 }
 
@@ -1483,7 +1541,6 @@ impl DeskApp {
         let Some(id) = self.personalize else { return };
         if !self.layout.fences.iter().any(|f| f.id == id) {
             self.personalize = None; // the box was deleted
-            self.personalize_more = 0;
             self.personalize_before = None;
             self.personalize_before_looks = None;
             return;
@@ -1542,7 +1599,6 @@ impl DeskApp {
             let before_all = &self.personalize_before_all;
             let ask_all = &mut self.personalize_ask_all;
             let loaded_look = &mut self.loaded_look;
-            let more_open = &mut self.personalize_more;
             hosts.panel(PERSONALIZE_PANEL, crate::host::PanelKind::Settings, "Personalize", rect_px, false, force, |pctx| {
                 // The window's close button keeps the changes (like Done); Esc cancels them.
                 if pctx.input(|i| i.viewport().close_requested()) {
@@ -1734,27 +1790,24 @@ impl DeskApp {
                                 }
                             }
                             _ => {
-                                let bit = 1u16 << tab as u8;
                                 // Before the page is drawn, so that it shows the values just reset.
                                 let reset = reset_button(ui, page_changed(fence, tab, settings), None);
                                 if reset {
                                     *fence = page_reset(fence, tab, settings);
                                 }
-                                let mut more = More { open: *more_open & bit != 0, changed: more_changed(fence, tab, settings) };
                                 let edited = reset | match tab {
-                                    PTab::Colour => tab_colour(ui, fence, &mut more),
-                                    PTab::Shape => tab_shape(ui, fence, &mut more),
-                                    PTab::Title => tab_title(ui, fence, grouped, &mut more),
-                                    PTab::Text => tab_text(ui, fence, &mut more),
-                                    PTab::Hover => tab_hover(ui, fence, &mut more),
+                                    PTab::Colour => tab_colour(ui, fence),
+                                    PTab::Shape => tab_shape(ui, fence),
+                                    PTab::Title => tab_title(ui, fence, grouped),
+                                    PTab::Text => tab_text(ui, fence),
+                                    PTab::Hover => tab_hover(ui, fence),
                                     PTab::Evening => {
                                         let (edited, open) = tab_evening(ui, fence, night_hours);
                                         to_appearance |= open;
                                         edited
                                     }
-                                    _ => tab_icons(ui, fence, &mut more),
+                                    _ => tab_icons(ui, fence),
                                 };
-                                *more_open = if more.open { *more_open | bit } else { *more_open & !bit };
                                 if edited {
                                     // The look is no longer the one picked in the list.
                                     let id = fence.id;
@@ -1813,7 +1866,6 @@ impl DeskApp {
                 self.personalize_before_looks = None;
                 self.personalize_before_all.clear();
                 self.personalize_ask_all = false;
-                self.personalize_more = 0;
             }
             self.hosts = Some(hosts);
             if resize {
@@ -2007,7 +2059,7 @@ mod tests {
         // (With the options that are only saved when set.)
         let full = Fence { categories: Some(Vec::new()), day_look: Some(Box::default()), before_group: Some(Default::default()), ..Fence::default() };
         let look = serde_json::to_value(LookPreset::from_fence("x", &full).look).expect("look");
-        let listed: Vec<&str> = super::PAGE_FIELDS.iter().flat_map(|p| p.1.iter().chain(p.2)).chain(super::NOT_ON_A_PAGE).copied().collect();
+        let listed: Vec<&str> = super::PAGE_FIELDS.iter().flat_map(|p| p.1.iter()).chain(super::NOT_ON_A_PAGE).copied().collect();
         let fields = look.as_object().expect("object");
         for key in fields.keys() {
             assert_eq!(listed.iter().filter(|k| *k == key).count(), 1, "{key}");
@@ -2024,8 +2076,6 @@ mod tests {
         let shape = super::page_reset(&f, super::PTab::Shape, &s);
         assert_eq!((shape.corner, shape.square_corners), (Fence::default().corner, 0));
         assert_eq!((shape.alpha, shape.night_dim, shape.wall_rgb, shape.name.as_str()), (200, 30, Some([1, 2, 3]), f.name.as_str()));
-        assert!(super::more_changed(&f, super::PTab::Shape, &s));
-        assert!(!super::more_changed(&shape, super::PTab::Shape, &s));
         // The button is offered for an option of either kind, and greyed once there is nothing to do.
         assert!(super::page_changed(&f, super::PTab::Shape, &s));
         assert!(!super::page_changed(&shape, super::PTab::Shape, &s));

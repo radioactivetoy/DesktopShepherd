@@ -755,6 +755,21 @@ mod edge_tests {
     }
 
     #[test]
+    fn a_border_in_a_round_corner_is_drawn_as_worked_out() {
+        let rect = Rect::from_min_max(Pos2::new(2.0, 2.0), Pos2::new(62.0, 58.0));
+        let radii = [10.0, 0.0, 20.0, 4.0];
+        let e = Edge { kind: Kind::Border { width: 1.0 }, radii, color: RED, color2: RED };
+        let Some(p) = draw(1.0, rect, &[e]) else { return };
+        for y in 0..64 {
+            for x in 0..64 {
+                let want = 255.0 * crate::edge::coverage(Pos2::new(x as f32 + 0.5, y as f32 + 0.5), rect, radii, 1.0).1;
+                let got = pixel(&p, x, y)[3] as f32;
+                assert!((got - want).abs() <= 2.5, "{x},{y}: {got}, not {want}");
+            }
+        }
+    }
+
+    #[test]
     fn the_inner_light_is_drawn_as_worked_out() {
         let rect = Rect::from_min_max(Pos2::new(2.0, 2.0), Pos2::new(62.0, 58.0));
         let radii = [10.0, 0.0, 20.0, 4.0];
@@ -763,7 +778,7 @@ mod edge_tests {
         for y in 0..64 {
             for x in 0..64 {
                 let at = Pos2::new(x as f32 + 0.5, y as f32 + 0.5);
-                let inside = (0.5 - crate::edge::rounded_sdf(at, rect, radii)).clamp(0.0, 1.0);
+                let inside = crate::edge::coverage(at, rect, radii, 1.0).0;
                 let want = 0.8 * 255.0 * inside * crate::edge::inner_fade(at, rect, radii, 14.0);
                 let [r, _, b, a] = pixel(&p, x, y);
                 assert!((a as f32 - want).abs() <= 2.5, "{x},{y}: {a}, not {want}");

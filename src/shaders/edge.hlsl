@@ -3,7 +3,7 @@
 // light that follows the mouse. Compiled bytecode:
 // edge_vs.cso / edge_ps.cso. After changing this file run scripts\compile-shaders.ps1 and commit
 // the .cso files. Everything is in physical pixels. The distance maths is mirrored in Rust
-// (edge::rounded_sdf, edge::inner_fade), keep the two alike.
+// (edge::rounded_sdf, edge::coverage, edge::inner_fade), keep the two alike.
 cbuffer E : register(b0) {
     float4 screen; // xy: size of the picture being drawn into
     float4 rect;   // the box: left, top, right, bottom
@@ -70,15 +70,26 @@ float4 ps(float4 pos : SV_POSITION) : SV_TARGET {
     float2 q = abs(p) - half_size + r;
     // Distance to the outline: below 0 inside the box.
     float sd = length(max(q, float2(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - r;
-    // Smooth over one pixel at the outline.
-    float inside = saturate(0.5 - sd);
+    // Smooth over one pixel at the outline. In a round corner a slanted edge crosses a pixel over
+    // more than its width (up to 1.41 at 45 degrees): smoothing over that keeps the curve even.
+    // `slant`: 0 on a straight side, 1 at 45 degrees. Mirrored in edge::coverage.
+    float slant = 0.0;
+    float soft_px = 1.0;
+    if (q.x > 0.0 && q.y > 0.0) {
+        float2 n = normalize(q);
+        slant = 2.0 * n.x * n.y;
+        soft_px = n.x + n.y;
+    }
+    float inside = saturate(0.5 - sd / soft_px);
+    // A thin line looks thinner on a slant: a third of a pixel more there evens it out.
+    float line_w = par.y + 0.35 * slant;
     float depth = -sd;
     float4 c = float4(0.0, 0.0, 0.0, 0.0);
     int kind = (int)(par.x + 0.5);
     if (kind == 0) {
         // Border of width par.y, its colour running from the top left to the bottom right.
         float t = saturate(((pos.x - rect.x) / (rect.z - rect.x) + (pos.y - rect.y) / (rect.w - rect.y)) * 0.5);
-        c = lerp(col, col2, t) * (inside - saturate(0.5 - (sd + par.y)));
+        c = lerp(col, col2, t) * (inside - saturate(0.5 - (sd + line_w) / soft_px));
     } else if (kind == 1) {
         // Glass: clear for par.y, a bright line par.z wide, then a soft fade par.w wide.
         float2 side = float2(p.x >= 0.0 ? 1.0 : -1.0, p.y >= 0.0 ? 1.0 : -1.0);
@@ -131,7 +142,7 @@ float4 ps(float4 pos : SV_POSITION) : SV_TARGET {
     } else if (kind == 4) {
         // The line par.y wide, lit around the mouse (extra.xy) and dark extra.z away from it.
         float f = saturate(1.0 - distance(pos.xy, extra.xy) / extra.z);
-        c = faded(col.rgb, col.a * f * f * (3.0 - 2.0 * f)) * (inside - saturate(0.5 - (sd + par.y)));
+        c = faded(col.rgb, col.a * f * f * (3.0 - 2.0 * f)) * (inside - saturate(0.5 - (sd + line_w) / soft_px));
     }
     if (c.a > 0.0) {
         // The same fine fixed noise as egui.hlsl, so the fades don't show stripes.

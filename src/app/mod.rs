@@ -437,8 +437,6 @@ pub struct DeskApp {
     personalize_ask_all: bool,
     /// Every box's look as it was before it was given to all boxes (empty = it wasn't), for Cancel.
     personalize_before_all: Vec<(u64, Fence)>,
-    /// The pages of that window whose "More options" are open (one bit per page).
-    personalize_more: u16,
     /// Shared data changed (files, icons, layout, selection): every box draws on the next pass.
     /// Otherwise a DirectX box draws only for its own reasons (see `HostSystem::frame`).
     redraw_all: bool,
@@ -832,7 +830,6 @@ impl DeskApp {
             loaded_look: None,
             personalize_ask_all: false,
             personalize_before_all: Vec::new(),
-            personalize_more: 0,
             redraw_all: true,
             icon_sizes: Vec::new(),
             cfg_fp: None,

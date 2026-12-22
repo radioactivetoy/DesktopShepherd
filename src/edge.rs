@@ -135,6 +135,30 @@ pub fn rounded_sdf(at: Pos2, rect: Rect, radii: [f32; 4]) -> f32 {
     egui::vec2(q.x.max(0.0), q.y.max(0.0)).length() + q.x.max(q.y).min(0.0) - r
 }
 
+/// How much of the pixel around `at` is inside the outline (0..1), and how much of it a line `width`
+/// wide just inside the outline covers: the same maths as the pixel shader, for tests.
+#[cfg(test)]
+pub fn coverage(at: Pos2, rect: Rect, radii: [f32; 4], width: f32) -> (f32, f32) {
+    let sd = rounded_sdf(at, rect, radii);
+    let half = rect.size() / 2.0;
+    let p = at - rect.center();
+    let r = radii[match (p.x > 0.0, p.y > 0.0) {
+        (false, false) => 0,
+        (true, false) => 1,
+        (true, true) => 2,
+        (false, true) => 3,
+    }]
+    .min(half.x.min(half.y));
+    let q = egui::vec2(p.x.abs() - half.x + r, p.y.abs() - half.y + r);
+    let (mut slant, mut soft) = (0.0, 1.0);
+    if q.x > 0.0 && q.y > 0.0 {
+        let n = q.normalized();
+        (slant, soft) = (2.0 * n.x * n.y, n.x + n.y);
+    }
+    let inside = (0.5 - sd / soft).clamp(0.0, 1.0);
+    (inside, inside - (0.5 - (sd + width + 0.35 * slant) / soft).clamp(0.0, 1.0))
+}
+
 /// How strong the inner light is at `at` (0..1, before its own opacity): the same maths as the pixel
 /// shader (`blurred_box`), here so that it can be tested.
 #[cfg(test)]
@@ -209,6 +233,20 @@ mod tests {
         let depth = 10.0;
         assert!(at(depth, depth) > at(100.0, depth) * 1.5);
         assert!(at(200.0 - depth, depth) < at(depth, depth));
+    }
+
+    #[test]
+    fn a_thin_line_is_as_strong_in_the_corners_as_on_the_sides() {
+        let r = Rect::from_min_max(Pos2::ZERO, Pos2::new(60.0, 60.0));
+        let line = |x: usize, y: usize| coverage(Pos2::new(x as f32 + 0.5, y as f32 + 0.5), r, [10.0; 4], 1.0).1;
+        // On a straight side: one full pixel, nothing beside it.
+        assert!(near(line(30, 0), 1.0) && near(line(30, 1), 0.0));
+        // Round the corner every row holds at least as much line as a straight side has, spread evenly:
+        // no gaps and no pixel that stands out by a jump from its neighbours.
+        for y in 1..10 {
+            let row: f32 = (0..12).map(|x| line(x, y)).sum();
+            assert!(row >= 0.99, "row {y}: {row}");
+        }
     }
 
     #[test]
