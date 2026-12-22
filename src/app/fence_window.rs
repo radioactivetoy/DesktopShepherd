@@ -1148,7 +1148,11 @@ fn widget_content(
         Some(_) if wc.kind == "search" => search_widget(&mut child, fence_id, desk, icons, actions, &mut st.search_cache),
         Some(_) if wc.kind == "recent" => recent_widget(&mut child, &wc.data, icons),
         Some(_) if wc.kind == "shelf" => {
-            if shelf_widget(&mut child, fence_id, &mut wc.data, icons, actions) {
+            #[cfg(windows)]
+            let here = st.hwnds.get(&fence_id).and_then(|h| desktop::client_rect_points(*h, ctx.pixels_per_point()));
+            #[cfg(not(windows))]
+            let here: Option<Rect> = None;
+            if shelf_widget(&mut child, fence_id, &mut wc.data, icons, actions, here) {
                 st.save_soon = true;
             }
         }
