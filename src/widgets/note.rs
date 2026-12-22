@@ -9,9 +9,9 @@ pub(super) struct Note;
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Mark {
     Plain,
-    /// "- "
+    /// "- " or "* "
     Bullet,
-    /// "[ ] " or "[x] " (true = ticked)
+    /// "[ ]" or "[x]" (true = ticked)
     Tick(bool),
 }
 
@@ -20,29 +20,43 @@ struct Line {
     mark: Mark,
     /// The line in the saved text, marks included.
     all: Range<usize>,
+    /// What is between the brackets of a tick box (empty for other lines).
+    tick: Range<usize>,
     /// The shown pieces, in order, and whether each is bold.
     runs: Vec<(Range<usize>, bool)>,
 }
 
+/// The brackets of a tick box at the start of `line`: what is in them (nothing, spaces or an x),
+/// whether that ticks it, and where the text after them starts. Any other words in brackets are
+/// just text.
+fn tick_box(line: &str) -> Option<(Range<usize>, bool, usize)> {
+    let end = line.strip_prefix('[')?.find(']')? + 1;
+    let ticked = match line[1..end].trim() {
+        "" => false,
+        "x" | "X" => true,
+        _ => return None,
+    };
+    let after = end + 1;
+    Some((1..end, ticked, after + usize::from(line[after..].starts_with(' '))))
+}
+
 /// The marks are typed into the saved text (older versions show them as they are): a line starting
-/// "- ", "[ ] " or "[x] ", and **bold** within a line. Only exactly these forms count.
+/// "- " or "* ", or "[ ]" or "[x]" (also "[]" and "[X]"), and **bold** within a line.
 fn parse(text: &str) -> Vec<Line> {
     let mut lines = Vec::new();
     let mut start = 0;
     for raw in text.split('\n') {
         let line = raw.strip_suffix('\r').unwrap_or(raw);
-        let (mark, skip) = if line.starts_with("- ") {
-            (Mark::Bullet, 2)
-        } else if line.starts_with("[ ] ") {
-            (Mark::Tick(false), 4)
-        } else if line.starts_with("[x] ") {
-            (Mark::Tick(true), 4)
+        let (mark, tick, skip) = if line.starts_with("- ") || line.starts_with("* ") {
+            (Mark::Bullet, 0..0, 2)
+        } else if let Some((tick, ticked, skip)) = tick_box(line) {
+            (Mark::Tick(ticked), tick.start + start..tick.end + start, skip)
         } else {
-            (Mark::Plain, 0)
+            (Mark::Plain, 0..0, 0)
         };
         let base = start + skip;
         let runs = bold_runs(&line[skip..]).into_iter().map(|(r, bold)| (r.start + base..r.end + base, bold)).collect();
-        lines.push(Line { mark, all: start..start + line.len(), runs });
+        lines.push(Line { mark, all: start..start + line.len(), tick, runs });
         start += raw.len() + 1;
     }
     lines
@@ -103,8 +117,7 @@ fn toggle_tick(text: &mut String, line: usize) -> bool {
     let lines = parse(text);
     let Some(l) = lines.get(line) else { return false };
     let Mark::Tick(ticked) = l.mark else { return false };
-    let inside = l.all.start + 1..l.all.start + 2;
-    text.replace_range(inside, if ticked { " " } else { "x" });
+    text.replace_range(l.tick.clone(), if ticked { " " } else { "x" });
     true
 }
 
@@ -328,7 +341,7 @@ impl DeskWidget for Note {
             data["formatting"] = json!(formatting);
             changed = true;
         }
-        ui.label(egui::RichText::new(t("Type **bold**, start a line with \"- \" for a bullet, or with \"[ ] \" for a tick box (\"[x] \" is ticked). The marks show while you type.")).weak());
+        ui.label(egui::RichText::new(t("Type **bold**, start a line with \"- \" for a bullet, or with \"[ ] \" and then the text for a tick box: \"[ ] Buy milk\" (\"[x]\" is ticked). The marks show while you type.")).weak());
         ui.separator();
         changed |= look_settings(ui, data, false);
         let mut paper = data_bool(data, "paper", true);
@@ -351,11 +364,12 @@ mod tests {
     }
 
     #[test]
-    fn only_the_exact_marks_count() {
+    fn marks_at_the_start_of_a_line_and_bold() {
         let p = |s: &str| (Mark::Plain, s.to_string());
         assert_eq!(shown(""), [p("")]);
         assert_eq!(shown("- a\n[ ] b\n[x] c"), [(Mark::Bullet, "a".into()), (Mark::Tick(false), "b".into()), (Mark::Tick(true), "c".into())]);
-        assert_eq!(shown("-a\n [ ] b\n[X] c\n[] d\n[x]e"), [p("-a"), p(" [ ] b"), p("[X] c"), p("[] d"), p("[x]e")]);
+        assert_eq!(shown("* a\n[X] c\n[] d\n[x]e\n[ ]"), [(Mark::Bullet, "a".into()), (Mark::Tick(true), "c".into()), (Mark::Tick(false), "d".into()), (Mark::Tick(true), "e".into()), (Mark::Tick(false), "".into())]);
+        assert_eq!(shown("-a\n [ ] b\n[milk]\n[ milk ] d\n[\n**a** b"), [p("-a"), p(" [ ] b"), p("[milk]"), p("[ milk ] d"), p("["), p("<a> b")]);
         assert_eq!(shown("**a** and **b c**"), [p("<a> and <b c>")]);
         assert_eq!(shown("**open\nclose**"), [p("**open"), p("close**")]);
         assert_eq!(shown("2 ** 3 ** 4 **** ** a**"), [p("2 ** 3 ** 4 **** ** a**")]);
@@ -381,6 +395,11 @@ mod tests {
         assert!(toggle_tick(&mut text, 1));
         assert!(toggle_tick(&mut text, 2));
         assert_eq!(text, "ü\r\n[x] a\n[ ] b");
+        // However it was typed.
+        let mut short = "[]é\n[X] b".to_string();
+        assert!(toggle_tick(&mut short, 0));
+        assert!(toggle_tick(&mut short, 1));
+        assert_eq!(short, "[x]é\n[ ] b");
         assert!(!toggle_tick(&mut text, 0));
         assert!(!toggle_tick(&mut text, 9));
     }

@@ -356,6 +356,13 @@ fn take_picked(slot: &std::sync::Mutex<Option<(u64, String)>>, bid: u64) -> Opti
 
 pub(super) struct Picture;
 
+/// The pictures are read again on the next draw (another file, or shown in another way).
+pub(super) fn forget_pictures() {
+    if let Ok(mut g) = PICTURES.lock() {
+        g.get_or_insert_with(Default::default).clear();
+    }
+}
+
 impl DeskWidget for Picture {
     fn needs_setup(&self) -> bool {
         true
@@ -572,10 +579,7 @@ impl DeskWidget for Picture {
         });
         data["fill"] = json!(fill);
         if changed {
-            // Read the (new) file again on the next draw.
-            if let Ok(mut g) = PICTURES.lock() {
-                g.get_or_insert_with(Default::default).clear();
-            }
+            forget_pictures();
             ui.ctx().request_repaint();
         }
         changed

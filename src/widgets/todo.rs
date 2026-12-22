@@ -60,13 +60,13 @@ fn toggle_task(a: &mut Vec<Value>, i: usize) -> bool {
 }
 
 /// A click on "+", with `typed` in the add field: adds it and stays open for the next one; with
-/// nothing typed it opens the field or closes it again (it stays open while the list is empty).
+/// nothing typed it opens the field or closes it again.
 /// Returns (the field is open, a task was added).
 fn plus_clicked(data: &mut Value, typed: &str, open: bool) -> (bool, bool) {
     let Some(a) = data.get_mut("items").and_then(|v| v.as_array_mut()) else { return (true, false) };
     let typed = typed.trim();
     if typed.is_empty() {
-        return (!open || a.is_empty(), false);
+        return (!open, false);
     }
     a.push(json!({ "t": typed, "d": false }));
     (true, true)
@@ -134,13 +134,20 @@ impl DeskWidget for Todo {
         let bid = current_box(ui.ctx());
         let nid = egui::Id::new(("todo-new", bid));
         let mut new: String = ui.ctx().data(|d| d.get_temp(nid)).unwrap_or_default();
-        // The add field is hidden until the "+" in the footer is clicked (always shown while the
-        // list is empty), so it takes no room most of the time.
+        // The add field is hidden until the "+" in the footer is clicked, so it takes no room most of
+        // the time; an empty list says so instead.
         let aid = egui::Id::new(("todo-adding", bid));
         let empty = data["items"].as_array().map(|a| a.is_empty()).unwrap_or(true);
         let mut adding: bool = ui.ctx().data(|d| d.get_temp(aid)).unwrap_or(false);
         let mut focus_now = false;
-        if adding || empty {
+        if empty && !adding {
+            let line = egui::RichText::new(t("Click + to add a task")).size(13.0 * sc).color(crate::ink::soft());
+            let r = ui.add(egui::Label::new(line).selectable(false).sense(egui::Sense::click()));
+            if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                adding = true;
+                focus_now = true;
+            }
+        } else if adding {
             let hint = egui::RichText::new(t("Add a task, then Enter")).color(crate::ink::soft());
             let r = egui::Frame::new()
                 .fill(crate::ink::field())
@@ -173,16 +180,24 @@ impl DeskWidget for Todo {
                 r.request_focus();
                 ui.ctx().data_mut(|d| d.remove::<bool>(aid.with("focus")));
             }
+            // A click on the desktop or in another window: this window no longer has the keyboard, but the
+            // field isn't told (egui keeps it for when the window comes back).
+            let front = ui.input(|i| i.viewport().focused.unwrap_or(false));
+            let fid = aid.with("front");
+            let was_front = ui.ctx().data(|d| d.get_temp::<bool>(fid)).unwrap_or(false);
+            let left = was_front && !front;
+            ui.ctx().data_mut(|d| d.insert_temp(fid, front));
             if r.lost_focus() && enter && !new.trim().is_empty() {
                 if let Some(a) = data["items"].as_array_mut() {
                     a.push(json!({ "t": new.trim(), "d": false }));
                 }
                 new.clear();
                 out.changed = true;
-                // Keep the field open (also when it was only shown because the list was empty).
-                adding = true;
+                // Stays open for the next one.
                 r.request_focus();
-            } else if esc || (r.lost_focus() && new.trim().is_empty() && !over_plus) {
+            } else if esc || (new.trim().is_empty() && (left || (r.lost_focus() && !over_plus))) {
+                r.surrender_focus();
+                ui.ctx().data_mut(|d| d.remove::<bool>(fid));
                 new.clear();
                 adding = false;
             }
@@ -548,9 +563,8 @@ mod tests {
     #[test]
     fn plus_adds_what_is_typed_or_opens_and_closes_the_field() {
         let mut data = json!({ "items": [] });
-        // An empty list always shows the field: the click puts the cursor in it.
         assert_eq!(plus_clicked(&mut data, "", false), (true, false));
-        assert_eq!(plus_clicked(&mut data, " ", true), (true, false));
+        assert_eq!(plus_clicked(&mut data, " ", true), (false, false));
         assert_eq!(plus_clicked(&mut data, " milk ", true), (true, true));
         assert_eq!(data["items"], json!([{ "t": "milk", "d": false }]));
         assert_eq!(plus_clicked(&mut data, "", true), (false, false));

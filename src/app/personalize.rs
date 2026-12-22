@@ -545,7 +545,7 @@ const RESET_ROOM: &str = "personalize-reset-room";
 
 /// "Reset this page" at the top right, beside the title the page draws next; greyed while nothing
 /// on the page differs. True when clicked.
-fn reset_button(ui: &mut egui::Ui, enabled: bool) -> bool {
+fn reset_button(ui: &mut egui::Ui, enabled: bool, hint: Option<&str>) -> bool {
     let text = format!("{}  {}", '\u{E777}', t("Reset this page"));
     let width = ui.fonts(|f| f.layout_no_wrap(text.clone(), egui::TextStyle::Button.resolve(ui.style()), Color32::WHITE).size().x) + 24.0;
     let top = ui.cursor().min.y + 4.0;
@@ -553,7 +553,11 @@ fn reset_button(ui: &mut egui::Ui, enabled: bool) -> bool {
     let mut child = ui.new_child(egui::UiBuilder::new().id_salt("page-reset").max_rect(rect).layout(egui::Layout::right_to_left(Align::Center)));
     child.spacing_mut().button_padding = Vec2::new(12.0, 6.0);
     ui.data_mut(|d| d.insert_temp(egui::Id::new(RESET_ROOM), width + 12.0));
-    child.add_enabled(enabled, egui::Button::new(text)).clicked()
+    let mut r = child.add_enabled(enabled, egui::Button::new(text));
+    if let Some(hint) = hint {
+        r = r.on_hover_text(hint);
+    }
+    r.clicked()
 }
 
 /// The title of a page, with a line under it saying what it is for.
@@ -1624,10 +1628,17 @@ impl DeskApp {
                     ScrollArea::vertical().id_salt(("look-page", tab as u8)).auto_shrink([false, false]).show(ui, |ui| {
                         match (tab, widget_kind, fence.widget.as_mut()) {
                             (PTab::Widget, Some(kind), Some(wc)) => {
-                                ui.spacing_mut().item_spacing.y = 8.0;
                                 let was = wc.data.clone();
+                                // Before the page is drawn, so that it shows the values just reset.
+                                let hint = t("Puts the options of this page back. Your lists, links, places and texts stay.");
+                                let reset = reset_button(ui, crate::widgets::options_changed(kind.id, &wc.data), Some(hint));
+                                if reset {
+                                    crate::widgets::reset_options(kind.id, &mut wc.data);
+                                }
+                                page_head(ui, t("Widget settings"), None);
+                                ui.spacing_mut().item_spacing.y = 8.0;
                                 crate::widgets::set_current_box(ui.ctx(), fence.id);
-                                let edited = (kind.make)().settings(ui, &mut wc.data);
+                                let edited = reset | (kind.make)().settings(ui, &mut wc.data);
                                 dirty |= edited;
                                 // (Only what the person changed: some settings also write their defaults.)
                                 if edited && wc.data != was {
@@ -1725,7 +1736,7 @@ impl DeskApp {
                             _ => {
                                 let bit = 1u16 << tab as u8;
                                 // Before the page is drawn, so that it shows the values just reset.
-                                let reset = reset_button(ui, page_changed(fence, tab, settings));
+                                let reset = reset_button(ui, page_changed(fence, tab, settings), None);
                                 if reset {
                                     *fence = page_reset(fence, tab, settings);
                                 }

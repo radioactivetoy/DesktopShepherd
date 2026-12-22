@@ -26,7 +26,8 @@ pub enum Kind {
     /// A soft glow from the outline `width` inwards. `color`: not premultiplied; its alpha is the
     /// strength at the edge.
     Glow { width: f32 },
-    /// Light or shade from the outline `width` inwards, fading smoothly. `color`: as for `Glow`.
+    /// Light or shade from the outline `width` inwards, fading smoothly, with round corners.
+    /// `color`: as for `Glow`; it runs to `color2` like a border's (whose alpha isn't used).
     Inner { width: f32 },
     /// The line `width` wide just inside the outline, lit around the point `at` and gone `radius`
     /// away from it. `color`: as for `Glow`.
@@ -134,6 +135,36 @@ pub fn rounded_sdf(at: Pos2, rect: Rect, radii: [f32; 4]) -> f32 {
     egui::vec2(q.x.max(0.0), q.y.max(0.0)).length() + q.x.max(q.y).min(0.0) - r
 }
 
+/// How strong the inner light is at `at` (0..1, before its own opacity): the same maths as the pixel
+/// shader (`blurred_box`), here so that it can be tested.
+#[cfg(test)]
+pub fn inner_fade(at: Pos2, rect: Rect, radii: [f32; 4], width: f32) -> f32 {
+    let near_erf = |x: f32| {
+        let a = x.abs();
+        let d = 1.0 + (0.278393 + (0.230389 + 0.078108 * a * a) * a) * a;
+        x.signum() * (1.0 - 1.0 / d.powi(4))
+    };
+    let (half, p, sigma) = (rect.size() / 2.0, at - rect.center(), width / 2.5);
+    let lim = half.x.min(half.y);
+    let (from, to) = ((p.y - 3.0 * sigma).max(-half.y), (p.y + 3.0 * sigma).min(half.y));
+    let row = (to - from) / 8.0;
+    let mut sum = 0.0;
+    for i in 0..8 {
+        let y = from + row * (i as f32 + 0.5);
+        let d = (y - p.y) / sigma;
+        let side = |r: f32| {
+            let r = r.min(lim);
+            let up = (y.abs() - half.y + r).max(0.0);
+            half.x - r + (r * r - up * up).max(0.0).sqrt()
+        };
+        let (left, right) = if y > 0.0 { (side(radii[3]), side(radii[2])) } else { (side(radii[0]), side(radii[1])) };
+        let k = std::f32::consts::FRAC_1_SQRT_2 / sigma;
+        sum += 0.5 * (near_erf((p.x + left) * k) - near_erf((p.x - right) * k)) * (-0.5 * d * d).exp();
+    }
+    let b = (sum * row * 0.39894228 / sigma).clamp(0.0, 1.0);
+    ((1.0 - b * b - 0.006) / 0.994).clamp(0.0, 1.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -157,6 +188,27 @@ mod tests {
         assert!(near(rounded_sdf(Pos2::new(100.0, 60.0), r, radii), 800.0_f32.sqrt() - 20.0));
         // A radius bigger than half the box is cut to it.
         assert!(near(rounded_sdf(Pos2::new(50.0, 30.0), r, [500.0; 4]), -30.0));
+    }
+
+    #[test]
+    fn the_inner_light_fades_evenly_and_bends_round_the_corners() {
+        let r = Rect::from_min_max(Pos2::ZERO, Pos2::new(200.0, 160.0));
+        let radii = [8.0, 0.0, 30.0, 8.0];
+        let at = |x: f32, y: f32| inner_fade(Pos2::new(x, y), r, radii, 24.0);
+        // From the side inwards: strong, always weaker, gone.
+        assert!((0.7..0.8).contains(&at(100.0, 0.5)), "{}", at(100.0, 0.5));
+        for i in 0..24 {
+            assert!(at(100.0, i as f32) >= at(100.0, i as f32 + 1.0));
+        }
+        assert!(at(100.0, 24.0) < 0.02);
+        assert_eq!(at(100.0, 80.0), 0.0);
+        // Alike on every side.
+        assert!((at(100.0, 6.0) - at(6.0, 80.0)).abs() < 0.01);
+        assert!((at(100.0, 6.0) - at(100.0, 154.0)).abs() < 0.01);
+        // In a corner the light of both sides adds up (no straight mitre), more so in a round one.
+        let depth = 10.0;
+        assert!(at(depth, depth) > at(100.0, depth) * 1.5);
+        assert!(at(200.0 - depth, depth) < at(depth, depth));
     }
 
     #[test]

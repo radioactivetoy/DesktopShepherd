@@ -100,6 +100,99 @@ pub const REGISTRY: &[WidgetKind] = &[
 ];
 
 
+/// The options "Reset this page" puts back on a widget's own settings page, with what each is when
+/// it was never set (null: it depends on Windows, or on other options). What the person made or
+/// chose (tasks, links, places, symbols, dates, texts, pictures) is never in this list.
+fn options(kind: &str) -> Vec<(&'static str, Value)> {
+    let own = match kind {
+        "clock" => vec![("h24", Value::Null), ("face", Value::Null), ("seconds", json!(false))],
+        "note" => vec![("formatting", json!(true)), ("paper", json!(true))],
+        "sysmon" => vec![
+            ("cpu", json!(true)),
+            ("mem", json!(true)),
+            ("disks", json!(true)),
+            ("net", json!(true)),
+            ("bits", json!(false)),
+            ("ip", json!(true)),
+            ("wifi_name", json!(false)),
+            ("public_ip", json!(false)),
+        ],
+        "laptop" => computer::COMPUTER_LINES.iter().map(|l| (l.0, json!(l.2))).collect(),
+        "media" => vec![("volume_scope", json!("app"))],
+        "weather" => vec![("fahrenheit", Value::Null), ("view", json!(""))],
+        "timer" => vec![("pomodoro", json!(false)), ("work", json!(25)), ("short", json!(5)), ("long", json!(15)), ("presets", Value::Null)],
+        "calendar" => vec![("sunday", Value::Null), ("weeks", json!(false))],
+        "agenda" => vec![("days", json!(7))],
+        "picture" => vec![("fill", json!(false)), ("interval", json!(5)), ("random", json!(false))],
+        "links" => vec![("icons", json!(false))],
+        "recent" => vec![("count", json!(10)), ("types", json!("")), ("folders", json!(true))],
+        "countdown" => vec![("hours", json!(false)), ("nearest", json!(false))],
+        "quotes" => vec![("pct", json!(true)), ("interval", json!(15))],
+        _ => Vec::new(),
+    };
+    own.into_iter().chain([("accent", Value::Null), ("text_scale", json!(1.0))]).collect()
+}
+
+/// Whether "Reset this page" would change anything on the settings page of a widget.
+pub fn options_changed(kind: &str, data: &Value) -> bool {
+    options(kind).iter().any(|(key, usual)| data.get(*key).is_some_and(|v| v != usual))
+}
+
+/// "Reset this page" on the settings page of a widget.
+pub fn reset_options(kind: &str, data: &mut Value) {
+    let rounds = data.get("pomodoro").and_then(|v| v.as_bool()).unwrap_or(false);
+    let Some(o) = data.as_object_mut() else { return };
+    for (key, _) in options(kind) {
+        o.remove(key);
+    }
+    match kind {
+        // The round under way belonged to the Pomodoro.
+        "timer" if rounds => {
+            for key in ["round", "len", "end", "paused", "done", "done_at"] {
+                o.remove(key);
+            }
+        }
+        "picture" => picture::forget_pictures(),
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod reset_tests {
+    use super::*;
+
+    #[test]
+    fn a_reset_puts_the_options_back_and_keeps_what_the_person_made() {
+        let mut d = json!({ "symbols": [{ "s": "ORCL" }], "pct": false, "interval": 60, "text_scale": 1.3 });
+        assert!(options_changed("quotes", &d));
+        reset_options("quotes", &mut d);
+        assert_eq!(d, json!({ "symbols": [{ "s": "ORCL" }] }));
+        assert!(!options_changed("quotes", &d));
+        // An option saved as it usually is has nothing to reset.
+        assert!(!options_changed("picture", &json!({ "fill": false, "path": "a.png" })));
+        assert!(options_changed("todo", &json!({ "items": [], "accent": "#112233" })));
+        assert!(!options_changed("todo", &Value::Null));
+    }
+
+    #[test]
+    fn a_reset_stops_a_pomodoro_but_not_a_plain_countdown() {
+        let mut d = json!({ "pomodoro": true, "work": 50, "round": 3, "len": 1000, "end": 99, "paused": 0 });
+        reset_options("timer", &mut d);
+        assert_eq!(d, json!({}));
+        let mut d = json!({ "len": 1000, "end": 99, "presets": [1, 2, 3] });
+        reset_options("timer", &mut d);
+        assert_eq!(d, json!({ "len": 1000, "end": 99 }));
+    }
+
+    #[test]
+    fn a_reset_never_takes_what_the_person_made() {
+        let made = ["items", "symbols", "places", "place", "lat", "lon", "shown", "zones", "urls", "calendars", "text", "strokes", "path", "folder", "mode"];
+        for k in REGISTRY {
+            assert!(options(k.id).iter().all(|(key, _)| !made.contains(key)), "{}", k.id);
+        }
+    }
+}
+
 /// The graphics device was reset: textures the widgets keep outside egui are made again.
 pub fn textures_lost() {
     links::reset_textures();

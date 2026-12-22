@@ -753,6 +753,26 @@ mod edge_tests {
             assert_eq!(pixel(&p, 4, 4), CLEAR, "{:?} outside the corner", e.kind);
         }
     }
+
+    #[test]
+    fn the_inner_light_is_drawn_as_worked_out() {
+        let rect = Rect::from_min_max(Pos2::new(2.0, 2.0), Pos2::new(62.0, 58.0));
+        let radii = [10.0, 0.0, 20.0, 4.0];
+        let e = Edge { kind: Kind::Inner { width: 14.0 }, radii, color: [1.0, 0.0, 0.0, 0.8], color2: [0.0, 0.0, 1.0, 0.0] };
+        let Some(p) = draw(1.0, rect, &[e]) else { return };
+        for y in 0..64 {
+            for x in 0..64 {
+                let at = Pos2::new(x as f32 + 0.5, y as f32 + 0.5);
+                let inside = (0.5 - crate::edge::rounded_sdf(at, rect, radii)).clamp(0.0, 1.0);
+                let want = 0.8 * 255.0 * inside * crate::edge::inner_fade(at, rect, radii, 14.0);
+                let [r, _, b, a] = pixel(&p, x, y);
+                assert!((a as f32 - want).abs() <= 2.5, "{x},{y}: {a}, not {want}");
+                // Red at the top left, blue at the bottom right.
+                let t = ((at.x - 2.0) / 60.0 + (at.y - 2.0) / 56.0).clamp(0.0, 2.0) / 2.0;
+                assert!((r as f32 - want * (1.0 - t)).abs() <= 2.5 && (b as f32 - want * t).abs() <= 2.5, "{x},{y}: colour");
+            }
+        }
+    }
 }
 
 /// Tinted icons (`fence_view::TINT_UV`) drawn for real, on Windows' software DirectX.

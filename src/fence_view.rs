@@ -698,8 +698,14 @@ fn paint_inner_glow(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f
     let border = border_rgb(fence, fence.accent_border == 1);
     let Some((color, width, alpha)) = inner_glow_look(fence.inner_glow, fence.inner_glow_color, border, fence.inner_glow_size, fence.inner_glow_strength) else { return };
     let [r, g, b] = crate::ink::night_rgb(color).map(|v| v as f32 / 255.0);
+    // A light in the border's own colour follows a border that runs from one colour to another.
+    let second = match (fence.inner_glow, fence.inner_glow_color, fence.border_style, fence.accent_border) {
+        (1, None, 0, 0) => fence.border_gradient,
+        _ => None,
+    };
+    let [r2, g2, b2] = second.map(|c| crate::ink::night_rgb(c).map(|v| v as f32 / 255.0)).unwrap_or([r, g, b]);
     let kind = edge::Kind::Inner { width: width * scale };
-    edge::paint(painter, rect, Edge { kind, radii: scaled_radii(fence, scale), color: [r, g, b, alpha], color2: [0.0; 4] });
+    edge::paint(painter, rect, Edge { kind, radii: scaled_radii(fence, scale), color: [r, g, b, alpha], color2: [r2, g2, b2, alpha] });
 }
 
 #[cfg(test)]

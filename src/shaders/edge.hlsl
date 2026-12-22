@@ -3,7 +3,7 @@
 // light that follows the mouse. Compiled bytecode:
 // edge_vs.cso / edge_ps.cso. After changing this file run scripts\compile-shaders.ps1 and commit
 // the .cso files. Everything is in physical pixels. The distance maths is mirrored in Rust
-// (edge::rounded_sdf), keep the two alike.
+// (edge::rounded_sdf, edge::inner_fade), keep the two alike.
 cbuffer E : register(b0) {
     float4 screen; // xy: size of the picture being drawn into
     float4 rect;   // the box: left, top, right, bottom
@@ -31,6 +31,34 @@ float light(float2 n) {
     float key = pow(max(dot(n, float2(-0.6, -0.8)), 0.0), 2.4);
     float back = pow(max(dot(n, float2(0.6, 0.8)), 0.0), 3.0) * 0.18;
     return min(0.10 + key + back, 1.0);
+}
+
+// How much of the point `p` is covered by the box blurred by `sigma` (1 deep inside, a half on a
+// straight side, less in a corner): the light inside comes from everywhere round the box, so its
+// corners are round by themselves. Along x the blur is exact, along y it is added up from 8 rows.
+// `near_erf` is the usual close approximation of the error function. Mirrored in edge::inner_fade.
+float near_erf(float x) {
+    float a = abs(x);
+    float d = 1.0 + (0.278393 + (0.230389 + 0.078108 * a * a) * a) * a;
+    d *= d;
+    return sign(x) * (1.0 - 1.0 / (d * d));
+}
+float blurred_box(float2 p, float2 half_size, float lim, float sigma) {
+    float from = max(p.y - 3.0 * sigma, -half_size.y);
+    float to = min(p.y + 3.0 * sigma, half_size.y);
+    float row_h = (to - from) / 8.0;
+    float sum = 0.0;
+    [unroll] for (int i = 0; i < 8; i++) {
+        float y = from + row_h * (i + 0.5);
+        float d = (y - p.y) / sigma;
+        // Where this row starts and ends: its two corners may have different radii.
+        float2 r = min(y > 0.0 ? radii.wz : radii.xy, lim);
+        float2 up = max(abs(y) - half_size.y + r, 0.0);
+        float2 side = half_size.x - r + sqrt(max(r * r - up * up, 0.0));
+        float across = 0.5 * (near_erf((p.x + side.x) * 0.70710678 / sigma) - near_erf((p.x - side.y) * 0.70710678 / sigma));
+        sum += across * exp(-0.5 * d * d);
+    }
+    return saturate(sum * row_h * 0.39894228 / sigma);
 }
 
 float4 ps(float4 pos : SV_POSITION) : SV_TARGET {
@@ -89,9 +117,17 @@ float4 ps(float4 pos : SV_POSITION) : SV_TARGET {
         else g = lerp(faded(col.rgb, a * 0.05), float4(0.0, 0.0, 0.0, 0.0), (t - 0.7) / 0.3);
         c = g * inside;
     } else if (kind == 3) {
-        // Inner light or shadow: strongest at the edge, gone par.y further in.
-        float f = 1.0 - saturate(depth / par.y);
-        c = faded(col.rgb, col.a * f * f) * inside;
+        // Inner light or shadow: strongest at the edge, gone par.y further in, its colour running
+        // like the border's. Mixed as plain see-through colour, not with `faded`: that makes the
+        // weak end of a light fade far too bright, so it looked like a solid frame.
+        float sigma = par.y / 2.5;
+        [branch] if (inside > 0.0 && depth < 3.0 * sigma) {
+            float b = blurred_box(p, half_size, lim, sigma);
+            float f = saturate((1.0 - b * b - 0.006) / 0.994);
+            float t = saturate(((pos.x - rect.x) / (rect.z - rect.x) + (pos.y - rect.y) / (rect.w - rect.y)) * 0.5);
+            float a = col.a * f * inside;
+            c = float4(lerp(col.rgb, col2.rgb, t) * a, a);
+        }
     } else if (kind == 4) {
         // The line par.y wide, lit around the mouse (extra.xy) and dark extra.z away from it.
         float f = saturate(1.0 - distance(pos.xy, extra.xy) / extra.z);
