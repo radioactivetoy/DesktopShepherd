@@ -4,6 +4,16 @@ use super::*;
 
 pub(super) struct Calendar;
 
+/// The first day of the week (0 = Monday): the person's saved "Week starts on Sunday" choice,
+/// else what Windows says.
+fn first_day(data: &Value) -> u32 {
+    match data.get("sunday").and_then(|v| v.as_bool()) {
+        Some(true) => 6,
+        Some(false) => 0,
+        None => crate::regional::get().first_day,
+    }
+}
+
 impl DeskWidget for Calendar {
     fn ui(&self, ui: &mut Ui, data: &mut Value) -> WidgetOutput {
         use chrono::{Datelike, NaiveDate};
@@ -11,7 +21,7 @@ impl DeskWidget for Calendar {
         let accent = widget_accent(data, Color32::from_rgb(70, 140, 230));
         let mut out = WidgetOutput::default();
         let today = chrono::Local::now().date_naive();
-        let sunday_first = data_bool(data, "sunday", false);
+        let first_day = first_day(data);
         // Months away from this one (arrows), not saved.
         let mid = ui.make_persistent_id("cal-month");
         let mut shift: i32 = ui.ctx().data(|d| d.get_temp(mid)).unwrap_or(0);
@@ -33,11 +43,7 @@ impl DeskWidget for Calendar {
                         shift += 1;
                     }
                 });
-                let names: [&str; 7] = if sunday_first {
-                    [6, 0, 1, 2, 3, 4, 5].map(crate::i18n::weekday_short)
-                } else {
-                    [0, 1, 2, 3, 4, 5, 6].map(crate::i18n::weekday_short)
-                };
+                let names: [&str; 7] = [0, 1, 2, 3, 4, 5, 6].map(|i| crate::i18n::weekday_short(first_day + i));
                 let cw = ui.available_width() / 7.0;
                 let ch = ((ui.available_height() - 20.0) / 6.0).clamp(14.0, 34.0);
                 let (head, _) = ui.allocate_exact_size(egui::vec2(cw * 7.0, 18.0 * sc), Sense::hover());
@@ -45,7 +51,7 @@ impl DeskWidget for Calendar {
                     let c = Pos2::new(head.min.x + cw * (i as f32 + 0.5), head.center().y);
                     ui.painter().text(c, egui::Align2::CENTER_CENTER, *n, egui::FontId::proportional(11.5 * sc), crate::ink::gray(215));
                 }
-                let lead = if sunday_first { first.weekday().num_days_from_sunday() } else { first.weekday().num_days_from_monday() } as i64;
+                let lead = crate::regional::week_column(first, first_day) as i64;
                 let (grid, _) = ui.allocate_exact_size(egui::vec2(cw * 7.0, ch * 6.0), Sense::hover());
                 for cell in 0..42i64 {
                     let day = first + chrono::Duration::days(cell - lead);
@@ -75,7 +81,7 @@ impl DeskWidget for Calendar {
 
     fn settings(&self, ui: &mut Ui, data: &mut Value) -> bool {
         let mut changed = look_settings(ui, data, true);
-        let mut sunday = data_bool(data, "sunday", false);
+        let mut sunday = first_day(data) == 6;
         if ui.checkbox(&mut sunday, t("Week starts on Sunday")).changed() {
             data["sunday"] = json!(sunday);
             changed = true;
@@ -84,3 +90,15 @@ impl DeskWidget for Calendar {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_saved_week_start_wins() {
+        assert_eq!(first_day(&json!({"sunday": true})), 6);
+        assert_eq!(first_day(&json!({"sunday": false})), 0);
+        assert_eq!(first_day(&json!({})), crate::regional::get().first_day);
+    }
+}

@@ -562,6 +562,13 @@ pub fn main_hwnd() -> isize {
     WAKE_HWND.load(Ordering::SeqCst)
 }
 
+/// Whether a WM_SETTINGCHANGE names "intl" (Windows' region settings).
+unsafe fn is_intl(lp: LPARAM) -> bool {
+    let p = lp.0 as *const u16;
+    // (Read one unit at a time and stop at the first difference, so a shorter string is never passed.)
+    !p.is_null() && "intl\0".encode_utf16().enumerate().all(|(i, c)| *p.add(i) == c)
+}
+
 unsafe extern "system" fn main_wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     // Windows' right-click menu, while open, draws its submenus through its owner (us).
     if let Some(r) = crate::shellmenu::handle_menu_msg(m, wp, lp) {
@@ -636,6 +643,10 @@ unsafe extern "system" fn main_wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) 
         }
         // Windows' accent colour or theme changed.
         0x0320 | WM_SETTINGCHANGE => {
+            // Region settings (12/24 hours, first weekday, units): the widgets follow them.
+            if m == WM_SETTINGCHANGE && is_intl(lp) {
+                crate::regional::reload();
+            }
             COLORS_CHANGED.store(true, Ordering::SeqCst);
             wake_after(Duration::from_millis(300));
             DefWindowProcW(h, m, wp, lp)

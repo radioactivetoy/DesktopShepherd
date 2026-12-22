@@ -167,7 +167,7 @@ fn paint_zones(ui: &mut Ui, zones: &[(String, String)], h24: bool, sc: f32, now:
         } else {
             label.trim().to_string()
         };
-        let text = if h24 { there.format("%H:%M").to_string() } else { there.format("%I:%M %p").to_string() };
+        let text = crate::regional::time_of_day(chrono::Timelike::hour(&there), chrono::Timelike::minute(&there), h24);
         let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().min(300.0), row_h), Sense::hover());
         let p = ui.painter_at(rect);
         let col = if night { crate::ink::gray(150) } else { crate::ink::gray(225) };
@@ -234,8 +234,8 @@ fn paint_analog(ui: &mut Ui, d: f32, now: chrono::DateTime<chrono::Local>, secon
 impl DeskWidget for Clock {
     fn ui(&self, ui: &mut Ui, data: &mut Value) -> WidgetOutput {
         let now = chrono::Local::now();
-        let h24 = data.get("h24").and_then(|v| v.as_bool()).unwrap_or(true);
-        let time = if h24 { now.format("%H:%M").to_string() } else { now.format("%I:%M %p").to_string() };
+        let h24 = data_bool(data, "h24", crate::regional::get().h24);
+        let time = crate::regional::time_of_day(chrono::Timelike::hour(&now), chrono::Timelike::minute(&now), h24);
         let sc = text_scale(data);
         let changed = false;
         let analog = data.get("face").and_then(|v| v.as_str()) == Some("analog");
@@ -298,7 +298,7 @@ impl DeskWidget for Clock {
                 changed = true;
             }
         }
-        let mut h24 = data_bool(data, "h24", true);
+        let mut h24 = data_bool(data, "h24", crate::regional::get().h24);
         if ui.checkbox(&mut h24, t("24-hour clock")).changed() {
             data["h24"] = json!(h24);
             changed = true;

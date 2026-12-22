@@ -291,7 +291,7 @@ impl DeskWidget for Quotes {
         let footer = if unavailable {
             t("prices unavailable right now").to_string()
         } else if let Some(u) = updated {
-            tf("updated {}", &[&u.format("%H:%M")])
+            tf("updated {}", &[&crate::regional::time(&u)])
         } else {
             t("Loading prices…").to_string()
         };

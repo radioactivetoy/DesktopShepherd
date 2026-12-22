@@ -530,6 +530,10 @@ impl DeskApp {
             self.font_names = vec!["\u{0}restyle".into()]; // forces the restyle below
         }
         self.accent_applied = Some(self.layout.settings.follow_accent);
+        // Windows' region settings changed: the widgets write times and dates the new way.
+        if crate::regional::take_changed() {
+            self.redraw_all = true;
+        }
         colour_changed
     }
 

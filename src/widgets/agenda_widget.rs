@@ -300,10 +300,11 @@ fn agenda_month(ui: &mut Ui, cals: &[crate::agenda::CalView], open: &mut Option<
     let pid = ui.make_persistent_id("agenda-month-sel");
     let chosen: chrono::NaiveDate = ui.ctx().data(|d| d.get_temp(pid)).unwrap_or(today);
     let (head, _) = ui.allocate_exact_size(egui::vec2(cw * 7.0, 16.0 * sc), Sense::hover());
-    for (i, n) in [0, 1, 2, 3, 4, 5, 6].map(crate::i18n::weekday_short).iter().enumerate() {
+    let first_day = crate::regional::get().first_day;
+    for (i, n) in [0, 1, 2, 3, 4, 5, 6].map(|i| crate::i18n::weekday_short(first_day + i)).iter().enumerate() {
         ui.painter().text(Pos2::new(head.min.x + cw * (i as f32 + 0.5), head.center().y), egui::Align2::CENTER_CENTER, *n, egui::FontId::proportional(11.0 * sc), crate::ink::gray(200));
     }
-    let lead = first.weekday().num_days_from_monday() as i64;
+    let lead = crate::regional::week_column(first, first_day) as i64;
     let (grid, _) = ui.allocate_exact_size(egui::vec2(cw * 7.0, ch * 6.0), Sense::hover());
     let grid_first = first - chrono::Duration::days(lead);
     let day_lists = agenda_days(cals, grid_first, 42);
@@ -367,7 +368,7 @@ fn agenda_month(ui: &mut Ui, cals: &[crate::agenda::CalView], open: &mut Option<
                 ui.painter().rect_filled(r, 3.0, crate::ink::white_alpha(22));
             }
             ui.painter().rect_filled(egui::Rect::from_min_size(Pos2::new(r.min.x + 1.0, r.min.y + 2.0), egui::vec2(3.0, r.height() - 4.0)), 1.5, CAL_COLORS[ci % CAL_COLORS.len()]);
-            let when = if e.all_day { String::new() } else { format!("{}  ", e.start.format("%H:%M")) };
+            let when = if e.all_day { String::new() } else { format!("{}  ", crate::regional::time(&e.start)) };
             let g = ui.painter().layout_no_wrap(format!("{when}{}", e.title), egui::FontId::proportional(12.5 * sc), crate::ink::gray(230));
             ui.painter().with_clip_rect(r).galley(Pos2::new(r.min.x + 9.0, r.center().y - g.size().y / 2.0), g, crate::ink::strong());
             if resp.clicked() {
@@ -388,12 +389,12 @@ fn agenda_week(ui: &mut Ui, cals: &[crate::agenda::CalView], open: &mut Option<A
     let today = chrono::Local::now().date_naive();
     let sid = ui.make_persistent_id("agenda-week");
     let mut shift: i64 = ui.ctx().data(|d| d.get_temp(sid)).unwrap_or(0);
-    let monday = today - chrono::Duration::days(today.weekday().num_days_from_monday() as i64) + chrono::Duration::weeks(shift);
-    let sunday = monday + chrono::Duration::days(6);
-    let title = if monday.month() == sunday.month() {
-        format!("{} – {} {}", monday.day(), sunday.day(), crate::i18n::month_name(sunday.month()))
+    let start = today - chrono::Duration::days(crate::regional::week_column(today, crate::regional::get().first_day) as i64) + chrono::Duration::weeks(shift);
+    let end = start + chrono::Duration::days(6);
+    let title = if start.month() == end.month() {
+        format!("{} – {} {}", start.day(), end.day(), crate::i18n::month_name(end.month()))
     } else {
-        format!("{} – {}", crate::i18n::short_date(monday), crate::i18n::short_date(sunday))
+        format!("{} – {}", crate::i18n::short_date(start), crate::i18n::short_date(end))
     };
     match agenda_nav(ui, &title, sc, shift != 0) {
         Some(0) => shift = 0,
@@ -406,9 +407,9 @@ fn agenda_week(ui: &mut Ui, cals: &[crate::agenda::CalView], open: &mut Option<A
     let height = (ui.available_height() - 4.0).max(40.0);
     let (area, _) = ui.allocate_exact_size(egui::vec2(cw * 7.0, height), Sense::hover());
     let chip_h = 30.0 * sc;
-    let day_lists = agenda_days(cals, monday, 7);
+    let day_lists = agenda_days(cals, start, 7);
     for i in 0..7 {
-        let day = monday + chrono::Duration::days(i);
+        let day = start + chrono::Duration::days(i);
         let col = egui::Rect::from_min_size(Pos2::new(area.min.x + cw * i as f32, top), egui::vec2(cw, height));
         if i > 0 {
             ui.painter().line_segment([col.left_top(), col.left_bottom()], egui::Stroke::new(1.0_f32, crate::ink::white_alpha(18)));
@@ -444,7 +445,13 @@ fn agenda_week(ui: &mut Ui, cals: &[crate::agenda::CalView], open: &mut Option<A
             let clip = ui.painter().with_clip_rect(r.shrink(1.0));
             let mut y = inner.min.y;
             if timed {
-                let tg = ui.painter().layout_no_wrap(e.start.format("%H:%M").to_string(), egui::FontId::proportional(10.0 * sc), crate::ink::gray(235));
+                let lay = |text: String| ui.painter().layout_no_wrap(text, egui::FontId::proportional(10.0 * sc), crate::ink::gray(235));
+                let mut tg = lay(crate::regional::time(&e.start));
+                if tg.size().x > inner.width() {
+                    // "3:05 PM" doesn't fit a narrow column: "3:05p" does.
+                    use chrono::Timelike;
+                    tg = lay(crate::regional::narrow_time(e.start.hour(), e.start.minute(), crate::regional::get().h24));
+                }
                 y += tg.size().y;
                 clip.galley(inner.min, tg, crate::ink::strong());
             }
@@ -457,7 +464,7 @@ fn agenda_week(ui: &mut Ui, cals: &[crate::agenda::CalView], open: &mut Option<A
             if resp.clicked() {
                 *open = Some((agenda_day_title(day), vec![(*ci, (**e).clone())]));
             }
-            resp.on_hover_text(if timed { format!("{} {}", e.start.format("%H:%M"), e.title) } else { e.title.clone() });
+            resp.on_hover_text(if timed { format!("{} {}", crate::regional::time(&e.start), e.title) } else { e.title.clone() });
         }
         if evs.len() > shown {
             let r = egui::Rect::from_min_size(Pos2::new(col.min.x + 2.0, col.min.y + 34.0 + shown as f32 * (chip_h + 2.0)), egui::vec2(cw - 4.0, chip_h));
@@ -501,6 +508,9 @@ fn agenda_list(ui: &mut Ui, cals: &[crate::agenda::CalView], days: i64, open: &m
         if rows.is_empty() && cals.iter().all(|c| !c.loading) {
             ui.label(egui::RichText::new(tf("Nothing in the next {} days.", &[&days])).size(13.0 * sc).color(crate::ink::gray(190)));
         }
+        // The titles start after the times ("12:00 PM" needs more room than "12:00").
+        let noon = crate::regional::time_of_day(12, 0, crate::regional::get().h24);
+        let title_x = (14.0 + ui.painter().layout_no_wrap(noon, egui::FontId::proportional(12.5 * sc), Color32::WHITE).size().x + 8.0).max(62.0);
         let mut last_day = None;
         for (k, (day, ci, e)) in rows.iter().enumerate() {
             if last_day != Some(*day) {
@@ -519,11 +529,11 @@ fn agenda_list(ui: &mut Ui, cals: &[crate::agenda::CalView], days: i64, open: &m
                 ui.painter().rect_filled(r, 3.0, crate::ink::white_alpha(22));
             }
             ui.painter().circle_filled(Pos2::new(r.min.x + 5.0, r.center().y), 3.5, CAL_COLORS[ci % CAL_COLORS.len()]);
-            let when = if e.all_day { t("all day").to_string() } else { e.start.format("%H:%M").to_string() };
+            let when = if e.all_day { t("all day").to_string() } else { crate::regional::time(&e.start) };
             ui.painter().text(Pos2::new(r.min.x + 14.0, r.center().y), egui::Align2::LEFT_CENTER, when, egui::FontId::proportional(12.5 * sc), crate::ink::gray(185));
             let happening = !e.all_day && e.start <= now && now < e.end;
             let g = ui.painter().layout_no_wrap(e.title.clone(), egui::FontId::proportional(13.0 * sc), if happening { crate::ink::strong() } else { crate::ink::gray(230) });
-            let text_r = egui::Rect::from_min_max(Pos2::new(r.min.x + 62.0, r.min.y), r.max);
+            let text_r = egui::Rect::from_min_max(Pos2::new(r.min.x + title_x, r.min.y), r.max);
             ui.painter().with_clip_rect(text_r).galley(Pos2::new(text_r.min.x, r.center().y - g.size().y / 2.0), g, crate::ink::strong());
             if resp.clicked() {
                 *open = Some((agenda_day_title(*day), vec![(*ci, (*e).clone())]));
@@ -563,12 +573,12 @@ fn agenda_details(ui: &mut Ui, (heading, evs): &AgendaDetails, names: &[String],
             } else if e.end.date() != e.start.date() {
                 tf(
                     "{} to {}",
-                    &[&format!("{}, {}", wd_date(e.start.date()), e.start.format("%H:%M")), &format!("{}, {}", wd_date(e.end.date()), e.end.format("%H:%M"))],
+                    &[&format!("{}, {}", wd_date(e.start.date()), crate::regional::time(&e.start)), &format!("{}, {}", wd_date(e.end.date()), crate::regional::time(&e.end))],
                 )
             } else if e.end > e.start {
-                format!("{}, {} – {}", wd_date(e.start.date()), e.start.format("%H:%M"), e.end.format("%H:%M"))
+                format!("{}, {} – {}", wd_date(e.start.date()), crate::regional::time(&e.start), crate::regional::time(&e.end))
             } else {
-                format!("{}, {}", wd_date(e.start.date()), e.start.format("%H:%M"))
+                format!("{}, {}", wd_date(e.start.date()), crate::regional::time(&e.start))
             };
             ui.label(egui::RichText::new(when).size(12.5 * sc).color(crate::ink::gray(215)));
             if let Some(n) = names.get(*ci) {

@@ -212,7 +212,7 @@ fn staleness(age: chrono::Duration) -> (bool, bool) {
 
 /// "14:05", with the date in front when that isn't today.
 fn read_at(at: chrono::NaiveDateTime, now: chrono::NaiveDateTime) -> String {
-    let time = at.format("%H:%M").to_string();
+    let time = crate::regional::time(&at);
     if at.date() == now.date() {
         time
     } else {
@@ -278,6 +278,11 @@ fn places(data: &mut Value) -> Vec<(String, f64, f64)> {
         .unwrap_or_default()
 }
 
+/// °F (and mph) instead of °C: the person's saved choice, else what Windows says.
+fn fahrenheit_of(data: &Value) -> bool {
+    data["fahrenheit"].as_bool().unwrap_or_else(|| crate::regional::get().fahrenheit)
+}
+
 pub struct Weather;
 
 impl DeskWidget for Weather {
@@ -309,7 +314,7 @@ impl DeskWidget for Weather {
             }
         }
         let (place, lat, lon) = list[idx].clone();
-        let fahrenheit = data["fahrenheit"].as_bool().unwrap_or(false);
+        let fahrenheit = fahrenheit_of(data);
         // The look chosen in the settings ("" = adapts to the box size).
         let view = data["view"].as_str().unwrap_or("").to_string();
         let (f, err) = forecast(lat, lon, fahrenheit);
@@ -411,7 +416,7 @@ impl DeskWidget for Weather {
                     _ => days.get(1).and_then(|n| n.sunrise).map(|r| ("sunrise", r, t("Sunrise"))),
                 };
                 if let Some((ic, at, label)) = next_sun {
-                    items.push((ic, at.format("%H:%M").to_string(), label));
+                    items.push((ic, crate::regional::time(&at), label));
                 }
                 if d.uv >= 1.0 {
                     items.push(("uv-index", format!("{:.0}", d.uv), t("UV index")));
@@ -423,7 +428,10 @@ impl DeskWidget for Weather {
             for (i, (ic, value, label)) in items.iter().enumerate() {
                 let cx = x0 + cw * (i as f32 + 0.5);
                 draw_icon(ui, ic, Pos2::new(cx - 20.0, y + 24.0), 34.0);
-                p.text(Pos2::new(cx - 2.0, y + 11.0), egui::Align2::LEFT_TOP, value, font(13.0), white);
+                // (A long value, "10:45 PM", is shrunk so it stays clear of the next item's icon.)
+                let wide = p.layout_no_wrap(value.clone(), font(13.0), white).size().x;
+                let size = 13.0 * ((cw / 2.0 + 4.0) / wide.max(1.0)).min(1.0);
+                p.text(Pos2::new(cx - 2.0, y + 11.0), egui::Align2::LEFT_TOP, value, font(size), white);
                 p.text(Pos2::new(cx - 2.0, y + 28.0), egui::Align2::LEFT_TOP, *label, font(10.5), faint);
                 if *ic == "wind" && f.wind_dir.is_finite() {
                     // A small arrow showing where the wind blows to.
@@ -453,7 +461,7 @@ impl DeskWidget for Weather {
             let cw = full.width() / n as f32;
             for (i, &&(at, code, temp, day, rain)) in hours.iter().step_by(step).take(n).enumerate() {
                 let cx = x0 + cw * (i as f32 + 0.5);
-                let label = if i == 0 && at <= now_there { t("Now").to_string() } else { at.format("%H:%M").to_string() };
+                let label = if i == 0 && at <= now_there { t("Now").to_string() } else { crate::regional::time(&at) };
                 p.text(Pos2::new(cx, y + 8.0), egui::Align2::CENTER_TOP, label, font(11.0), faint);
                 draw_icon(ui, describe(code, day).0, Pos2::new(cx, y + 38.0), 38.0);
                 p.text(Pos2::new(cx, y + 56.0), egui::Align2::CENTER_TOP, format!("{temp:.0}°"), font(13.0), white);
@@ -600,18 +608,19 @@ impl DeskWidget for Weather {
             }
         }
         ui.separator();
-        let mut fahrenheit = data["fahrenheit"].as_bool().unwrap_or(false);
+        let mut fahrenheit = fahrenheit_of(data);
         ui.horizontal(|ui| {
             if ui.radio(!fahrenheit, "°C").clicked() && fahrenheit {
                 fahrenheit = false;
+                data["fahrenheit"] = json!(fahrenheit);
                 changed = true;
             }
             if ui.radio(fahrenheit, "°F").clicked() && !fahrenheit {
                 fahrenheit = true;
+                data["fahrenheit"] = json!(fahrenheit);
                 changed = true;
             }
         });
-        data["fahrenheit"] = json!(fahrenheit);
         ui.label(egui::RichText::new(t("Weather data by Open-Meteo.com, updated every 30 minutes while the widget is shown.")).size(11.0).color(crate::theme::faint()));
         changed
     }
