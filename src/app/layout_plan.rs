@@ -407,6 +407,7 @@ impl DeskApp {
             let x = (m.rect.min.x + f.monitor_offset[0]).clamp(m.rect.min.x, (m.rect.max.x - w).max(m.rect.min.x));
             let y = (m.rect.min.y + f.monitor_offset[1]).clamp(m.rect.min.y, (m.rect.max.y - h).max(m.rect.min.y));
             if (x - f.rect[0]).abs() > 0.5 || (y - f.rect[1]).abs() > 0.5 || (w - f.rect[2]).abs() > 0.5 {
+                storage::log_line(&format!("monitors: box \"{}\" moved from {:.0},{:.0} to {:.0},{:.0} (monitor #{mi}, offset {:.0},{:.0})", f.name, f.rect[0], f.rect[1], x, y, f.monitor_offset[0], f.monitor_offset[1]));
                 f.rect[0] = x;
                 f.rect[1] = y;
                 f.rect[2] = w;
