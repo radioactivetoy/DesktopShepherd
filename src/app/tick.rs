@@ -54,6 +54,13 @@ impl DeskApp {
             if was.is_some() && now.is_some() && was != now {
                 self.icons.forget(desktop::RECYCLE_BIN);
             }
+            // Files that changed since the last read get their picture fetched again. (The Recycle
+            // Bin is handled above.)
+            for (key, new) in found.iter().filter(|(k, _)| **k != bin) {
+                if let Some(preview_only) = self.items.get(key).and_then(|old| picture_changed(old, new)) {
+                    self.icons.changed(&new.path, preview_only);
+                }
+            }
             self.items = found;
             self.items_rev = self.items_rev.wrapping_add(1);
             changed_files = true;
@@ -843,6 +850,12 @@ fn sync_step(shared: Option<std::time::SystemTime>, seen: Option<std::time::Syst
     }
 }
 
+/// Whether an item's picture is out of date: its date or size changed. Some(true): only its content
+/// preview (a folder's date changes with its contents, its icon doesn't).
+fn picture_changed(old: &crate::model::DeskItem, new: &crate::model::DeskItem) -> Option<bool> {
+    (old.modified != new.modified || old.size != new.size).then_some(new.is_dir)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -864,5 +877,19 @@ mod tests {
         // While running: a newer shared file is loaded, an unchanged one left alone.
         assert_eq!(sync_step(Some(later), Some(t0), Some(t0)), SyncStep::Load(later));
         assert_eq!(sync_step(Some(t0), Some(t0), Some(later)), SyncStep::Nothing);
+    }
+}
+
+#[cfg(test)]
+mod picture_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_new_date_or_size_refreshes_a_picture() {
+        let item = |size, modified, is_dir| crate::model::DeskItem { path: "C:\\D\\a".into(), name: "a".into(), ext: String::new(), is_dir, category: crate::model::Category::Other, on_desktop: true, size, modified, hidden: false };
+        assert_eq!(picture_changed(&item(1, 5, false), &item(1, 5, false)), None);
+        assert_eq!(picture_changed(&item(1, 5, false), &item(2, 5, false)), Some(false));
+        assert_eq!(picture_changed(&item(1, 5, false), &item(1, 6, false)), Some(false));
+        assert_eq!(picture_changed(&item(0, 5, true), &item(0, 6, true)), Some(true));
     }
 }
