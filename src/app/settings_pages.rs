@@ -370,7 +370,6 @@ impl DeskApp {
             };
             ui.label(egui::RichText::new(title).color(crate::theme::soft()).size(15.0));
             ui.add_space(12.0);
-            let [sw, sh] = desktop::primary_screen_points();
             if self.persist && ui.button(t("Export layout…")).on_hover_text(t("Save all boxes and settings to a file (it includes your agenda links)")).clicked() {
                 self.actions.push(Act::ExportLayout);
             }
@@ -378,15 +377,7 @@ impl DeskApp {
                 self.actions.push(Act::ImportLayout);
             }
             if self.persist && ui.button(t("Bring every box back on screen")).clicked() {
-                let main = Rect::from_min_size(Pos2::ZERO, Vec2::new(sw, sh));
-                for f in &mut self.layout.fences {
-                    f.rect[2] = f.rect[2].min(main.width());
-                    f.rect[3] = f.rect[3].min(main.height());
-                    f.rect[0] = f.rect[0].clamp(main.min.x, (main.max.x - f.rect[2]).max(main.min.x));
-                    f.rect[1] = f.rect[1].clamp(main.min.y, (main.max.y - f.rect[3]).max(main.min.y));
-                }
-                self.place_all_boxes();
-                self.mark_dirty();
+                self.bring_lost_boxes_back(&monitors);
             }
         });
         if monitors.len() > 1 {
