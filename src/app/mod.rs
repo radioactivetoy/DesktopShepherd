@@ -1319,6 +1319,8 @@ pub enum MenuPage {
     Shortcut,
     /// Sound output devices (media boxes).
     Output,
+    /// Sound input devices (Computer boxes).
+    Input,
     /// The box's less used entries.
     More,
     /// A new folder or shortcut (under "New").

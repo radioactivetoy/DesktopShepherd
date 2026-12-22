@@ -639,6 +639,7 @@ pub(super) static IT: &[(&str, &str)] = &[
     ("Volume {} %", "Volume {} %"),
     ("Sound output", "Uscita audio"),
     ("Sound input (microphone)", "Ingresso audio (microfono)"),
+    ("Sound input", "Ingresso audio"),
     ("Sound settings…", "Impostazioni audio…"),
     ("Volume slider controls:", "Il cursore del volume regola:"),
     ("The playing app", "L'app in riproduzione"),

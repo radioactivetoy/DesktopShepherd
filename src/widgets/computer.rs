@@ -220,14 +220,15 @@ fn read_laptop() -> LaptopInfo {
     if want & 32 != 0 {
         // One long-lived enumerator on the poller thread; read at most every 30 s.
         thread_local! {
-            static SOUND_IN: std::cell::RefCell<Option<(std::time::Instant, Option<String>)>> = const { std::cell::RefCell::new(None) };
+            static SOUND_IN: std::cell::RefCell<Option<(std::time::Instant, u32, Option<String>)>> = const { std::cell::RefCell::new(None) };
         }
         info.sound_in = SOUND_IN.with(|s| {
             let mut s = s.borrow_mut();
-            if s.as_ref().map(|(at, _)| at.elapsed() >= Duration::from_secs(30)).unwrap_or(true) {
-                *s = Some((std::time::Instant::now(), crate::sysinfo::sound_input()));
+            let generation = crate::audio::input_generation();
+            if s.as_ref().map(|(at, g, _)| *g != generation || at.elapsed() >= Duration::from_secs(30)).unwrap_or(true) {
+                *s = Some((std::time::Instant::now(), generation, crate::sysinfo::sound_input()));
             }
-            s.as_ref().and_then(|(_, n)| n.clone())
+            s.as_ref().and_then(|(_, _, n)| n.clone())
         });
     }
     if want & 16 != 0 && read_battery().is_some() {
