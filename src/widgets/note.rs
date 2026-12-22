@@ -277,6 +277,9 @@ impl DeskWidget for Note {
                         .text_color(crate::ink::gray(235)),
                 );
                 let front = ui.input(|i| i.viewport().focused.unwrap_or(false));
+                // (Not `r.has_focus()`: that is already false once the window is no longer in front,
+                // while the field keeps the keyboard inside the box until it is told to let go.)
+                let typing = ui.memory(|m| m.has_focus(tid));
                 // Back to the formatted look once typing is over (Esc, a click elsewhere in the box or
                 // outside it).
                 let marked = || formatting && has_marks(&parse(&text));
@@ -284,7 +287,7 @@ impl DeskWidget for Note {
                     r.request_focus();
                     editing = Some((false, false));
                     ui.ctx().request_repaint();
-                } else if r.has_focus() {
+                } else if typing {
                     let had = editing.map(|e| e.1).unwrap_or(false);
                     if had && !front && marked() {
                         r.surrender_focus();

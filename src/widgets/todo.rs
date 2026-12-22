@@ -59,6 +59,19 @@ fn toggle_task(a: &mut Vec<Value>, i: usize) -> bool {
     true
 }
 
+/// A click on "+", with `typed` in the add field: adds it and stays open for the next one; with
+/// nothing typed it opens the field or closes it again (it stays open while the list is empty).
+/// Returns (the field is open, a task was added).
+fn plus_clicked(data: &mut Value, typed: &str, open: bool) -> (bool, bool) {
+    let Some(a) = data.get_mut("items").and_then(|v| v.as_array_mut()) else { return (true, false) };
+    let typed = typed.trim();
+    if typed.is_empty() {
+        return (!open || a.is_empty(), false);
+    }
+    a.push(json!({ "t": typed, "d": false }));
+    (true, true)
+}
+
 /// A task corrected in place: empty or the same text leaves it as it was.
 fn apply_edit(a: &mut [Value], at: usize, old: &str, new: &str) -> bool {
     let new = new.trim();
@@ -256,7 +269,7 @@ impl DeskWidget for Todo {
                         ui.ctx().request_repaint();
                     } else if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                         editing = None;
-                    } else if !r.has_focus() || (e.in_front && !front) {
+                    } else if !ui.memory(|m| m.has_focus(eid)) || (e.in_front && !front) {
                         // Enter, or a click elsewhere (in this box or outside it).
                         r.surrender_focus();
                         commit = Some((e.at, e.old.clone(), e.buf.clone()));
@@ -418,7 +431,7 @@ impl DeskWidget for Todo {
             ui.spacing_mut().item_spacing.x = 0.0;
             // The "+" sits under the check boxes and "N left" under the task text.
             ui.add_space(7.0);
-            // "+": shows the add field.
+            // "+": shows the add field, or adds what is typed in it.
             let (pr, presp) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::click());
             let pc = if presp.hovered() { crate::ink::strong() } else { crate::ink::soft() };
             if presp.hovered() {
@@ -430,8 +443,11 @@ impl DeskWidget for Todo {
             ui.painter().line_segment([pr.center() - egui::vec2(0.0, 5.0), pr.center() + egui::vec2(0.0, 5.0)], ps);
             ui.ctx().data_mut(|d| d.insert_temp(aid.with("plus"), pr));
             if presp.clicked() {
-                adding = !adding;
-                focus_now = adding;
+                let typed: String = ui.ctx().data_mut(|d| d.remove_temp(nid)).unwrap_or_default();
+                let (open, added) = plus_clicked(data, &typed, adding);
+                adding = open;
+                focus_now = open;
+                out.changed |= added;
             }
             ui.add_space(9.0);
             ui.label(egui::RichText::new(crate::i18n::tf("{} left", &[&left])).size(12.0 * sc).color(crate::ink::faint()));
@@ -527,6 +543,18 @@ mod tests {
         assert!(!apply_edit(&mut a, 0, "gone", "z"));
         assert!(apply_edit(&mut a, 0, "b", " z "));
         assert_eq!(names(&a), "az");
+    }
+
+    #[test]
+    fn plus_adds_what_is_typed_or_opens_and_closes_the_field() {
+        let mut data = json!({ "items": [] });
+        // An empty list always shows the field: the click puts the cursor in it.
+        assert_eq!(plus_clicked(&mut data, "", false), (true, false));
+        assert_eq!(plus_clicked(&mut data, " ", true), (true, false));
+        assert_eq!(plus_clicked(&mut data, " milk ", true), (true, true));
+        assert_eq!(data["items"], json!([{ "t": "milk", "d": false }]));
+        assert_eq!(plus_clicked(&mut data, "", true), (false, false));
+        assert_eq!(plus_clicked(&mut data, "", false), (true, false));
     }
 
     #[test]
