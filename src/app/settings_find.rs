@@ -93,11 +93,16 @@ const NOT_IN_STORE: [&str; 2] = ["Look for new versions automatically", "Add \"D
 /// The entries (positions in `ENTRIES`) whose texts, in the language in use, hold `query`.
 /// Capitals and accents don't matter.
 pub(super) fn find(query: &str, store: bool) -> Vec<usize> {
+    find_in(query, store, t)
+}
+
+/// `find` with the translation given, so tests don't depend on the language in use.
+fn find_in(query: &str, store: bool, tr: fn(&'static str) -> &'static str) -> Vec<usize> {
     let q = fold(query.trim());
     if q.is_empty() {
         return Vec::new();
     }
-    let has = |text: &'static str| !text.is_empty() && fold(t(text)).contains(&q);
+    let has = |text: &'static str| !text.is_empty() && fold(tr(text)).contains(&q);
     ENTRIES
         .iter()
         .enumerate()
@@ -126,8 +131,7 @@ mod tests {
 
     #[test]
     fn finds_by_any_text_of_a_line() {
-        // In English (the default in tests).
-        let titles = |q: &str, store: bool| find(q, store).into_iter().map(|i| ENTRIES[i].title).collect::<Vec<_>>();
+        let titles = |q: &str, store: bool| find_in(q, store, |s| s).into_iter().map(|i| ENTRIES[i].title).collect::<Vec<_>>();
         assert!(titles("BACKUP", false).contains(&"Data folder"));
         assert!(titles("export", false).contains(&"Layout file"));
         assert!(titles("new versions", true).is_empty());

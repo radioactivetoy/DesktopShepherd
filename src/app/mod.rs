@@ -27,6 +27,7 @@ mod layout_plan;
 mod menus;
 mod nav;
 mod actions;
+mod backup_list;
 mod boxes;
 mod tick;
 mod fence_logic;

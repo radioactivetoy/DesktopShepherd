@@ -66,6 +66,8 @@ enum Ask {
     Remove(PathBuf),
     Import,
     ResetRules,
+    /// The name of a new snapshot is being typed.
+    Name,
 }
 
 /// The question now on screen, if any.
@@ -125,6 +127,7 @@ impl DeskApp {
                 hosts.close_panel(SETTINGS_PANEL);
                 self.manager_open = false;
                 ask(ctx, None);
+                backup_list::forget();
             }
             self.hosts = Some(hosts);
         }
@@ -160,6 +163,9 @@ impl DeskApp {
             });
             egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::deep()).inner_margin(egui::Margin { left: 24, right: 24, top: 14, bottom: 10 })).show(ctx, |ui| {
                 let query = ui_kit::query(ctx);
+                if self.page != Page::Backup || !query.is_empty() {
+                    backup_list::forget();
+                }
                 if !query.is_empty() {
                     self.search_results(ui, &query);
                     return;
@@ -669,10 +675,12 @@ impl DeskApp {
                 storage::log_line("named snapshot not saved (empty name, too many, or no write access)");
             }
             self.backups = storage::list_backups();
+            backup_list::forget();
         }
         if let Some(p) = out.delete_snapshot {
             storage::delete_snapshot(&p);
             self.backups = storage::list_backups();
+            backup_list::forget();
         }
         if let Some(i) = out.apply_look_all {
             let builtin = crate::model::builtin_look_presets();
@@ -1213,36 +1221,42 @@ fn settings_rules(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &Sett
 fn settings_backup(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &SettingsView, out: &mut SettingsOut) {
     use ui_kit::*;
     let mut dirty = false;
+    // The helper reads the files; look again shortly while it does.
+    if backup_list::look(view.backups) {
+        ui.ctx().request_repaint_after(Duration::from_millis(150));
+    }
     group_heading(ui, t("Automatic copies"));
     let mut restore = None;
-    section(ui, |ui| {
-        note(ui, t("A copy of your layout is kept each time DesktopShepherd starts (the last 10)."), false);
-        for b in view.backups.iter().rev().filter(|b| !storage::is_snapshot(b)).take(10) {
-            let name = b.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-            row(ui, None, &name, None, |ui| {
-                if view.persist && ui.button(t("Restore…")).clicked() {
-                    ask(ui.ctx(), Some(Ask::Restore(b.clone())));
+    let mut copies = view.backups.iter().rev().filter(|b| !storage::is_snapshot(b)).take(10).peekable();
+    if copies.peek().is_some() {
+        section(ui, |ui| {
+            for b in copies {
+                let e = backup_list::entry(b);
+                let (title, below) = backup_list::copy_lines(b, e.as_ref());
+                picture_row(ui, backup_list::PICTURE, |p, r| backup_list::paint(p, r, e.as_ref()), &title, Some(&below), |ui| {
+                    if view.persist && e.as_ref().is_some_and(|e| e.readable()) && ui.button(t("Restore…")).clicked() {
+                        ask(ui.ctx(), Some(Ask::Restore(b.clone())));
+                    }
+                });
+                if asked(ui.ctx()) == Some(Ask::Restore(b.clone())) && confirm_row(ui, t("Really restore this copy?"), t("What you have now is kept as a copy first."), t("Restore")) {
+                    restore = Some(b.clone());
                 }
-            });
-            if asked(ui.ctx()) == Some(Ask::Restore(b.clone())) && confirm_row(ui, t("Really restore this copy?"), t("What you have now is kept as a copy first."), t("Restore")) {
-                restore = Some(b.clone());
             }
-        }
-    });
+        });
+    }
+    note(ui, t("A copy of your layout is kept each time DesktopShepherd starts (the last 10)."), false);
     if view.persist {
         note(ui, t("Restoring asks first, and keeps a copy of what you have now."), false);
-    }
-    if view.persist {
         group_heading(ui, t("Your own snapshots"));
         let mut delete = None;
         section(ui, |ui| {
-            note(ui, t("Save the layout under a name (for example \"Work\") and come back to it any time."), false);
             for b in view.backups.iter().filter(|b| storage::is_snapshot(b)) {
-                row(ui, None, &storage::snapshot_name(b), None, |ui| {
+                let e = backup_list::entry(b);
+                row(ui, None, &storage::snapshot_name(b), Some(&backup_list::snapshot_line(b, e.as_ref())), |ui| {
                     if ui.button(t("Remove…")).clicked() {
                         ask(ui.ctx(), Some(Ask::Remove(b.clone())));
                     }
-                    if ui.button(t("Restore…")).clicked() {
+                    if e.as_ref().is_some_and(|e| e.readable()) && ui.button(t("Restore…")).clicked() {
                         ask(ui.ctx(), Some(Ask::Restore(b.clone())));
                     }
                 });
@@ -1256,14 +1270,22 @@ fn settings_backup(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &Set
             let id = egui::Id::new("snapshot-name");
             let mut name: String = ui.data_mut(|d| d.get_temp(id).unwrap_or_default());
             row(ui, None, t("Save the layout now"), None, |ui| {
+                if asked(ui.ctx()) != Some(Ask::Name) {
+                    if ui.button(t("Save as…")).clicked() {
+                        ask(ui.ctx(), Some(Ask::Name));
+                    }
+                    return;
+                }
                 if ui.add_enabled(!name.trim().is_empty(), egui::Button::new(t("Save snapshot"))).clicked() {
                     out.save_snapshot = Some(std::mem::take(&mut name));
+                    ask(ui.ctx(), None);
                 }
                 let h = ui.spacing().interact_size.y.max(32.0); // as tall as the button beside it
                 ui.add_sized([180.0, h], egui::TextEdit::singleline(&mut name).vertical_align(egui::Align::Center).hint_text(t("snapshot name")));
             });
             ui.data_mut(|d| d.insert_temp(id, name));
         });
+        note(ui, t("Save the layout under a name (for example \"Work\") and come back to it any time."), false);
         out.delete_snapshot = delete;
     }
     group_heading(ui, t("File and OneDrive"));

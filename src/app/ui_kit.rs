@@ -115,19 +115,31 @@ pub(super) const COMBO_W: f32 = 260.0;
 /// Segoe Fluent icon character (none: the text is simply indented, for a detail of the line
 /// above). `control` is drawn at the right edge, centred. Everything is centred on the line.
 pub(super) fn row(ui: &mut egui::Ui, glyph: Option<char>, title: &str, hint: Option<&str>, control: impl FnOnce(&mut egui::Ui)) {
+    line(ui, glyph, None, title, hint, control);
+}
+
+/// A `row` with a small picture at its left instead of an icon.
+pub(super) fn picture_row(ui: &mut egui::Ui, size: Vec2, paint: impl FnOnce(&egui::Painter, Rect), title: &str, hint: Option<&str>, control: impl FnOnce(&mut egui::Ui)) {
+    line(ui, None, Some((size, Box::new(paint))), title, hint, control);
+}
+
+type Picture<'a> = (Vec2, Box<dyn FnOnce(&egui::Painter, Rect) + 'a>);
+
+fn line(ui: &mut egui::Ui, glyph: Option<char>, picture: Option<Picture>, title: &str, hint: Option<&str>, control: impl FnOnce(&mut egui::Ui)) {
     if !in_section(ui) {
-        section(ui, |ui| row(ui, glyph, title, hint, control));
+        section(ui, |ui| line(ui, glyph, picture, title, hint, control));
         return;
     }
     let before = count_line(ui);
     let w = ui.available_width();
-    let text_w = ((w - TEXT_X) * 0.62).max(160.0).min((w - TEXT_X - 8.0).max(60.0));
+    let indent = picture.as_ref().map(|p| p.0.x + 16.0).unwrap_or(TEXT_X);
+    let text_w = ((w - indent) * 0.62).max(160.0).min((w - indent - 8.0).max(60.0));
     let painter = ui.painter().clone();
     let tg = painter.layout(title.to_owned(), FontId::proportional(14.5), crate::theme::text(), text_w);
     let hg = hint.map(|h| painter.layout(h.to_owned(), FontId::proportional(12.0), crate::theme::faint(), text_w));
     let block = tg.size().y + hg.as_ref().map(|g| 3.0 + g.size().y).unwrap_or(0.0);
     let detail = ui.data(|d| d.get_temp::<bool>(egui::Id::new("kit-detail"))).unwrap_or(false);
-    let height = block.max(24.0) + if detail { 14.0 } else { 20.0 };
+    let height = block.max(picture.as_ref().map(|p| p.0.y).unwrap_or(24.0)) + if detail { 14.0 } else { 20.0 };
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, height), Sense::hover());
     jump_here(ui, title, rect);
     if before > 0 && !detail {
@@ -136,8 +148,11 @@ pub(super) fn row(ui: &mut egui::Ui, glyph: Option<char>, title: &str, hint: Opt
     if let Some(g) = glyph {
         painter.text(Pos2::new(rect.left() + 14.0, rect.center().y), egui::Align2::CENTER_CENTER, g, FontId::proportional(19.0), crate::theme::text());
     }
+    if let Some((size, paint)) = picture {
+        paint(&painter, Rect::from_min_size(Pos2::new(rect.left(), rect.center().y - size.y / 2.0), size));
+    }
     let top = rect.center().y - block / 2.0;
-    let x = rect.left() + TEXT_X;
+    let x = rect.left() + indent;
     let title_h = tg.size().y;
     painter.galley(Pos2::new(x, top), tg, crate::theme::text());
     if let Some(g) = hg {
