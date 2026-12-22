@@ -14,6 +14,11 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
+    // DLLs the program itself imports are only taken from System32: never one planted next to the
+    // setup file in Downloads (LOAD_LIBRARY_SEARCH_SYSTEM32). MSVC's linker only (the releases).
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
+    }
     if let Err(e) = add_icon() {
         println!("cargo:warning=program icon resource skipped: {e}");
     }

@@ -46,8 +46,8 @@ use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDR
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::UI::Color;
 use windows::UI::Composition::{
-    CompositionClip, CompositionColorBrush, CompositionGeometricClip, CompositionRoundedRectangleGeometry, Compositor, ContainerVisual,
-    SpriteVisual,
+    CompositionBackdropBrush, CompositionClip, CompositionColorBrush, CompositionEffectBrush, CompositionGeometricClip,
+    CompositionRoundedRectangleGeometry, Compositor, ContainerVisual, SpriteVisual,
 };
 use windows::UI::Composition::Desktop::DesktopWindowTarget;
 
@@ -275,10 +275,30 @@ fn key_of(vk: u32) -> Option<egui::Key> {
         0x43 => Key::C,
         0x56 => Key::V,
         0x58 => Key::X,
+        0x59 => Key::Y,
         0x5A => Key::Z,
         _ => return None,
     };
     Some(k)
+}
+
+/// Most times a failed glass look is tried again before waiting for the next change.
+const GLASS_RETRIES: u8 = 3;
+
+/// After trying to set a box's glass look: the retries used up and when to try once more (never, when
+/// it worked or the retries are spent). At least a second apart.
+fn next_glass_try(failed: bool, tries: u8, now: std::time::Instant) -> (u8, Option<std::time::Instant>) {
+    if failed && tries < GLASS_RETRIES {
+        (tries + 1, Some(now + Duration::from_secs(1)))
+    } else {
+        (tries, None)
+    }
+}
+
+/// A letter key pressed with Ctrl+Alt (what AltGr sends).
+fn is_altgr_letter(key: egui::Key, mods: egui::Modifiers) -> bool {
+    use egui::Key;
+    mods.ctrl && mods.alt && matches!(key, Key::A | Key::C | Key::V | Key::X | Key::Y | Key::Z)
 }
 
 fn ppp_of(h: HWND) -> f32 {
@@ -316,6 +336,23 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         push(egui::Event::PointerButton { pos: pos(), button: b, pressed, modifiers: modifiers() });
     };
     match m {
+        // Settings waits for a new shortcut: the next key combination is the answer, not typing.
+        // (Alt combinations arrive as "system" keys; left to Windows they would beep or open the
+        // window's menu.)
+        WM_KEYDOWN | WM_SYSKEYDOWN | WM_CHAR | WM_SYSCHAR if crate::runloop::capturing() != 0 && shared.lock().map(|s| s.can_close).unwrap_or(false) => {
+            if (m == WM_KEYDOWN || m == WM_SYSKEYDOWN) && (lp.0 >> 30) & 1 == 0 {
+                let mods = modifiers();
+                let win = (GetKeyState(0x5B) as u16 | GetKeyState(0x5C) as u16) & 0x8000 != 0;
+                let bits = [(mods.alt, crate::shortcuts::ALT), (mods.ctrl, crate::shortcuts::CTRL), (mods.shift, crate::shortcuts::SHIFT), (win, crate::shortcuts::WIN)];
+                crate::runloop::captured_key(bits.iter().filter(|b| b.0).fold(0, |a, b| a | b.1), wp.0 as u32);
+                if let Ok(mut s) = shared.lock() {
+                    s.dirty = true;
+                }
+                wake();
+            }
+            LRESULT(0)
+        }
+        WM_SYSCOMMAND if wp.0 & 0xFFF0 == SC_KEYMENU as usize && crate::runloop::capturing() != 0 => LRESULT(0),
         WM_MOUSEMOVE => {
             let start_tracking = shared.lock().map(|mut s| !std::mem::replace(&mut s.tracking, true)).unwrap_or(false);
             if start_tracking {
@@ -379,12 +416,12 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
                 DefWindowProcW(h, m, wp, lp)
             }
         }
-        WM_RBUTTONDOWN => {
-            button(egui::PointerButton::Secondary, true);
-            LRESULT(0)
-        }
-        WM_RBUTTONUP => {
-            button(egui::PointerButton::Secondary, false);
+        WM_RBUTTONDOWN | WM_RBUTTONUP => {
+            // Shift as the click itself reports it (MK_SHIFT): a box never has the keyboard, so the
+            // thread's own key state can be out of date.
+            let mut mods = modifiers();
+            mods.shift |= wp.0 & 0x4 != 0;
+            push(egui::Event::PointerButton { pos: pos(), button: egui::PointerButton::Secondary, pressed: m == WM_RBUTTONDOWN, modifiers: mods });
             LRESULT(0)
         }
         // The mouse's back / forward side buttons (folder boxes go back with the first, like File
@@ -434,6 +471,11 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
                 let pressed = m == WM_KEYDOWN;
                 let repeat = pressed && (lp.0 >> 30) & 1 == 1;
                 let mods = modifiers();
+                // AltGr arrives as Ctrl+Alt: AltGr+letter types a character (WM_CHAR), it is not
+                // copy, paste, select all or undo.
+                if pressed && is_altgr_letter(key, mods) {
+                    return LRESULT(0);
+                }
                 if pressed && mods.command {
                     match key {
                         egui::Key::C => push(egui::Event::Copy),
@@ -452,8 +494,14 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         }
         WM_SETFOCUS | WM_KILLFOCUS => {
             let f = m == WM_SETFOCUS;
+            let mut panel = false;
             if let Ok(mut s) = shared.lock() {
                 s.focused = f;
+                panel = s.can_close;
+            }
+            // Another window is in front: stop waiting for a new shortcut.
+            if !f && panel {
+                crate::runloop::end_capture();
             }
             push(egui::Event::WindowFocused(f));
             LRESULT(0)
@@ -582,6 +630,8 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
 struct Glass {
     _target: DesktopWindowTarget,
     container: ContainerVisual,
+    /// Holds the backdrop and the tint and is cut to the box's shape.
+    pane: ContainerVisual,
     backdrop: SpriteVisual,
     tint: SpriteVisual,
     tint_brush: CompositionColorBrush,
@@ -592,9 +642,22 @@ struct Glass {
     /// rounded-rectangle clip has a single radius for all four corners. Made the first time it is
     /// needed; `quad_mode` says which of the two ways the glass is drawn now.
     quads: Option<[Quad; 4]>,
-    /// The clip of `container` for the one-radius way (put back when leaving quad mode).
+    /// The clip of `container` for the one-radius way (put back when leaving quad mode), and its
+    /// shape. It cuts the contents a little outside the box's corners: the box paints its own smooth
+    /// corners, and a second cut along the same curve thinned the border there and made it rough.
     clip: CompositionGeometricClip,
+    outer: CompositionRoundedRectangleGeometry,
     quad_mode: bool,
+    /// Windows' own blur brush (put back when frosted glass is switched off), and the box's own
+    /// frosted glass brush (see frost.rs).
+    plain: CompositionBackdropBrush,
+    frost: Option<CompositionEffectBrush>,
+}
+
+/// The corner radius of the cut round the contents of a box whose corners have radius `r` (pixels): 4 less, which
+/// lies 1.7 pixels outside the box's own curve at 45 degrees, clear of its smoothed edge.
+fn outer_radius(r: f32) -> f32 {
+    (r - 4.0).max(0.0)
 }
 
 /// One quadrant of the glass of a box with different corner radii (see `Glass::quads`).
@@ -626,13 +689,20 @@ impl Quad {
 impl Glass {
     /// Gives the glass the box's size, tint, blur and corner radii (`radii`: top left, top right,
     /// bottom right, bottom left, in pixels). `compositor` is needed only the first time the radii
-    /// differ.
-    unsafe fn shape(&mut self, compositor: Option<&Compositor>, w: f32, h: f32, radii: [f32; 4], tint: Color, blur: f32) -> Result<()> {
+    /// differ. `h` is the height shown, `window_h` the window's (more while the box rolls): the
+    /// glass is cut at `h`, the contents keep their own size. `frosted`: show the box's frosted
+    /// glass brush, in full, instead of Windows' blur faded by `blur`.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn shape(&mut self, compositor: Option<&Compositor>, w: f32, h: f32, window_h: f32, radii: [f32; 4], tint: Color, blur: f32, frosted: bool) -> Result<()> {
+        let frost = self.frost.as_ref().filter(|_| frosted);
+        let (blur, shown) = if frost.is_some() { (1.0, true) } else { (blur.clamp(0.0, 1.0), blur > 0.0) };
         let size = Vector2 { X: w, Y: h };
         self.container.SetSize(size)?;
+        self.pane.SetSize(size)?;
+        self.outer.SetSize(size)?;
         self.backdrop.SetSize(size)?;
         self.tint.SetSize(size)?;
-        self.content.SetSize(size)?;
+        self.content.SetSize(Vector2 { X: w, Y: window_h })?;
         self.geo.SetSize(size)?;
         let uniform = radii.iter().all(|r| (*r - radii[0]).abs() < 0.01);
         let want_quads = !uniform && (self.quads.is_some() || compositor.is_some());
@@ -657,6 +727,24 @@ impl Glass {
                     x.holder.SetOffset(Vector3 { X: ox, Y: oy, Z: 0.0 })?;
                     x.holder.SetSize(Vector2 { X: qw, Y: qh })?;
                     x.backdrop.SetSize(Vector2 { X: qw, Y: qh })?;
+                    match frost {
+                        // Frosted glass blurs what lies around each point, so four separate
+                        // quarters would show seams: each sprite covers the whole box and only
+                        // its quarter is let through.
+                        Some(f) => {
+                            x.backdrop.SetBrush(f)?;
+                            x.backdrop.SetSize(size)?;
+                            x.backdrop.SetOffset(Vector3 { X: -ox, Y: -oy, Z: 0.0 })?;
+                            if let Some(c) = compositor {
+                                x.backdrop.SetClip(&c.CreateInsetClipWithInsets(ox, oy, w - ox - qw, h - oy - qh)?)?;
+                            }
+                        }
+                        None => {
+                            x.backdrop.SetBrush(&self.plain)?;
+                            x.backdrop.SetOffset(Vector3 { X: 0.0, Y: 0.0, Z: 0.0 })?;
+                            x.backdrop.SetClip(None::<&CompositionClip>)?;
+                        }
+                    }
                     x.tint.SetSize(Vector2 { X: qw, Y: qh })?;
                     // The clip shape covers the whole box (in this quadrant's own coordinates); only
                     // this quadrant's outer corner lies inside the quadrant.
@@ -665,8 +753,8 @@ impl Glass {
                     let r = radii[i].min(limit).max(0.0);
                     x.geo.SetCornerRadius(Vector2 { X: r, Y: r })?;
                     x.tint_brush.SetColor(tint)?;
-                    x.backdrop.SetOpacity(blur.clamp(0.0, 1.0))?;
-                    x.backdrop.SetIsVisible(blur > 0.0)?;
+                    x.backdrop.SetOpacity(blur)?;
+                    x.backdrop.SetIsVisible(shown)?;
                     x.holder.SetIsVisible(true)?;
                 }
                 if !self.quad_mode {
@@ -690,14 +778,26 @@ impl Glass {
                     self.quad_mode = false;
                 }
                 self.geo.SetCornerRadius(Vector2 { X: radii[0], Y: radii[0] })?;
+                let r = outer_radius(radii[0]);
+                self.outer.SetCornerRadius(Vector2 { X: r, Y: r })?;
                 self.tint_brush.SetColor(tint)?;
-                self.backdrop.SetOpacity(blur.clamp(0.0, 1.0))?;
-                self.backdrop.SetIsVisible(blur > 0.0)?;
+                match frost {
+                    Some(f) => self.backdrop.SetBrush(f)?,
+                    None => self.backdrop.SetBrush(&self.plain)?,
+                }
+                self.backdrop.SetOpacity(blur)?;
+                self.backdrop.SetIsVisible(shown)?;
             }
+        }
+        if !frosted {
+            self.frost = None;
         }
         Ok(())
     }
 }
+
+/// Tint, corner radii, blur, frosted glass and size, as bits that can be compared.
+type AppliedLook = ([u8; 4], [u32; 4], u32, Option<[u32; 2]>, [u32; 2]);
 
 pub struct Host {
     pub hwnd: HWND,
@@ -708,8 +808,12 @@ pub struct Host {
     glass: Option<Glass>,
     /// When egui asked to draw this box again (a timer, an animation), if it did.
     next: Option<std::time::Instant>,
-    /// The look and size last given to the composition layers (set again only on change).
-    applied: Option<([u8; 4], [u32; 4], u32, [u32; 2])>,
+    /// The look and size last given to the composition layers, and the height shown in pixels (set
+    /// again only on change).
+    applied: Option<(AppliedLook, u32)>,
+    /// Setting that glass look failed: how often it was retried, and when to try next.
+    glass_tries: u8,
+    glass_retry: Option<std::time::Instant>,
     /// The whole box's opacity last asked for (fading when the mouse is away).
     opacity: f32,
     /// Where the box last was while shown normally (pixels), and until when it is being put back
@@ -848,6 +952,8 @@ pub struct Look {
     /// Corner radii in points: top left, top right, bottom right, bottom left (0 = square).
     pub radii: [f32; 4],
     pub blur: f32,
+    /// Real frosted glass (trial): [blur amount, saturation]. None = Windows' own glass.
+    pub frost: Option<[f32; 2]>,
     pub no_activate: bool,
 }
 
@@ -866,6 +972,8 @@ pub struct HostSystem {
     logged_error: bool,
     /// Boxes whose window could not be created (logged once each).
     create_failed: std::collections::HashSet<u64>,
+    /// Real frosted glass (trial), see frost.rs.
+    frost: crate::frost::Frost,
 }
 
 impl HostSystem {
@@ -925,7 +1033,7 @@ impl HostSystem {
                 ..Default::default()
             };
             RegisterClassExW(&pc);
-            Ok(Self { _controller: controller, compositor, renderer, ctx, hosts: HashMap::new(), panels: HashMap::new(), start: std::time::Instant::now(), lost: false, logged_error: false, create_failed: Default::default() })
+            Ok(Self { _controller: controller, compositor, renderer, ctx, hosts: HashMap::new(), panels: HashMap::new(), start: std::time::Instant::now(), lost: false, logged_error: false, create_failed: Default::default(), frost: Default::default() })
         }
     }
 
@@ -1001,7 +1109,7 @@ impl HostSystem {
                 size: [rect_px[2].max(1) as u32, rect_px[3].max(1) as u32],
                 glass,
                 next: None,
-                applied: None, opacity: 1.0, last_rect: None, unmin_until: None,
+                applied: None, glass_tries: 0, glass_retry: None, opacity: 1.0, last_rect: None, unmin_until: None,
             })
         }
     }
@@ -1015,7 +1123,8 @@ impl HostSystem {
         let size = Vector2 { X: rect_px[2] as f32, Y: rect_px[3] as f32 };
         let container = c.CreateContainerVisual()?;
         let backdrop = c.CreateSpriteVisual()?;
-        backdrop.SetBrush(&c.CreateHostBackdropBrush()?)?;
+        let plain = c.CreateHostBackdropBrush()?;
+        backdrop.SetBrush(&plain)?;
         let tint_brush = c.CreateColorBrushWithColor(Color { A: 0, R: 0, G: 0, B: 0 })?;
         let tint = c.CreateSpriteVisual()?;
         tint.SetBrush(&tint_brush)?;
@@ -1027,21 +1136,38 @@ impl HostSystem {
             v.SetSize(size)?;
         }
         container.SetSize(size)?;
+        let pane = c.CreateContainerVisual()?;
+        pane.SetSize(size)?;
+        let glass = pane.Children()?;
+        glass.InsertAtTop(&backdrop)?;
+        glass.InsertAtTop(&tint)?;
         let kids = container.Children()?;
-        kids.InsertAtTop(&backdrop)?;
-        kids.InsertAtTop(&tint)?;
+        kids.InsertAtTop(&pane)?;
         kids.InsertAtTop(&content)?;
         let geo = c.CreateRoundedRectangleGeometry()?;
         geo.SetSize(size)?;
-        let clip = c.CreateGeometricClipWithGeometry(&geo)?;
+        pane.SetClip(&c.CreateGeometricClipWithGeometry(&geo)?)?;
+        let outer = c.CreateRoundedRectangleGeometry()?;
+        outer.SetSize(size)?;
+        let clip = c.CreateGeometricClipWithGeometry(&outer)?;
         container.SetClip(&clip)?;
         target.SetRoot(&container)?;
-        Ok((swapchain, Glass { _target: target, container, backdrop, tint, tint_brush, content, geo, quads: None, clip, quad_mode: false }))
+        Ok((swapchain, Glass { _target: target, container, pane, backdrop, tint, tint_brush, content, geo, quads: None, clip, outer, quad_mode: false, plain, frost: None }))
     }
 
     /// Boxes have Windows' frosted glass (false = no-glass fallback: solid backgrounds).
     pub fn has_glass(&self) -> bool {
         self.compositor.is_some()
+    }
+
+    /// Whether box `id` can show real frosted glass (false without glass, or once it failed).
+    pub fn can_frost(&self, id: u64) -> bool {
+        self.compositor.is_some() && !self.frost.failed(id)
+    }
+
+    /// Box `id` has frosted glass switched off: switching it on again tries again.
+    pub fn forget_frost(&mut self, id: u64) {
+        self.frost.forget(id);
     }
 
     /// After the graphics device was lost: a new device, new box windows and a fresh egui
@@ -1052,6 +1178,7 @@ impl HostSystem {
                 self.hosts.clear();
                 self.panels.clear();
                 self.create_failed.clear();
+                self.frost.retry_all();
                 self.renderer = r;
                 let ctx = egui::Context::default();
                 let root = root_ctx.clone();
@@ -1262,8 +1389,9 @@ impl HostSystem {
     /// Runs one egui frame for a box (creating its window if needed) and draws it — but only
     /// when the box has a reason to: `force` (shared data changed), input or a move/resize, a
     /// look change, or a redraw time egui asked for. Otherwise nothing runs and nothing is
-    /// presented. Returns true when the box was drawn.
-    pub fn frame(&mut self, id: u64, rect_points: [f32; 4], look: &Look, force: bool, mut ui: impl FnMut(&egui::Context)) -> bool {
+    /// presented. `ui` returns the height to show (points) when it is less than the window's (the
+    /// box is rolling). Returns true when the box was drawn.
+    pub fn frame(&mut self, id: u64, rect_points: [f32; 4], look: &Look, force: bool, mut ui: impl FnMut(&egui::Context) -> Option<f32>) -> bool {
         if !self.hosts.contains_key(&id) {
             let s = crate::desktop::system_scale();
             let r = [
@@ -1331,11 +1459,12 @@ impl HostSystem {
             h.last_rect = Some(wr);
             let (w, ht) = ((wr.right - wr.left).max(1) as u32, (wr.bottom - wr.top).max(1) as u32);
             let now = std::time::Instant::now();
-            let applied = (look.tint, look.radii.map(|r| (r * ppp).to_bits()), look.blur.to_bits(), [w, ht]);
+            let applied = (look.tint, look.radii.map(|r| (r * ppp).to_bits()), look.blur.to_bits(), look.frost.map(|f| f.map(f32::to_bits)), [w, ht]);
             let has_input = h.shared.lock().map(|s| s.dirty).unwrap_or(true);
             let due = h.next.map(|t| t <= now).unwrap_or(false);
-            let changed = h.applied != Some(applied);
-            if !(force || has_input || due || changed) {
+            let changed = h.applied.map(|a| a.0) != Some(applied);
+            let retry = h.glass_retry.is_some_and(|t| t <= now);
+            if !(force || has_input || due || changed || retry) {
                 return false;
             }
             if [w, ht] != h.size {
@@ -1344,19 +1473,8 @@ impl HostSystem {
                 }
             }
             if changed {
-                // Each change makes Windows recompose the box: only send what changed.
-                if let Some(g) = h.glass.as_mut() {
-                    let tint = Color { A: look.tint[3], R: look.tint[0], G: look.tint[1], B: look.tint[2] };
-                    if let Err(e) = g.shape(self.compositor.as_ref(), w as f32, ht as f32, look.radii.map(|r| r * ppp), tint, look.blur) {
-                        if !self.logged_error {
-                            self.logged_error = true;
-                            crate::storage::log_line(&format!("box glass shape could not be set: {e:?}"));
-                        }
-                    }
-                }
-                h.applied = Some(applied);
+                h.glass_tries = 0; // a new look gets its own tries
             }
-
             let (events, focused, dropped) = match h.shared.lock() {
                 Ok(mut s) => {
                     s.no_activate = look.no_activate;
@@ -1399,7 +1517,51 @@ impl HostSystem {
                     .collect(),
                 ..Default::default()
             };
-            let out = self.ctx.run(raw, |c| ui(c));
+            let mut drawn = None;
+            let out = self.ctx.run(raw, |c| drawn = ui(c));
+            // The glass is shaped after the contents, which decide how much of the box shows.
+            let shown = drawn.map_or(ht, |d| ((d * ppp).round().max(1.0) as u32).min(ht));
+            if changed || retry || h.applied.map(|a| a.1) != Some(shown) {
+                // Each change makes Windows recompose the box: only send what changed.
+                let mut failed = false;
+                if let Some(g) = h.glass.as_mut() {
+                    let tint = Color { A: look.tint[3], R: look.tint[0], G: look.tint[1], B: look.tint[2] };
+                    // Real frosted glass: if anything about it fails, this box keeps the usual
+                    // glass and is drawn once more, as if the switch were off.
+                    let mut frosted = false;
+                    let mut frost_failed = false;
+                    if let (Some(amounts), Some(c)) = (look.frost.filter(|_| !self.frost.failed(id)), self.compositor.as_ref()) {
+                        match self.frost.brush(c, &mut g.frost, amounts) {
+                            Ok(()) => frosted = true,
+                            Err((step, e)) => {
+                                self.frost.fail(id, step, &e);
+                                frost_failed = true;
+                            }
+                        }
+                    }
+                    let radii = look.radii.map(|r| r * ppp);
+                    let (sw, sh, window_h) = (w as f32, shown as f32, ht as f32);
+                    let mut shaped = g.shape(self.compositor.as_ref(), sw, sh, window_h, radii, tint, look.blur, frosted);
+                    if let (true, Err(e)) = (frosted, &shaped) {
+                        self.frost.fail(id, "show", e);
+                        frost_failed = true;
+                        shaped = g.shape(self.compositor.as_ref(), sw, sh, window_h, radii, tint, look.blur, false);
+                    }
+                    if frost_failed {
+                        // Another pass: the app then draws the box without it.
+                        wake();
+                    }
+                    if let Err(e) = shaped {
+                        failed = true;
+                        if !self.logged_error {
+                            self.logged_error = true;
+                            crate::storage::log_line(&format!("box glass shape could not be set: {e:?}"));
+                        }
+                    }
+                }
+                h.applied = Some((applied, shown));
+                (h.glass_tries, h.glass_retry) = next_glass_try(failed, h.glass_tries, now);
+            }
             if let Ok(mut s) = h.shared.lock() {
                 s.cursor = out.platform_output.cursor_icon;
             }
@@ -1411,7 +1573,8 @@ impl HostSystem {
             let (cmds, next) = viewport_result(&out, vid, now);
             // egui's own "draw me again in …" for this box (tooltips, animations, a clock).
             if let Some(h) = self.hosts.get_mut(&id) {
-                h.next = next;
+                // A glass retry that is waiting wakes the box too.
+                h.next = [next, h.glass_retry].into_iter().flatten().min();
             }
             self.renderer.update_textures(&out.textures_delta);
             let prims = self.ctx.tessellate(out.shapes, out.pixels_per_point);
@@ -1483,3 +1646,31 @@ pub fn move_with_mouse(hwnd: isize, grab: (i32, i32), snap: Option<crate::snap::
     });
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_glass_look_is_retried_three_times_a_second_apart() {
+        let now = std::time::Instant::now();
+        let mut tries = 0;
+        for n in 1..=3 {
+            let (t, at) = next_glass_try(true, tries, now);
+            assert_eq!((t, at), (n, Some(now + Duration::from_secs(1))));
+            tries = t;
+        }
+        assert_eq!(next_glass_try(true, tries, now), (3, None));
+        assert_eq!(next_glass_try(false, 1, now).1, None);
+    }
+
+    #[test]
+    fn altgr_letters_are_not_shortcuts() {
+        let mods = |ctrl, alt| egui::Modifiers { ctrl, alt, command: ctrl, ..Default::default() };
+        for key in [egui::Key::A, egui::Key::C, egui::Key::V, egui::Key::X, egui::Key::Y, egui::Key::Z] {
+            assert!(is_altgr_letter(key, mods(true, true)));
+            assert!(!is_altgr_letter(key, mods(true, false)));
+        }
+        assert!(!is_altgr_letter(egui::Key::Enter, mods(true, true)));
+    }
+}

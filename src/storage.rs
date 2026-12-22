@@ -5,9 +5,22 @@
 use crate::model::Layout;
 use std::fs;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime};
 
 const MAX_BACKUPS: usize = 10;
+/// How old the newest automatic backup may get while the program keeps saving changes.
+const BACKUP_EVERY: Duration = Duration::from_secs(24 * 3600);
+/// Copies kept of a layout file that could not be used.
+const MAX_DAMAGED: usize = 3;
+/// A layout file another program holds (virus scanner, backup tool) is tried this often.
+const READ_TRIES: u32 = 10;
+const READ_WAIT: Duration = Duration::from_millis(300);
+
+/// Set when `load` could neither use layout.json nor keep a copy of it: the next `save` must copy
+/// it aside before writing over it.
+static OLD_NOT_KEPT: AtomicBool = AtomicBool::new(false);
 
 pub fn data_dir() -> PathBuf {
     static DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -86,15 +99,78 @@ fn parse(text: &str) -> Option<Layout> {
     Some(l)
 }
 
+fn stamp() -> String {
+    chrono::Local::now().format("%Y%m%d%H%M%S").to_string()
+}
+
+/// The file's bytes; `None` when there is no file. Any other error is usually another program
+/// holding it for a moment, so it is tried again before giving up.
+fn read_patiently(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
+    let mut tries = 1;
+    loop {
+        match fs::read(path) {
+            Ok(b) => return Ok(Some(b)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) if tries >= READ_TRIES => return Err(e),
+            Err(_) => {
+                tries += 1;
+                std::thread::sleep(READ_WAIT);
+            }
+        }
+    }
+}
+
+/// Keeps `bytes` as `layout-damaged-<stamp>.json` in `dir` (beside the layout, not in backups\, so
+/// it is never loaded or listed), unless the newest such copy already holds them. The newest
+/// `MAX_DAMAGED` stay.
+fn keep_damaged_copy(dir: &Path, bytes: &[u8], stamp: &str) -> std::io::Result<()> {
+    let copies = || -> std::io::Result<Vec<PathBuf>> {
+        let mut v: Vec<PathBuf> = fs::read_dir(dir)?
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("layout-damaged-") && n.ends_with(".json")))
+            .collect();
+        v.sort();
+        Ok(v)
+    };
+    if copies()?.last().is_some_and(|last| fs::read(last).is_ok_and(|b| b == bytes)) {
+        return Ok(());
+    }
+    write_atomic(&dir.join(format!("layout-damaged-{stamp}.json")), bytes)?;
+    let all = copies()?;
+    for old in &all[..all.len().saturating_sub(MAX_DAMAGED)] {
+        let _ = fs::remove_file(old);
+    }
+    Ok(())
+}
+
 /// Loads the layout; `None` means first run (nothing saved yet and no backup).
 pub fn load() -> Option<Layout> {
-    if let Ok(text) = fs::read_to_string(layout_path()) {
-        if let Some(l) = parse(&text) {
-            return Some(l);
+    match read_patiently(&layout_path()) {
+        Ok(Some(bytes)) => {
+            if let Some(l) = std::str::from_utf8(&bytes).ok().and_then(parse) {
+                OLD_NOT_KEPT.store(false, Ordering::SeqCst);
+                return Some(l);
+            }
+            log_line("layout.json was damaged; trying backups");
+            let kept = keep_damaged_copy(&data_dir(), &bytes, &stamp());
+            if let Err(e) = &kept {
+                log_line(&format!("could not keep a copy of the damaged layout: {e}"));
+            }
+            OLD_NOT_KEPT.store(kept.is_err(), Ordering::SeqCst);
         }
-        log_line("layout.json was damaged; trying backups");
+        // Nothing saved yet.
+        Ok(None) => {}
+        Err(e) => {
+            log_line(&format!("layout.json could not be read ({e}); trying backups"));
+            OLD_NOT_KEPT.store(true, Ordering::SeqCst);
+        }
     }
-    for b in list_backups().into_iter().rev() {
+    let backups = list_backups().into_iter().map(|p| {
+        let t = fs::metadata(&p).and_then(|m| m.modified()).ok();
+        (p, t)
+    });
+    for b in backup_order(backups.collect()) {
         if let Ok(text) = fs::read_to_string(&b) {
             if let Some(l) = parse(&text) {
                 log_line(&format!("restored layout from {}", b.display()));
@@ -103,6 +179,18 @@ pub fn load() -> Option<Layout> {
         }
     }
     None
+}
+
+/// The order in which backups are tried when the layout can't be used: the program's own dated
+/// ones, newest first; then every other file (snapshots, hand-named copies), last changed first.
+/// Names alone would try an old `snapshot-…` before yesterday's `layout-…`.
+fn backup_order(mut v: Vec<(PathBuf, Option<SystemTime>)>) -> Vec<PathBuf> {
+    v.sort_by(|(a, at), (b, bt)| match (is_auto_backup(a), is_auto_backup(b)) {
+        (true, true) => b.cmp(a),
+        (false, false) => bt.cmp(at).then_with(|| b.cmp(a)),
+        (a_auto, b_auto) => b_auto.cmp(&a_auto),
+    });
+    v.into_iter().map(|(p, _)| p).collect()
 }
 
 pub fn list_backups() -> Vec<PathBuf> {
@@ -161,6 +249,17 @@ fn is_auto_backup(p: &std::path::Path) -> bool {
     name.strip_prefix("layout-").and_then(|r| r.strip_suffix(".json")).map(|d| d.len() == 14 && d.bytes().all(|b| b.is_ascii_digit())).unwrap_or(false)
 }
 
+/// When the newest automatic backup was written, if there is one.
+pub fn last_auto_backup() -> Option<SystemTime> {
+    let last = list_backups().into_iter().rfind(|p| is_auto_backup(p))?;
+    fs::metadata(last).and_then(|m| m.modified()).ok()
+}
+
+/// A running program backs up again once the last backup is a day old (or the clock went back).
+pub fn backup_due(last: Option<SystemTime>, now: SystemTime) -> bool {
+    last.is_none_or(|l| now.duration_since(l).map_or(true, |age| age >= BACKUP_EVERY))
+}
+
 pub fn load_backup(path: &PathBuf) -> Option<Layout> {
     fs::read_to_string(path).ok().and_then(|t| parse(&t))
 }
@@ -189,6 +288,16 @@ pub fn write_atomic(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> 
 pub fn save(layout: &Layout) -> std::io::Result<()> {
     let dir = data_dir();
     fs::create_dir_all(&dir)?;
+    // The file on disk was never read: keep it before writing over it. While it is still held, the
+    // save fails and is tried again later.
+    if OLD_NOT_KEPT.load(Ordering::SeqCst) {
+        match fs::read(layout_path()) {
+            Ok(old) => keep_damaged_copy(&dir, &old, &stamp())?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        OLD_NOT_KEPT.store(false, Ordering::SeqCst);
+    }
     let text = serde_json::to_string_pretty(layout).map_err(std::io::Error::other)?;
     let tmp = dir.join("layout.json.tmp");
     {
@@ -237,9 +346,18 @@ pub fn sync_path() -> Option<PathBuf> {
     base.is_dir().then(|| base.join("DesktopShepherd").join("layout.json"))
 }
 
+/// A fingerprint of what would be written to the sync file.
+pub fn sync_fingerprint(layout: &Layout) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    // Through a `Value`, whose keys are in order (maps by box id come out in any order otherwise).
+    serde_json::to_value(layout.for_sync()).map(|v| v.to_string()).unwrap_or_default().hash(&mut h);
+    h.finish()
+}
+
 /// Writes the layout to the sync file if it differs. Returns the file's time after writing (or the
 /// current one if nothing changed).
-pub fn write_sync(layout: &Layout) -> Option<std::time::SystemTime> {
+pub fn write_sync(layout: &Layout) -> Option<SystemTime> {
     let path = sync_path()?;
     // Agenda links (possibly secret calendar addresses) are not copied to OneDrive.
     let text = serde_json::to_string_pretty(&layout.for_sync()).ok()?;
@@ -254,12 +372,12 @@ pub fn write_sync(layout: &Layout) -> Option<std::time::SystemTime> {
 }
 
 /// The sync file's time, if it exists.
-pub fn sync_modified() -> Option<std::time::SystemTime> {
+pub fn sync_modified() -> Option<SystemTime> {
     fs::metadata(sync_path()?).and_then(|m| m.modified()).ok()
 }
 
 /// When this PC's own layout file was last saved, if it exists.
-pub fn layout_modified() -> Option<std::time::SystemTime> {
+pub fn layout_modified() -> Option<SystemTime> {
     fs::metadata(layout_path()).and_then(|m| m.modified()).ok()
 }
 
@@ -274,6 +392,63 @@ mod backup_name_tests {
         assert!(!is_auto_backup(Path::new("layout-before-tabs.json")));
         assert!(!is_auto_backup(Path::new("layout-2026121101300.json")));
         assert!(!is_auto_backup(Path::new("mine.json")));
+    }
+}
+
+#[cfg(test)]
+mod backup_order_tests {
+    use super::backup_order;
+    use std::path::PathBuf;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    #[test]
+    fn dated_backups_come_first_then_the_rest_by_time() {
+        let at = |s: u64| Some(UNIX_EPOCH + Duration::from_secs(s));
+        let f = |n: &str, t: u64| (PathBuf::from(n), at(t));
+        let got = backup_order(vec![
+            f("layout-20261201000000.json", 900),
+            f("snapshot-work.json", 500),
+            f("layout-20261220000000.json", 100),
+            f("mine.json", 700),
+            f("snapshot-old.json", 200),
+        ]);
+        let want = ["layout-20261220000000.json", "layout-20261201000000.json", "mine.json", "snapshot-work.json", "snapshot-old.json"];
+        assert_eq!(got, want.map(PathBuf::from));
+    }
+}
+
+#[cfg(test)]
+mod backup_due_tests {
+    use super::backup_due;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    #[test]
+    fn once_a_day() {
+        let at = |s: u64| UNIX_EPOCH + Duration::from_secs(s);
+        assert!(backup_due(None, at(100)));
+        assert!(!backup_due(Some(at(100)), at(100 + 86_399)));
+        assert!(backup_due(Some(at(100)), at(100 + 86_400)));
+        assert!(backup_due(Some(at(200)), at(100)));
+    }
+}
+
+#[cfg(test)]
+mod damaged_copy_tests {
+    use super::{keep_damaged_copy, read_patiently};
+
+    #[test]
+    fn keeps_three_copies_and_never_the_same_bytes_twice() {
+        let dir = std::env::temp_dir().join(format!("DesktopShepherd-damaged-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("test folder");
+        for (n, bytes) in [b"a", b"a", b"b", b"c", b"d"].iter().enumerate() {
+            keep_damaged_copy(&dir, *bytes, &format!("2026122200000{n}")).expect("copy");
+        }
+        let mut names: Vec<String> = std::fs::read_dir(&dir).expect("list").flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        assert_eq!(names, [2, 3, 4].map(|n| format!("layout-damaged-2026122200000{n}.json")));
+        assert_eq!(read_patiently(&dir.join("none.json")).expect("missing is not an error"), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 

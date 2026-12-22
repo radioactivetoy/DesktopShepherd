@@ -121,7 +121,7 @@ fn disks() -> Vec<(String, f32, f32)> {
 type Snapshot = (f32, Vec<f32>, f32, f32, f32, std::sync::Arc<Vec<(String, f32, f32)>>);
 
 /// Takes new readings if the last ones are 2 s old (disks every 60 s), and returns a copy.
-fn read_now(want_net: bool) -> Snapshot {
+fn read_now(want_net: bool, want_disks: bool) -> Snapshot {
     let Ok(mut g) = READINGS.lock() else { return (0.0, Vec::new(), 0.0, 0.0, 0.0, Default::default()) };
     let now = std::time::Instant::now();
     let r = g.get_or_insert_with(|| {
@@ -193,14 +193,16 @@ fn read_now(want_net: bool) -> Snapshot {
     }
     // A sleeping or stuck drive can take seconds to answer: drive space is read once a minute on
     // the long-lived helper, never here on the thread that draws every box.
-    DISKS_POLL.ask("drive-space", Duration::from_secs(60), || {
-        let found = disks();
-        if let Ok(mut g) = READINGS.lock() {
-            if let Some(r) = g.as_mut() {
-                r.disks = std::sync::Arc::new(found);
+    if want_disks {
+        DISKS_POLL.ask("drive-space", Duration::from_secs(60), || {
+            let found = disks();
+            if let Ok(mut g) = READINGS.lock() {
+                if let Some(r) = g.as_mut() {
+                    r.disks = std::sync::Arc::new(found);
+                }
             }
-        }
-    });
+        });
+    }
     (r.cpu, r.history.iter().copied().collect(), r.mem_load, r.mem_used_gb, r.mem_total_gb, r.disks.clone())
 }
 
@@ -249,28 +251,35 @@ impl DeskWidget for SysMon {
         let base = has_accent(data).then(|| widget_accent(data, Color32::WHITE));
         let show_net = data_bool(data, "net", true);
         let bits = data_bool(data, "bits", false);
-        let (cpu, hist, load, used, total, disks) = read_now(show_net);
+        let (show_cpu, show_mem, show_disks) = (data_bool(data, "cpu", true), data_bool(data, "mem", true), data_bool(data, "disks", true));
+        let (cpu, hist, load, used, total, disks) = read_now(show_net, show_disks);
         ui.add_space(2.0);
-        meter(ui, "CPU", cpu, &format!("{:.0} %", cpu * 100.0), sc, base);
-        // The last two minutes of CPU use.
-        let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), Sense::hover());
-        let p = ui.painter();
-        p.rect_filled(r, 5.0, Color32::from_black_alpha(45));
-        sparkline(&p.with_clip_rect(r), r, &hist, 60, base.unwrap_or_else(|| level_color(cpu)));
-        ui.add_space(4.0);
-        meter(ui, "RAM", load, &format!("{used:.1}/{total:.0} GB"), sc, base);
+        if show_cpu {
+            meter(ui, "CPU", cpu, &format!("{:.0} %", cpu * 100.0), sc, base);
+            // The last two minutes of CPU use.
+            let (r, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), Sense::hover());
+            let p = ui.painter();
+            p.rect_filled(r, 5.0, Color32::from_black_alpha(45));
+            sparkline(&p.with_clip_rect(r), r, &hist, 60, base.unwrap_or_else(|| level_color(cpu)));
+            ui.add_space(4.0);
+        }
+        if show_mem {
+            meter(ui, "RAM", load, &format!("{used:.1}/{total:.0} GB"), sc, base);
+        }
         if show_net {
             net_rows(ui, bits, sc, base);
             if data_bool(data, "ip", true) {
                 netinfo_rows(ui, sc, data_bool(data, "public_ip", false), data_bool(data, "wifi_name", false));
             }
         }
-        // Many drives: the list scrolls.
-        egui::ScrollArea::vertical().id_salt("disks").auto_shrink([false, true]).show(ui, |ui| {
-            for (name, frac, free) in disks.iter() {
-                meter(ui, name, *frac, &tf("{} GB free", &[&format!("{free:.0}")]), sc, base);
-            }
-        });
+        if show_disks {
+            // Many drives: the list scrolls.
+            egui::ScrollArea::vertical().id_salt("disks").auto_shrink([false, true]).show(ui, |ui| {
+                for (name, frac, free) in disks.iter() {
+                    meter(ui, name, *frac, &free_text(*free), sc, base);
+                }
+            });
+        }
         WidgetOutput { changed: false, repaint_after: Some(SAMPLE_EVERY) }
     }
 
@@ -280,7 +289,14 @@ impl DeskWidget for SysMon {
 
     fn settings(&self, ui: &mut Ui, data: &mut Value) -> bool {
         let mut changed = false;
-        changed |= look_settings(ui, data, true);
+        ui.label(egui::RichText::new(t("Show")).strong());
+        for (key, label) in [("cpu", t("CPU use")), ("mem", t("Memory (RAM)")), ("disks", t("Disks"))] {
+            let mut v = data_bool(data, key, true);
+            if ui.checkbox(&mut v, label).changed() {
+                data[key] = json!(v);
+                changed = true;
+            }
+        }
         let mut net = data_bool(data, "net", true);
         if ui.checkbox(&mut net, t("Show network speed")).changed() {
             data["net"] = json!(net);
@@ -296,6 +312,9 @@ impl DeskWidget for SysMon {
             data["ip"] = json!(ip);
             changed = true;
         }
+        ui.separator();
+        changed |= look_settings(ui, data, true);
+        ui.separator();
         let mut wifi = data_bool(data, "wifi_name", false);
         if ui.add_enabled(net && ip, egui::Checkbox::new(&mut wifi, t("Show the Wi-Fi network's name"))).changed() {
             data["wifi_name"] = json!(wifi);
@@ -308,6 +327,16 @@ impl DeskWidget for SysMon {
             changed = true;
         }
         changed
+    }
+}
+
+/// "512 GB free"; from 1000 GB on in TB ("1.8 TB free").
+fn free_text(gb: f32) -> String {
+    // (Rounded first, so it never reads "1000 GB".)
+    if gb.round() >= 1000.0 {
+        tf("{} TB free", &[&format!("{:.1}", gb / 1024.0)])
+    } else {
+        tf("{} GB free", &[&format!("{gb:.0}")])
     }
 }
 
@@ -360,3 +389,16 @@ fn net_rows(ui: &mut Ui, bits: bool, sc: f32, base: Option<Color32>) {
     }
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_free_space_is_in_tb() {
+        assert_eq!(free_text(512.4), "512 GB free");
+        assert_eq!(free_text(999.4), "999 GB free");
+        assert_eq!(free_text(999.6), "1.0 TB free");
+        assert_eq!(free_text(1843.2), "1.8 TB free");
+    }
+}

@@ -9,6 +9,7 @@ pub enum TrayCmd {
     HideShow,
     Reveal,
     NextPage,
+    PrevPage,
     Quit,
 }
 
@@ -142,8 +143,10 @@ pub(super) mod icon {
     pub const OPEN: char = '\u{E8E5}';
     pub const FOLDER: char = '\u{E838}';
     pub const DOCUMENT: char = '\u{E8A5}';
+    pub const COPY: char = '\u{E8C8}';
     pub const PASTE: char = '\u{E77F}';
     pub const UNDO: char = '\u{E7A7}';
+    pub const REDO: char = '\u{E7A6}';
     pub const MOVE: char = '\u{E8DE}';
     pub const REMOVE: char = '\u{E711}';
     pub const TAB: char = '\u{E8A9}';
@@ -155,8 +158,31 @@ pub(super) mod icon {
     pub const SEARCH: char = '\u{E721}';
 }
 
+/// The tray icon and its menu's lines, kept so their texts can follow a change of language (the
+/// icon itself stays).
 #[cfg(windows)]
-pub(super) fn make_tray(ctx: &egui::Context, cmds: Arc<Mutex<Vec<TrayCmd>>>) -> Option<tray_icon::TrayIcon> {
+pub(super) struct Tray {
+    _icon: tray_icon::TrayIcon,
+    lines: Vec<(tray_icon::menu::MenuItem, &'static str)>,
+    lang: crate::i18n::Lang,
+}
+
+#[cfg(windows)]
+impl Tray {
+    /// Rewrites the menu's texts if the language changed since they were last written.
+    pub(super) fn follow_language(&mut self) {
+        let now = crate::i18n::lang();
+        if now != self.lang {
+            self.lang = now;
+            for (item, text) in &self.lines {
+                item.set_text(t(text));
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+pub(super) fn make_tray(ctx: &egui::Context, cmds: Arc<Mutex<Vec<TrayCmd>>>) -> Option<Tray> {
     use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
     use tray_icon::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
@@ -183,17 +209,25 @@ pub(super) fn make_tray(ctx: &egui::Context, cmds: Arc<Mutex<Vec<TrayCmd>>>) -> 
         None => tray_icon::Icon::from_rgba(rgba, n as u32, n as u32).ok()?,
     };
     let menu = Menu::new();
-    let open = MenuItem::new(t("Open DesktopShepherd"), true, None);
-    let new_box = MenuItem::new(t("New box"), true, None);
-    let search = MenuItem::new(t("Search desktop"), true, None);
-    let hide = MenuItem::new(t("Hide / show boxes"), true, None);
-    let reveal = MenuItem::new(t("Quick reveal boxes"), true, None);
-    let next_page = MenuItem::new(t("Next page of boxes"), true, None);
-    let draw_box = MenuItem::new(t("Draw a new box…  (Ctrl+Alt+B)"), true, None);
-    let undo_delete = MenuItem::new(t("Bring back the last deleted box"), true, None);
-    let quit = MenuItem::new(t("Quit"), true, None);
-    let _ = menu.append_items(&[&open, &search, &hide, &reveal, &next_page, &new_box, &draw_box, &undo_delete, &PredefinedMenuItem::separator(), &quit]);
+    let mut lines: Vec<(MenuItem, &'static str)> = Vec::new();
+    let mut line = |text: &'static str| {
+        let item = MenuItem::new(t(text), true, None);
+        lines.push((item.clone(), text));
+        item
+    };
+    let open = line("Open DesktopShepherd");
+    let new_box = line("New box");
+    let search = line("Search desktop");
+    let hide = line("Hide / show boxes");
+    let reveal = line("Quick reveal boxes");
+    let prev_page = line("Previous page of boxes");
+    let next_page = line("Next page of boxes");
+    let draw_box = line("Draw a new box…  (Ctrl+Alt+B)");
+    let undo_delete = line("Bring back the last deleted box");
+    let quit = line("Quit");
+    let _ = menu.append_items(&[&open, &search, &hide, &reveal, &prev_page, &next_page, &new_box, &draw_box, &undo_delete, &PredefinedMenuItem::separator(), &quit]);
     let (open_id, new_id, quit_id, search_id, hide_id, page_id, draw_id, undo_id, reveal_id) = (open.id().clone(), new_box.id().clone(), quit.id().clone(), search.id().clone(), hide.id().clone(), next_page.id().clone(), draw_box.id().clone(), undo_delete.id().clone(), reveal.id().clone());
+    let prev_id = prev_page.id().clone();
     {
         let cmds = cmds.clone();
         let ctx = ctx.clone();
@@ -210,6 +244,8 @@ pub(super) fn make_tray(ctx: &egui::Context, cmds: Arc<Mutex<Vec<TrayCmd>>>) -> 
                 Some(TrayCmd::Reveal)
             } else if e.id == page_id {
                 Some(TrayCmd::NextPage)
+            } else if e.id == prev_id {
+                Some(TrayCmd::PrevPage)
             } else if e.id == draw_id {
                 Some(TrayCmd::DrawBox)
             } else if e.id == undo_id {
@@ -236,11 +272,12 @@ pub(super) fn make_tray(ctx: &egui::Context, cmds: Arc<Mutex<Vec<TrayCmd>>>) -> 
             }
         }));
     }
-    TrayIconBuilder::new()
+    let icon = TrayIconBuilder::new()
         .with_tooltip("DesktopShepherd")
         .with_icon(icon)
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
         .build()
-        .ok()
+        .ok()?;
+    Some(Tray { _icon: icon, lines, lang: crate::i18n::lang() })
 }

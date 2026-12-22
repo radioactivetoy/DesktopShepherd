@@ -137,6 +137,28 @@ pub fn tab_name(name: &str) -> String {
     }
 }
 
+/// A box's tab as shown. Tabs made from rules use `tab_name`; of the tabs a person can rename only
+/// "Main", the first tab the program makes itself, is translated.
+pub fn box_tab_name(name: &str, by_rules: bool) -> String {
+    if by_rules {
+        tab_name(name)
+    } else if name == "Main" {
+        t("Main").to_string()
+    } else {
+        name.to_string()
+    }
+}
+
+/// What to save after renaming a tab saved as `saved`, shown as `shown`, with `typed`: left as it
+/// was shown, the saved name stays (so it still follows the language).
+pub fn renamed_tab(saved: &str, shown: &str, typed: String) -> String {
+    if typed == shown {
+        saved.to_string()
+    } else {
+        typed
+    }
+}
+
 /// `t` with `{}` placeholders filled in order: tf("{} items", &[&n]).
 pub fn tf(s: &'static str, args: &[&dyn std::fmt::Display]) -> String {
     let mut out = String::new();
@@ -308,6 +330,13 @@ use pt::PT;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn renaming_a_tab_keeps_the_saved_name_when_left_as_shown() {
+        assert_eq!(super::renamed_tab("Main", "Principal", "Principal".into()), "Main");
+        assert_eq!(super::renamed_tab("Main", "Principal", "Work".into()), "Work");
+        assert_eq!(super::renamed_tab("Work", "Work", "Main".into()), "Main");
+    }
+
     use super::*;
 
     fn placeholders(s: &str) -> usize {
@@ -335,6 +364,27 @@ mod tests {
             }
         }
     }
+    /// Names kept in lists in the code and drawn through `t()`: the tables can't be checked against
+    /// the code's `t("…")` calls for these, so every list is checked here.
+    #[test]
+    fn listed_names_are_translated() {
+        let mut names: Vec<&str> = crate::widgets::REGISTRY.iter().map(|k| k.label).collect();
+        names.extend(crate::app::colour_names());
+        names.extend(crate::app::search_keys());
+        names.extend(crate::model::BUILTIN_LOOK_NAMES);
+        names.extend(crate::widgets::computer_line_labels());
+        names.extend(crate::app::widget_abouts());
+        names.extend(crate::settings_links::LINKS.iter().map(|l| l.0));
+        // Key combinations are shown as they are.
+        names.extend(crate::runloop::SEARCH_HOTKEYS.iter().map(|h| h.0).filter(|n| !n.contains('+')));
+        names.extend(["Apps", "Files", "Archives", "Pictures", "Folders", "Other", "Desktop", "Widget"]);
+        for (lang, table) in [("ES", ES), ("CA", CA), ("FR", FR), ("DE", DE), ("IT", IT), ("PT", PT)] {
+            for n in &names {
+                assert!(table.iter().any(|(k, _)| k == n), "missing in {lang}: {n:?}");
+            }
+        }
+    }
+
     #[test]
     fn placeholders_and_dates() {
         LANG.store(1, Ordering::Relaxed);

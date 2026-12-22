@@ -17,6 +17,25 @@ const PREVIEW_MARK: char = '\u{1}';
 /// Previews are made at most this many pixels wide (they stay small in memory).
 const PREVIEW_MAX_PX: u32 = 160;
 
+/// A file that keeps changing (a download) has its icon fetched again at most this often.
+const REFRESH_EVERY: Duration = Duration::from_secs(3);
+
+/// How long until an item last fetched again at `last` may be fetched once more (zero = now).
+fn refresh_wait(last: Option<Instant>, now: Instant) -> Duration {
+    last.map_or(Duration::ZERO, |t| REFRESH_EVERY.saturating_sub(now.saturating_duration_since(t)))
+}
+
+/// A changed file whose picture is (or was lately) fetched again.
+#[derive(Default)]
+struct Refresh {
+    path: String,
+    /// Changed since the last fetch.
+    due: bool,
+    /// The plain icon too, not only the content preview (a folder's icon doesn't follow its contents).
+    icon: bool,
+    last: Option<Instant>,
+}
+
 /// The real path of a cache key (with or without the preview mark).
 fn real_path(p: &str) -> &str {
     p.strip_prefix(PREVIEW_MARK).unwrap_or(p)
@@ -36,7 +55,7 @@ const VERIFY_AFTER: Duration = Duration::from_secs(150);
 /// A load that takes longer than this is treated as hung (e.g. a shortcut to an offline drive).
 const STUCK_AFTER: Duration = Duration::from_secs(5);
 
-/// Whether icon pictures are kept on disk (Settings > Desktop). Off: the folder is deleted.
+/// Whether icon pictures are kept on disk (Settings > Desktop icons). Off: the folder is deleted.
 static DISK_CACHE: AtomicBool = AtomicBool::new(true);
 
 pub fn set_disk_cache(on: bool) {
@@ -184,6 +203,11 @@ mod disk {
         f.read_exact(&mut rec).ok()?;
         let (p, s, img) = parse(&rec)?;
         (p == path && s == size).then_some(img)
+    }
+
+    /// The sizes saved for a path (lower-cased).
+    pub fn saved_sizes(path: &str) -> Vec<u32> {
+        prints().lock().map(|g| g.keys().filter(|(p, _)| p == path).map(|(_, s)| *s).collect()).unwrap_or_default()
     }
 
     /// True when this picture is the one already saved.
@@ -340,6 +364,8 @@ pub struct IconCache {
     /// path -> size -> slot, so a lookup by `&str` needs no allocation (it runs per icon per frame).
     slots: HashMap<String, HashMap<u32, Slot>>,
     pending: HashSet<Key>,
+    /// Changed files (by lower-cased path): waiting to be fetched again, or just fetched.
+    refresh: HashMap<String, Refresh>,
     /// When the loader was last replaced, so a broken shell can't make us spawn threads in a loop.
     last_restart: Option<Instant>,
 }
@@ -462,6 +488,7 @@ impl IconCache {
             working,
             slots: HashMap::new(),
             pending: HashSet::new(),
+            refresh: HashMap::new(),
             last_restart: None,
         }
     }
@@ -490,9 +517,17 @@ impl IconCache {
             let tex = img.map(|i| ctx.load_texture(format!("icon:{}:{}", key.0, key.1), i, TextureOptions::LINEAR));
             let now = Instant::now();
             let m = self.slots.entry(key.0).or_default();
-            let last_used = m.get(&key.1).map(|s| s.last_used).unwrap_or(now);
+            let old = m.remove(&key.1);
+            let last_used = old.as_ref().map(|s| s.last_used).unwrap_or(now);
+            // A fetch that failed (a file still being written) keeps the picture already shown.
+            let tex = tex.or_else(|| old.and_then(|s| s.tex));
             m.insert(key.1, Slot { tex, loaded: true, last_used });
             any = true;
+        }
+        if let Some(wait) = self.run_refreshes() {
+            #[cfg(windows)]
+            crate::runloop::wake_after(wait);
+            ctx.request_repaint_after(wait);
         }
         if self.pending.is_empty() {
             return any; // idle: no timers, no wake-ups
@@ -507,7 +542,7 @@ impl IconCache {
                 crate::storage::log_line(&format!("icon loading stuck on {}; starting a new loader", key.0));
                 // Never ask for this one again; a placeholder shows instead.
                 self.pending.remove(&key);
-                self.slots.entry(key.0).or_default().insert(key.1, Slot { tex: None, loaded: true, last_used: Instant::now() });
+                self.slots.entry(key.0).or_default().entry(key.1).or_insert_with(|| Slot { tex: None, loaded: true, last_used: Instant::now() }).loaded = true;
                 // Replacing rx/tx drops the old receiver and sender, so the old thread ends
                 // as soon as its hung call (if ever) returns.
                 let (tx, rx, working) = spawn_loader(ctx);
@@ -525,6 +560,61 @@ impl IconCache {
         // Only while icons are still loading: come back to check on the loader.
         ctx.request_repaint_after(wake.max(Duration::from_millis(250)));
         any
+    }
+
+    /// The file changed: fetch its pictures again (`preview_only`: just the content preview). The
+    /// old ones stay on screen until the new ones are there.
+    pub fn changed(&mut self, path: &str, preview_only: bool) {
+        let lower = path.to_lowercase();
+        if !preview_only {
+            // The picture saved by an earlier run is out of date.
+            self.preloaded.retain(|(p, _), _| *p != lower);
+        }
+        let r = self.refresh.entry(lower).or_default();
+        r.path = path.to_string();
+        r.due = true;
+        r.icon |= !preview_only;
+    }
+
+    /// Asks the loader for the changed pictures whose turn it is. Returns how long until the next
+    /// one may be asked for, when one is waiting for that.
+    fn run_refreshes(&mut self) -> Option<Duration> {
+        let now = Instant::now();
+        let mut next: Option<Duration> = None;
+        let (slots, pending, tx) = (&self.slots, &mut self.pending, &self.tx);
+        self.refresh.retain(|lower, r| {
+            let wait = refresh_wait(r.last, now);
+            if !r.due {
+                return !wait.is_zero();
+            }
+            if !wait.is_zero() {
+                next = Some(next.map_or(wait, |n| n.min(wait)));
+                return true;
+            }
+            let ours = |p: &str| (r.icon || p.starts_with(PREVIEW_MARK)) && real_path(p).to_lowercase() == *lower;
+            // One is on its way and may have read the file before this change: ask once it is here
+            // (its arrival brings us back).
+            if pending.iter().any(|(p, _)| ours(p)) {
+                return true;
+            }
+            let mut keys: Vec<Key> = slots.iter().filter(|(p, _)| ours(p)).flat_map(|(p, m)| m.iter().filter(|(_, s)| s.loaded).map(|(size, _)| (p.clone(), *size))).collect();
+            if r.icon && DISK_CACHE.load(Ordering::Relaxed) {
+                // Saved on disk but not in memory: fetched too, so the saved picture isn't stale.
+                for size in disk::saved_sizes(lower) {
+                    if !keys.iter().any(|(p, s)| *s == size && !p.starts_with(PREVIEW_MARK)) {
+                        keys.push((r.path.clone(), size));
+                    }
+                }
+            }
+            for k in keys {
+                if pending.insert(k.clone()) {
+                    let _ = tx.send((k, false));
+                }
+            }
+            (r.due, r.icon, r.last) = (false, false, Some(now));
+            true
+        });
+        next
     }
 
     /// `px`: the size the icon is shown at, in real pixels (points × display scale). It is
@@ -599,6 +689,7 @@ impl IconCache {
     pub fn clear(&mut self) {
         self.slots.clear();
         self.pending.clear();
+        self.refresh.clear();
     }
 
     pub fn busy(&self) -> bool {
@@ -618,6 +709,7 @@ impl IconCache {
 
     /// Forget an icon so it is fetched again (e.g. after a file changed).
     pub fn forget_missing(&mut self, keep: &HashSet<String>) {
+        self.refresh.retain(|p, _| keep.contains(p));
         self.slots.retain(|p, m| {
             if keep.contains(&real_path(p).to_lowercase()) {
                 return true;
@@ -744,5 +836,19 @@ impl IconCache {
     pub fn forget(&mut self, path: &str) {
         let key = path.to_lowercase();
         self.slots.retain(|p, _| real_path(p).to_lowercase() != key);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_that_keeps_changing_is_fetched_every_few_seconds() {
+        let t = Instant::now();
+        assert_eq!(refresh_wait(None, t), Duration::ZERO);
+        assert_eq!(refresh_wait(Some(t), t), REFRESH_EVERY);
+        assert_eq!(refresh_wait(Some(t), t + Duration::from_secs(1)), REFRESH_EVERY - Duration::from_secs(1));
+        assert_eq!(refresh_wait(Some(t), t + Duration::from_secs(10)), Duration::ZERO);
     }
 }

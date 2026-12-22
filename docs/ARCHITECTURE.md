@@ -32,8 +32,8 @@ There is no eframe, no GL and no main window to draw on any more.
   Windows' shutdown notice (`WM_QUERYENDSESSION` / `WM_ENDSESSION`): on shutdown the app saves
   and puts the desktop icons back.
 - The hidden window also handles two more things, both without any hook:
-  - `WM_HOTKEY` for the quick-search shortcut (`RegisterHotKey`, choices in
-    `runloop::SEARCH_HOTKEYS`, `Settings.search_hotkey`): it only sets a flag, which `app.rs`
+  - `WM_HOTKEY` for the quick-search shortcut (`RegisterHotKey`, chosen by
+    pressing the keys, see `src/shortcuts.rs`): it only sets a flag, which `app.rs`
     reads with `take_search_request`.
   - Type to jump (`Settings.desktop_typing`: 0 nothing, 1 jump (default), 2 quick search). While
     the desktop itself is the foreground window (`desktop::foreground_is_desktop`: Progman/WorkerW)
@@ -184,6 +184,10 @@ a second) or a wake-up posted by another thread.
 | `d3d.rs` | D3D11 egui renderer (hardware or WARP device, textures, swap chains, draw, `render_offscreen` for `--screenshot`) |
 | `desktop.rs` | Win32 helpers: desktop scan, open item, hide/show icons, autostart Run key, single instance, monitors, work areas, z-order, rounding |
 | `fence_layout.rs` | what a box shows beyond the plain grid: Group by (`group_order`, `group_runs`, pure `date_group` / `name_group` / `size_group`), `layout_grid` (item rectangles for the icons grid and the details rows, with group headings; one layout path for both views), details rows and column header (`paint_row`, `paint_details_header`, `detail_columns`), group headings, the picture painter (`paint_box_picture`), `picture_brightness`; unit tests |
+| `edge.rs` + `shaders/edge.hlsl` | the box's edge (borders, glass edge, hover glow, inner glow or shadow, mouse light) drawn pixel by pixel; an `Edge` travels through egui as a paint callback that `d3d.rs` draws. Compile the shader with `scripts/compile-shaders.ps1` and commit the `.cso` files |
+| `frost.rs` | real frosted glass (trial, `Fence.frost`): a Windows composition blur and saturation effect behind the box; any error leaves the usual glass |
+| `shortcuts.rs`, `settings_links.rs` | rules for the global shortcuts a person presses; the list of Windows settings pages for quick search |
+| `regional.rs`, `reorder.rs` | Windows' clock, first weekday and units; reordering a list by dragging |
 | `boxpic.rs` | picture behind a box's icons (`Fence.bg_image` / `bg_dim` / `bg_blur`): one-shot decode thread with the Picture widget's limits, shrink to the box (256 px size buckets, cap 2048, 512 when softened), one blur at load, average brightness; `sync` makes / frees the single texture per box (`UiState.box_pics`); file picker thread (`start_choose` / `take_picked`) |
 | `imaging.rs` | the one picture decoder with safe limits (16384 px, 512 MB): `decode_bytes_limited`, `decode_file_limited`; used by boxpic, backdrop, Picture and Now playing |
 | `fence_view.rs` | sorting/grid layout of items inside a box; the font list (`FONTS`, `family`, `set_loaded_fonts`): only installed fonts are offered, only fonts in use are loaded (`setup_style(ctx, extra_fonts)` in `app.rs`), each falling back to the default fonts |

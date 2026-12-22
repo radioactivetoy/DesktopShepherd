@@ -262,13 +262,14 @@ impl DeskWidget for Media {
     fn settings(&self, ui: &mut Ui, data: &mut Value) -> bool {
         let mut app = data.get("volume_scope").and_then(|v| v.as_str()) != Some("system");
         let mut changed = false;
-        changed |= look_settings(ui, data, true);
         ui.label(t("Volume slider controls:"));
         changed |= ui.radio_value(&mut app, true, t("The playing app")).changed();
         changed |= ui.radio_value(&mut app, false, t("The whole PC")).changed();
         if changed {
             data["volume_scope"] = json!(if app { "app" } else { "system" });
         }
+        ui.separator();
+        changed |= look_settings(ui, data, true);
         changed
     }
 
@@ -331,16 +332,23 @@ impl DeskWidget for Media {
         let block_h = 15.0 * sc + 22.0 * sc + if m.artist.is_empty() { 0.0 } else { 19.0 * sc } + 44.0 + if m.timeline.is_some() { 22.0 * sc.max(1.0) } else { 0.0 };
         let mut y = (full.center().y - block_h / 2.0).max(full.min.y);
         let p = ui.painter().with_clip_rect(egui::Rect::from_min_max(Pos2::new(x0, full.min.y), full.max));
-        let line = |p: &egui::Painter, y: f32, text: &str, size: f32, color: Color32| {
-            let g = p.layout_no_wrap(text.to_string(), egui::FontId::proportional(size), color);
+        // One line each, ending in "…" when too long; the whole text then shows on hover.
+        let line = |ui: &Ui, y: f32, idn: &str, text: &str, size: f32, color: Color32| {
+            let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), egui::FontId::proportional(size), color);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(w);
+            let g = p.layout_job(job);
+            if g.elided {
+                let r = egui::Rect::from_min_size(Pos2::new(x0, y), g.size());
+                ui.interact(r, ui.id().with(("media-text", idn)), Sense::hover()).on_hover_text(text);
+            }
             p.galley(Pos2::new(x0, y), g, color);
         };
-        line(&p, y, &app_label(&m.app).to_uppercase(), 10.5 * sc, crate::ink::gray(150));
+        line(ui, y, "app", &app_label(&m.app).to_uppercase(), 10.5 * sc, crate::ink::gray(150));
         y += 15.0 * sc;
-        line(&p, y, if m.title.is_empty() { t("(no title)") } else { &m.title }, 16.0 * sc, crate::ink::strong());
+        line(ui, y, "title", if m.title.is_empty() { t("(no title)") } else { &m.title }, 16.0 * sc, crate::ink::strong());
         y += 22.0 * sc;
         if !m.artist.is_empty() {
-            line(&p, y, &m.artist, 13.0 * sc, crate::ink::gray(200));
+            line(ui, y, "artist", &m.artist, 13.0 * sc, crate::ink::gray(200));
             y += 19.0 * sc;
         }
         // Controls: previous, a round play/pause button, next.

@@ -1,6 +1,7 @@
 //! Drawing one box (fence): background, title, tabs, icon grid. Used both by the box's own
 //! window (interactive) and by the layout preview (scaled, read-only).
 
+use crate::edge::{self, Edge};
 use crate::icons::IconCache;
 use crate::model::{tab_name_for, CategoryRule, DeskItem, Fence, SortKind, TabPos, TitlePos};
 use egui::{self, text::LayoutJob, Align, Color32, CornerRadius, FontId, Pos2, Rect, Stroke, Vec2};
@@ -69,6 +70,8 @@ pub struct TextStyle {
     pub name_right: bool,
     /// Windows' preview pictures instead of icons (`Fence.previews`).
     pub previews: bool,
+    /// The tone the icons are drawn in until hovered or selected (None = their own colours).
+    pub icon_tint: Option<Color32>,
 }
 
 pub fn text_style(fence: &Fence) -> TextStyle {
@@ -81,6 +84,63 @@ pub fn text_style(fence: &Fence) -> TextStyle {
         name_alpha: (fence.name_alpha.clamp(20, 100) as f32) / 100.0,
         name_right: fence.caption_pos == 1,
         previews: fence.previews,
+        icon_tint: icon_tint(fence),
+    }
+}
+
+/// The tone of the box's tinted icons (`Fence.icon_tint`); the shader multiplies each icon's
+/// brightness by it, so white gives plain grey.
+pub fn icon_tint(fence: &Fence) -> Option<Color32> {
+    let own = |rgb| {
+        let [r, g, b] = crate::ink::night_rgb(rgb);
+        Color32::from_rgb(r, g, b)
+    };
+    match fence.icon_tint {
+        1 => Some(Color32::WHITE),
+        2 => Some(own(fence.icon_tint_color)),
+        // Lifted a third of the way to white: the intense shade alone leaves icons murky.
+        // Grey while the wallpaper's colour is not known yet.
+        3 => Some(fence.wall_rgb.map_or(Color32::WHITE, |rgb| {
+            let v = vivid(rgb);
+            own([v.r(), v.g(), v.b()].map(|c| c + (255 - c) / 3))
+        })),
+        _ => None,
+    }
+}
+
+/// Added to a picture's u texture coordinate to have the pixel shader draw it tinted (egui.hlsl).
+pub const TINT_UV: f32 = 16.0;
+
+/// A plain colour as the shader would tint it (for drawings that are not pictures).
+pub fn tinted(c: Color32, tone: Option<Color32>) -> Color32 {
+    let Some(tone) = tone else { return c };
+    let l = 0.2126 * c.r() as f32 + 0.7152 * c.g() as f32 + 0.0722 * c.b() as f32;
+    let f = |t: u8| (l * t as f32 / 255.0).round() as u8;
+    Color32::from_rgba_premultiplied(f(tone.r()), f(tone.g()), f(tone.b()), c.a())
+}
+
+/// The vertex colour of a tinted icon: the tone, with the icon's dimming (calm, hidden) on top.
+fn mul_colour(a: Color32, b: Color32) -> Color32 {
+    let m = |x: u8, y: u8| ((x as u16 * y as u16 + 127) / 255) as u8;
+    Color32::from_rgba_premultiplied(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()), m(a.a(), b.a()))
+}
+
+/// Draws an icon's picture. `dim` is the calm / hidden fading. With a tone the icon is tinted, and
+/// gets its own colours back (in a short fade) while `full` (under the mouse, or selected).
+#[allow(clippy::too_many_arguments)]
+pub fn paint_icon(painter: &egui::Painter, tex: egui::TextureId, rect: Rect, dim: Color32, tone: Option<Color32>, full: bool, key: &str) {
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    let Some(tone) = tone else {
+        painter.image(tex, rect, uv, dim);
+        return;
+    };
+    // Asks for frames only while the fade runs.
+    let k = painter.ctx().animate_bool_with_time(egui::Id::new(("icon-tint", key)), full, 0.12);
+    if k < 1.0 {
+        painter.image(tex, rect, uv.translate(Vec2::new(TINT_UV, 0.0)), mul_colour(tone, dim));
+    }
+    if k > 0.0 {
+        painter.image(tex, rect, uv, dim.gamma_multiply(k));
     }
 }
 
@@ -429,9 +489,14 @@ pub fn corner_cr(fence: &Fence, scale: f32, inset: f32) -> CornerRadius {
 }
 
 /// The box's border line in the chosen style (solid, dashed, dotted, double), following the
-/// rounded corners, preceded by the hover glow when it is on.
+/// rounded corners, preceded by the hover glow and followed by the mouse light when they are on.
 pub fn paint_border(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f32, hover: bool) {
     paint_hover_glow(painter, fence, rect, scale, hover);
+    paint_border_line(painter, fence, rect, scale, hover);
+    paint_mouse_light(painter, fence, rect, scale, hover);
+}
+
+fn paint_border_line(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f32, hover: bool) {
     let stroke = border_stroke_h(fence, scale, hover);
     if stroke.width <= 0.0 {
         return;
@@ -444,6 +509,11 @@ pub fn paint_border(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f
             return;
         }
     }
+    let radii = scaled_radii(fence, scale);
+    let line = |rect: Rect, radii: [f32; 4], width: f32| {
+        let color = edge::floats(stroke.color);
+        edge::paint(painter, rect, Edge { kind: edge::Kind::Border { width }, radii, color, color2: color });
+    };
     match fence.border_style {
         4 => paint_glass_edge(painter, fence, rect, scale, w, stroke.color),
         1 | 2 => {
@@ -467,41 +537,20 @@ pub fn paint_border(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f
             // Two thin lines with a little gap: the outer on the edge, the inner inside it.
             let t = (w * 0.4).max(scale);
             let gap = (t * 1.2).max(1.5 * scale);
-            let thin = Stroke::new(t, stroke.color);
-            painter.rect_stroke(rect, corner_cr(fence, scale, 0.0), thin, egui::StrokeKind::Inside);
+            line(rect, radii, t);
             let inset = t + gap;
-            painter.rect_stroke(rect.shrink(inset), corner_cr(fence, scale, inset), thin, egui::StrokeKind::Inside);
+            line(rect.shrink(inset), radii.map(|r| (r - inset).max(0.0)), t);
         }
-        _ => {
-            painter.rect_stroke(rect, corner_cr(fence, scale, 0.0), stroke, egui::StrokeKind::Inside);
-        }
+        _ => line(rect, radii, w),
     }
 }
 
-/// The solid border as two rings of a mesh whose colour runs from `c1` (top left) to `c2` (bottom
-/// right), keeping `c1`'s opacity.
+/// The solid border with its colour running from `c1` (top left) to `c2` (bottom right), keeping
+/// `c1`'s opacity.
 fn paint_gradient_border(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f32, width: f32, c1: Color32, c2: [u8; 3]) {
-    let radii = scaled_radii(fence, scale);
-    const N: usize = 10;
-    let outer = glow_ring(rect, radii, 0.0, N);
-    let inner = glow_ring(rect, radii, width.min(rect.width().min(rect.height()) / 2.0), N);
-    let [r1, g1, b1, a] = c1.to_srgba_unmultiplied();
-    let colour_at = |p: Pos2| {
-        let t = (((p.x - rect.min.x) / rect.width().max(1.0) + (p.y - rect.min.y) / rect.height().max(1.0)) / 2.0).clamp(0.0, 1.0);
-        let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
-        Color32::from_rgba_unmultiplied(mix(r1, c2[0]), mix(g1, c2[1]), mix(b1, c2[2]), a)
-    };
-    let n = outer.len() as u32;
-    let mut mesh = egui::Mesh::default();
-    for p in outer.iter().chain(inner.iter()) {
-        mesh.colored_vertex(*p, colour_at(*p));
-    }
-    for j in 0..n {
-        let jn = (j + 1) % n;
-        mesh.add_triangle(j, jn, n + j);
-        mesh.add_triangle(jn, n + jn, n + j);
-    }
-    painter.add(egui::Shape::mesh(mesh));
+    let a = c1.to_srgba_unmultiplied()[3];
+    let color2 = edge::floats(Color32::from_rgba_unmultiplied(c2[0], c2[1], c2[2], a));
+    edge::paint(painter, rect, Edge { kind: edge::Kind::Border { width }, radii: scaled_radii(fence, scale), color: edge::floats(c1), color2 });
 }
 
 /// The "glass" edge, drawn like the cut edge of a pane of crystal: a clear hairline on the very
@@ -509,59 +558,15 @@ fn paint_gradient_border(painter: &egui::Painter, fence: &Fence, rect: Rect, sca
 /// it, and a short soft glow that fades into the glass. The light comes from the top left, with a
 /// weaker reflection from the bottom right; how bright a point is depends on which way the edge
 /// faces there (so corners catch the light as a curve, not as a straight gradient), and a faint
-/// minimum keeps the whole outline visible. One static mesh, no animation: nothing repaints for it.
+/// minimum keeps the whole outline visible. No dark outline: it read as a black border on light
+/// wallpapers. Nothing moves in it, so nothing repaints for it.
 fn paint_glass_edge(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f32, width: f32, base: Color32) {
-    const N: usize = 20;
-    let radii = scaled_radii(fence, scale);
-    let hair = 1.3 * scale;
-    let rim = width.clamp(1.2 * scale, 1.8 * scale);
-    let band = 4.0 * scale;
-    let limit = rect.width().min(rect.height()) / 2.0;
-    let ring = |inset: f32| glow_ring(rect, radii, inset.min(limit), N);
-    let (r0, r1, r2, r3) = (ring(0.0), ring(hair), ring(hair + rim), ring(hair + rim + band));
     // Light colours only: the border colour pushed almost to white.
     let [cr, cg, cb, ca] = base.to_srgba_unmultiplied();
-    let mix = |c: u8| (c as f32 + (255.0 - c as f32) * 0.92).round() as u8;
-    let (lr, lg, lb) = (mix(cr), mix(cg), mix(cb));
+    let mix = |c: u8| (c as f32 + (255.0 - c as f32) * 0.92).round() / 255.0;
     let strength = (ca as f32 / 255.0).clamp(0.6, 1.0);
-    // Brightness (0.0 .. 1.0) of the edge at a point, from the way it faces (outward normal).
-    let light = |outer: Pos2, inner: Pos2| {
-        let n = (outer - inner).normalized();
-        let n = if n.x.is_finite() && n.y.is_finite() { n } else { egui::vec2(0.0, -1.0) };
-        let key = (n.dot(egui::vec2(-0.6, -0.8))).max(0.0).powf(2.4);
-        let back = (n.dot(egui::vec2(0.6, 0.8))).max(0.0).powf(3.0) * 0.18;
-        (0.10 + key + back).min(1.0)
-    };
-    let n = r0.len() as u32;
-    let mut mesh = egui::Mesh::default();
-    let mut add_ring = |pts: &[Pos2], col: &dyn Fn(usize) -> Color32| -> u32 {
-        let first = mesh.vertices.len() as u32;
-        for (i, p) in pts.iter().enumerate() {
-            mesh.colored_vertex(*p, col(i));
-        }
-        first
-    };
-    // No dark outline: it read as a black border on light wallpapers. The outer hairline band stays
-    // clear, so the bright line starts a little inside the window edge and keeps its smooth edge.
-    let shadow = Color32::TRANSPARENT;
-    let spec = |i: usize, k: f32| {
-        let l = light(r1[i], r2[i]);
-        Color32::from_rgba_unmultiplied(lr, lg, lb, (255.0 * strength * l * k).round().clamp(0.0, 255.0) as u8)
-    };
-    let a0 = add_ring(&r0, &|_| Color32::TRANSPARENT);
-    let a1 = add_ring(&r1, &|_| shadow);
-    let b1 = add_ring(&r1, &|i| spec(i, 1.0));
-    let b2 = add_ring(&r2, &|i| spec(i, 0.9));
-    let c2 = add_ring(&r2, &|i| spec(i, 0.30));
-    let c3 = add_ring(&r3, &|_| Color32::TRANSPARENT);
-    for (o, i) in [(a0, a1), (b1, b2), (c2, c3)] {
-        for j in 0..n {
-            let jn = (j + 1) % n;
-            mesh.add_triangle(o + j, o + jn, i + j);
-            mesh.add_triangle(o + jn, i + jn, i + j);
-        }
-    }
-    painter.add(egui::Shape::mesh(mesh));
+    let kind = edge::Kind::Glass { hair: 1.3 * scale, rim: width.clamp(1.2 * scale, 1.8 * scale), band: 4.0 * scale };
+    edge::paint(painter, rect, Edge { kind, radii: scaled_radii(fence, scale), color: [mix(cr), mix(cg), mix(cb), strength], color2: [0.0; 4] });
 }
 
 /// A soft glow just inside the border while the mouse is over the box (`Fence.hover_glow`), in
@@ -575,56 +580,48 @@ pub fn paint_hover_glow(painter: &egui::Painter, fence: &Fence, rect: Rect, scal
     if k <= 0.0 {
         return;
     }
-    let col = crate::ink::accent_or(crate::app::accent());
-    // One smooth fade from the border inwards: rings of the same outline at growing insets, each
-    // with its own opacity, joined into one mesh so the GPU blends between them (no visible steps).
-    let width = 12.0 * scale;
-    let radii = scaled_radii(fence, scale);
-    const RINGS: [(f32, f32); 6] = [(0.0, 1.0), (0.1, 0.72), (0.25, 0.42), (0.45, 0.18), (0.7, 0.05), (1.0, 0.0)];
-    const N: usize = 10;
-    let mut mesh = egui::Mesh::default();
-    let mut per_ring = 0u32;
-    for (t, strength) in RINGS {
-        let a = (150.0 * k * strength).round().clamp(0.0, 255.0) as u8;
-        let c = Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), a);
-        let pts = glow_ring(rect, radii, t * width, N);
-        per_ring = pts.len() as u32;
-        for p in pts {
-            mesh.colored_vertex(p, c);
-        }
-    }
-    for ring in 0..RINGS.len() as u32 - 1 {
-        let (o, i) = (ring * per_ring, (ring + 1) * per_ring);
-        for j in 0..per_ring {
-            let jn = (j + 1) % per_ring;
-            mesh.add_triangle(o + j, o + jn, i + j);
-            mesh.add_triangle(o + jn, i + jn, i + j);
-        }
-    }
-    painter.add(egui::Shape::mesh(mesh));
+    let [r, g, b, _] = edge::floats(crate::ink::accent_or(crate::app::accent()));
+    let kind = edge::Kind::Glow { width: 12.0 * scale };
+    edge::paint(painter, rect, Edge { kind, radii: scaled_radii(fence, scale), color: [r, g, b, 150.0 / 255.0 * k], color2: [0.0; 4] });
 }
 
-/// The box outline shrunk by `inset`, always `n` points per corner (square corners repeat their
-/// point), so rings at different insets match point for point.
-fn glow_ring(r: Rect, radii: [f32; 4], inset: f32, n: usize) -> Vec<Pos2> {
-    let r = r.shrink(inset);
-    let lim = (r.width() / 2.0).min(r.height() / 2.0).max(0.0);
-    let pi = std::f32::consts::PI;
-    let mut pts = Vec::with_capacity(4 * n);
-    for (k, start) in [pi, 1.5 * pi, 0.0, 0.5 * pi].into_iter().enumerate() {
-        let rad = (radii[k] - inset).min(lim).max(0.0);
-        let c = match k {
-            0 => Pos2::new(r.min.x + rad, r.min.y + rad),
-            1 => Pos2::new(r.max.x - rad, r.min.y + rad),
-            2 => Pos2::new(r.max.x - rad, r.max.y - rad),
-            _ => Pos2::new(r.min.x + rad, r.max.y - rad),
-        };
-        for i in 0..n {
-            let a = start + 0.5 * pi * i as f32 / (n - 1) as f32;
-            pts.push(Pos2::new(c.x + rad * a.cos(), c.y + rad * a.sin()));
-        }
+/// The border lights up around the mouse pointer (`Fence.mouse_light`), fading out over about
+/// 150 ms once the mouse has left. A mouse move over a box redraws it anyway, so this adds no
+/// repaints beyond the fade.
+fn paint_mouse_light(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f32, hover: bool) {
+    if !fence.mouse_light {
+        return;
     }
-    pts
+    let ctx = painter.ctx();
+    // (per window: a preview of the same box elsewhere has a fade of its own)
+    let id = egui::Id::new(("mouse-light", fence.id, ctx.viewport_id()));
+    let now = if hover { ctx.input(|i| i.pointer.latest_pos()) } else { None };
+    if let Some(p) = now {
+        ctx.data_mut(|d| d.insert_temp(id, p));
+    }
+    let k = ctx.animate_bool_with_time(id, now.is_some(), 0.15);
+    if k <= 0.0 {
+        return;
+    }
+    // While fading out, where the mouse was last.
+    let Some(at) = now.or_else(|| ctx.data(|d| d.get_temp::<Pos2>(id))) else { return };
+    let accented = fence.accent_border == 1 || (fence.accent_border == 2 && hover);
+    // The border's colour, well on the way to white.
+    let color = crate::ink::night_rgb(border_rgb(fence, accented).map(|v| v + ((255 - v) as f32 * 0.6) as u8));
+    let [r, g, b] = color.map(|v| v as f32 / 255.0);
+    let kind = edge::Kind::Light { width: fence.border_width.max(1.5) * scale, at, radius: 120.0 * scale };
+    edge::paint(painter, rect, Edge { kind, radii: scaled_radii(fence, scale), color: [r, g, b, k], color2: [0.0; 4] });
+}
+
+/// The border's colour without its opacity: Windows' accent when `accented`, a strong shade of
+/// the wallpaper's when the border takes its colour from it, else the box's own.
+fn border_rgb(fence: &Fence, accented: bool) -> [u8; 3] {
+    let [r, g, b, _] = match (fence.wallpaper_border, fence.wall_rgb) {
+        (true, Some(rgb)) => vivid(rgb).to_array(),
+        _ if accented => crate::app::accent().to_array(),
+        _ => fence.border_color,
+    };
+    [r, g, b]
 }
 
 /// The box's tint colour over what is behind it (used above the program's own blurred wallpaper;
@@ -680,6 +677,48 @@ pub fn paint_body_overlays(painter: &egui::Painter, fence: &Fence, rect: Rect, s
         let k = 0.5 + 0.5 * (fence.alpha as f32 / 255.0);
         let [tr, tg, tb, _] = crate::ink::tint();
         paint_noise(painter, rect.shrink(1.0 * scale), (fence.texture_strength.min(100) as f32 * k).round() as u8, [tr, tg, tb]);
+    }
+    paint_inner_glow(painter, fence, rect, scale);
+}
+
+/// The inner light or shadow to draw, if any: its colour, how far in it reaches (points) and how
+/// strong it is at the edge (0..1). The light has its own colour or else the border's.
+fn inner_glow_look(mode: u8, own: Option<[u8; 3]>, border: [u8; 3], size: u8, strength: u8) -> Option<([u8; 3], f32, f32)> {
+    let color = match mode {
+        1 => own.unwrap_or(border),
+        2 => [0, 0, 0],
+        _ => return None,
+    };
+    let k = strength.min(100) as f32 / 100.0;
+    (k > 0.0).then_some((color, 2.0 + size.min(100) as f32 * 0.48, k * 0.85))
+}
+
+/// The box's inner glow or inner shadow, over its background and under everything on it.
+fn paint_inner_glow(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f32) {
+    let border = border_rgb(fence, fence.accent_border == 1);
+    let Some((color, width, alpha)) = inner_glow_look(fence.inner_glow, fence.inner_glow_color, border, fence.inner_glow_size, fence.inner_glow_strength) else { return };
+    let [r, g, b] = crate::ink::night_rgb(color).map(|v| v as f32 / 255.0);
+    // A light in the border's own colour follows a border that runs from one colour to another.
+    let second = match (fence.inner_glow, fence.inner_glow_color, fence.border_style, fence.accent_border) {
+        (1, None, 0, 0) => fence.border_gradient,
+        _ => None,
+    };
+    let [r2, g2, b2] = second.map(|c| crate::ink::night_rgb(c).map(|v| v as f32 / 255.0)).unwrap_or([r, g, b]);
+    let kind = edge::Kind::Inner { width: width * scale };
+    edge::paint(painter, rect, Edge { kind, radii: scaled_radii(fence, scale), color: [r, g, b, alpha], color2: [r2, g2, b2, alpha] });
+}
+
+#[cfg(test)]
+mod inner_glow_tests {
+    use super::inner_glow_look;
+
+    #[test]
+    fn colour_reach_and_strength_of_the_inner_glow() {
+        assert_eq!(inner_glow_look(0, None, [1, 2, 3], 40, 50), None);
+        assert_eq!(inner_glow_look(1, None, [1, 2, 3], 0, 100), Some(([1, 2, 3], 2.0, 0.85)));
+        assert_eq!(inner_glow_look(1, Some([9, 9, 9]), [1, 2, 3], 100, 100), Some(([9, 9, 9], 50.0, 0.85)));
+        assert_eq!(inner_glow_look(2, Some([9, 9, 9]), [1, 2, 3], 0, 100), Some(([0, 0, 0], 2.0, 0.85)));
+        assert_eq!(inner_glow_look(2, None, [1, 2, 3], 40, 0), None);
     }
 }
 
@@ -1261,7 +1300,7 @@ pub fn paint_item(painter: &egui::Painter, icons: &mut IconCache, item: &DeskIte
     let px = (icon / scale.max(0.01) * painter.ctx().pixels_per_point()).round() as u32;
     match if style.previews { icons.get_preview(&item.path, px) } else { icons.get(&item.path, px) } {
         Some(tex) => {
-            painter.image(tex, draw_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tint);
+            paint_icon(painter, tex, draw_rect, tint, style.icon_tint, hot || selected, &item.path);
         }
         None => {
             // Placeholder while the real icon loads.
@@ -1311,7 +1350,7 @@ pub fn paint_static(painter: &egui::Painter, icons: &mut IconCache, fence: &Fenc
     }
     let sel = fence.sel_tab.min(tabs.len().saturating_sub(1));
     if let Some(strip) = a.tabs {
-        let names: Vec<String> = tabs.iter().map(|t| t.0.clone()).collect();
+        let names: Vec<String> = tabs.iter().map(|t| crate::i18n::box_tab_name(&t.0, fence.rule_tabs())).collect();
         paint_tabs(painter, fence, strip, &names, sel, scale);
     }
     let cell = cell_size(fence, desk.spacing) * scale;
@@ -1476,6 +1515,22 @@ mod name_position_tests {
         let tall = Fence { caption_lines: 3, ..Fence::default() };
         let short = Fence { caption_lines: 1, ..Fence::default() };
         assert!(cell_size(&tall, (75.0, 0.0)).y > cell_size(&short, (75.0, 0.0)).y);
+    }
+
+    #[test]
+    fn icon_tint_follows_its_choice() {
+        let mut f = Fence { icon_tint_color: [10, 200, 30], ..Fence::default() };
+        assert_eq!(text_style(&f).icon_tint, None);
+        f.icon_tint = 1;
+        assert_eq!(icon_tint(&f), Some(Color32::WHITE));
+        f.icon_tint = 2;
+        assert_eq!(icon_tint(&f), Some(Color32::from_rgb(10, 200, 30)));
+        f.icon_tint = 3;
+        assert_eq!(icon_tint(&f), Some(Color32::WHITE), "wallpaper not read yet");
+        f.wall_rgb = Some([20, 40, 120]);
+        assert!(icon_tint(&f).is_some_and(|c| c.b() > c.r()));
+        assert!(f.uses_wallpaper_colour());
+        assert_eq!(tinted(Color32::from_rgb(255, 0, 0), Some(Color32::WHITE)), Color32::from_rgb(54, 54, 54));
     }
 
     #[test]

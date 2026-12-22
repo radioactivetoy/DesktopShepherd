@@ -2,6 +2,7 @@
 //! that Windows' composition system shows. One renderer (one GPU device) serves every box;
 //! each box has its own swap chain. Colours are egui's premultiplied sRGB values, blended as
 //! premultiplied alpha, so a box's contents look the same as with the previous renderer.
+//! A box's edge (`edge::Edge`, a paint callback) has its own shader, drawn in its place in order.
 
 #![cfg(windows)]
 
@@ -9,7 +10,7 @@ use egui::{self, epaint::Primitive, ClippedPrimitive, TextureId, TexturesDelta};
 use std::collections::HashMap;
 use windows::core::{s, Result};
 use windows::Win32::Foundation::{HMODULE, RECT};
-use windows::Win32::Graphics::Direct3D::{D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
+use windows::Win32::Graphics::Direct3D::{D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP};
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
@@ -20,6 +21,41 @@ use windows::Win32::Graphics::Dxgi::*;
 /// (`d3dcompiler_47.dll`, about 4 MB) is never loaded.
 const VS_BYTECODE: &[u8] = include_bytes!("shaders/egui_vs.cso");
 const PS_BYTECODE: &[u8] = include_bytes!("shaders/egui_ps.cso");
+/// The box edge's own shaders, from `shaders/edge.hlsl`.
+const EDGE_VS_BYTECODE: &[u8] = include_bytes!("shaders/edge_vs.cso");
+const EDGE_PS_BYTECODE: &[u8] = include_bytes!("shaders/edge_ps.cso");
+/// Size of the edge shader's constant buffer (see `edge::constants`).
+const EDGE_CBUF_BYTES: usize = 28 * 4;
+
+/// What drawing edges needs: made once; the one small buffer is filled again for each edge.
+struct EdgeGpu {
+    vs: ID3D11VertexShader,
+    ps: ID3D11PixelShader,
+    cbuf: ID3D11Buffer,
+}
+
+impl EdgeGpu {
+    unsafe fn new(device: &ID3D11Device) -> Result<Self> {
+        let fail = || windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL);
+        let mut vs = None;
+        device.CreateVertexShader(EDGE_VS_BYTECODE, None, Some(&mut vs))?;
+        let mut ps = None;
+        device.CreatePixelShader(EDGE_PS_BYTECODE, None, Some(&mut ps))?;
+        let mut cbuf = None;
+        device.CreateBuffer(
+            &D3D11_BUFFER_DESC {
+                ByteWidth: EDGE_CBUF_BYTES as u32,
+                Usage: D3D11_USAGE_DYNAMIC,
+                BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+                CPUAccessFlags: D3D11_CPU_ACCESS_WRITE.0 as u32,
+                ..Default::default()
+            },
+            None,
+            Some(&mut cbuf),
+        )?;
+        Ok(Self { vs: vs.ok_or_else(fail)?, ps: ps.ok_or_else(fail)?, cbuf: cbuf.ok_or_else(fail)? })
+    }
+}
 
 struct Tex {
     tex: ID3D11Texture2D,
@@ -33,6 +69,8 @@ pub struct Renderer {
     factory: IDXGIFactory2,
     vs: ID3D11VertexShader,
     ps: ID3D11PixelShader,
+    /// None when the edge shaders could not be made: plain outlines are drawn then (`edge.rs`).
+    edge: Option<EdgeGpu>,
     layout: ID3D11InputLayout,
     cbuf: ID3D11Buffer,
     blend: ID3D11BlendState,
@@ -52,8 +90,13 @@ pub struct Renderer {
     scratch_draws: Vec<Draw>,
 }
 
-/// One draw call of a frame: texture, clip rectangle, first index, index count, base vertex.
-type Draw = (TextureId, egui::Rect, u32, u32, i32);
+/// One draw call of a frame, in drawing order.
+enum Draw {
+    /// Texture, clip rectangle, first index, index count, base vertex.
+    Mesh(TextureId, egui::Rect, u32, u32, i32),
+    /// Clip rectangle and the edge shader's numbers.
+    Edge(egui::Rect, [f32; EDGE_CBUF_BYTES / 4]),
+}
 
 // The vertices are copied to the graphics card as they are: this is the layout the shader's input
 // declaration (position, uv, colour) expects. Fails to build if egui ever changes it.
@@ -90,13 +133,18 @@ impl Fit {
 
 impl Renderer {
     pub fn new() -> Result<Self> {
+        // The graphics card first; if it can't (old GPU, some Remote Desktop setups), Windows'
+        // software DirectX ("WARP"): same pictures, drawn by the processor.
+        Self::with_drivers(&[D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP])
+    }
+
+    /// The renderer on the first of `drivers` that works.
+    fn with_drivers(drivers: &[D3D_DRIVER_TYPE]) -> Result<Self> {
         unsafe {
             let mut device: Option<ID3D11Device> = None;
             let mut ctx: Option<ID3D11DeviceContext> = None;
-            // The graphics card first; if it can't (old GPU, some Remote Desktop setups),
-            // Windows' software DirectX ("WARP"): same pictures, drawn by the processor.
             let mut made = Err(windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL));
-            for driver in [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] {
+            for (n, &driver) in drivers.iter().enumerate() {
                 made = D3D11CreateDevice(
                     None,
                     driver,
@@ -109,7 +157,7 @@ impl Renderer {
                     Some(&mut ctx),
                 );
                 if made.is_ok() {
-                    if driver == D3D_DRIVER_TYPE_WARP {
+                    if driver == D3D_DRIVER_TYPE_WARP && n > 0 {
                         crate::storage::log_line("graphics card unavailable for DirectX; using software DirectX (WARP)");
                     }
                     break;
@@ -206,7 +254,16 @@ impl Renderer {
                 },
                 Some(&mut sampler),
             )?;
+            let edge = match EdgeGpu::new(&device) {
+                Ok(e) => Some(e),
+                Err(e) => {
+                    crate::storage::log_line(&format!("box edge shader unavailable, drawing plain borders: {e:?}"));
+                    None
+                }
+            };
+            crate::edge::set_shader_missing(edge.is_none());
             Ok(Self {
+                edge,
                 device,
                 ctx,
                 factory,
@@ -368,6 +425,15 @@ impl Renderer {
     /// Draws a frame into an off-screen picture and returns it as RGBA rows (opaque), for
     /// `--screenshot`.
     pub fn render_offscreen(&mut self, size_px: [u32; 2], ppp: f32, prims: &[ClippedPrimitive]) -> Result<Vec<u8>> {
+        let mut out = self.draw_and_read(size_px, ppp, prims)?;
+        for px in out.chunks_exact_mut(4) {
+            px[3] = 255;
+        }
+        Ok(out)
+    }
+
+    /// Draws a frame into an off-screen picture and reads it back as RGBA rows.
+    fn draw_and_read(&mut self, size_px: [u32; 2], ppp: f32, prims: &[ClippedPrimitive]) -> Result<Vec<u8>> {
         unsafe {
             let fail = || windows::core::Error::from_hresult(windows::Win32::Foundation::E_FAIL);
             let mut desc = D3D11_TEXTURE2D_DESC {
@@ -399,7 +465,7 @@ impl Renderer {
             for y in 0..h {
                 let row = std::slice::from_raw_parts((m.pData as *const u8).add(y * m.RowPitch as usize), w * 4);
                 for px in row.chunks_exact(4) {
-                    out.extend_from_slice(&[px[2], px[1], px[0], 255]);
+                    out.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
                 }
             }
             self.ctx.Unmap(&staging, 0);
@@ -457,16 +523,23 @@ impl Renderer {
             verts.reserve(vertex_count * 20);
             idx.reserve(index_count);
             for cp in prims {
-                if let Primitive::Mesh(mesh) = &cp.primitive {
-                    if mesh.indices.is_empty() {
-                        continue;
+                match &cp.primitive {
+                    Primitive::Mesh(mesh) => {
+                        if mesh.indices.is_empty() {
+                            continue;
+                        }
+                        let base = (verts.len() / 20) as i32;
+                        // SAFETY: `Vertex` is plain data of exactly 20 bytes (checked above).
+                        verts.extend_from_slice(std::slice::from_raw_parts(mesh.vertices.as_ptr() as *const u8, mesh.vertices.len() * 20));
+                        let start = idx.len() as u32;
+                        idx.extend_from_slice(&mesh.indices);
+                        draws.push(Draw::Mesh(mesh.texture_id, cp.clip_rect, start, mesh.indices.len() as u32, base));
                     }
-                    let base = (verts.len() / 20) as i32;
-                    // SAFETY: `Vertex` is plain data of exactly 20 bytes (checked above).
-                    verts.extend_from_slice(std::slice::from_raw_parts(mesh.vertices.as_ptr() as *const u8, mesh.vertices.len() * 20));
-                    let start = idx.len() as u32;
-                    idx.extend_from_slice(&mesh.indices);
-                    draws.push((mesh.texture_id, cp.clip_rect, start, mesh.indices.len() as u32, base));
+                    Primitive::Callback(cb) => {
+                        if let Some(e) = cb.callback.downcast_ref::<crate::edge::Edge>() {
+                            draws.push(Draw::Edge(cp.clip_rect, crate::edge::constants(e, cb.rect, ppp, size_px)));
+                        }
+                    }
                 }
             }
             if !draws.is_empty() {
@@ -482,6 +555,7 @@ impl Renderer {
                 let ib = self.ensure_buffer(&mut islot, idx.len() * 4, D3D11_BIND_INDEX_BUFFER);
                 self.vbuf = vslot;
                 self.ibuf = islot;
+                let mut meshes_ready = false;
                 if let (Some(vb), Some(ib)) = (vb, ib) {
                     let mut m = D3D11_MAPPED_SUBRESOURCE::default();
                     if ctx.Map(&vb, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut m)).is_ok() {
@@ -496,20 +570,51 @@ impl Renderer {
                     let offset = 0u32;
                     ctx.IASetVertexBuffers(0, 1, Some(&Some(vb.clone())), Some(&stride), Some(&offset));
                     ctx.IASetIndexBuffer(&ib, DXGI_FORMAT_R32_UINT, 0);
-                    for &(tex, clip, start, count, base) in &draws {
-                        let Some(t) = self.textures.get(&tex) else { continue };
-                        let r = RECT {
-                            left: (clip.min.x * ppp).round().max(0.0) as i32,
-                            top: (clip.min.y * ppp).round().max(0.0) as i32,
-                            right: (clip.max.x * ppp).round().min(size_px[0] as f32) as i32,
-                            bottom: (clip.max.y * ppp).round().min(size_px[1] as f32) as i32,
-                        };
-                        if r.right <= r.left || r.bottom <= r.top {
-                            continue;
+                    meshes_ready = true;
+                }
+                let scissor = |clip: egui::Rect| {
+                    let r = RECT {
+                        left: (clip.min.x * ppp).round().max(0.0) as i32,
+                        top: (clip.min.y * ppp).round().max(0.0) as i32,
+                        right: (clip.max.x * ppp).round().min(size_px[0] as f32) as i32,
+                        bottom: (clip.max.y * ppp).round().min(size_px[1] as f32) as i32,
+                    };
+                    (r.right > r.left && r.bottom > r.top).then_some(r)
+                };
+                // Which shaders are set now: the ones for egui's triangles, or the edge's.
+                let mut on_edge = false;
+                for draw in &draws {
+                    match draw {
+                        &Draw::Mesh(tex, clip, start, count, base) => {
+                            let (true, Some(t), Some(r)) = (meshes_ready, self.textures.get(&tex), scissor(clip)) else { continue };
+                            if on_edge {
+                                ctx.VSSetShader(&self.vs, None);
+                                ctx.VSSetConstantBuffers(0, Some(&[Some(self.cbuf.clone())]));
+                                ctx.PSSetShader(&self.ps, None);
+                                on_edge = false;
+                            }
+                            ctx.RSSetScissorRects(Some(&[r]));
+                            ctx.PSSetShaderResources(0, Some(&[Some(t.srv.clone())]));
+                            ctx.DrawIndexed(count, start, base);
                         }
-                        ctx.RSSetScissorRects(Some(&[r]));
-                        ctx.PSSetShaderResources(0, Some(&[Some(t.srv.clone())]));
-                        ctx.DrawIndexed(count, start, base);
+                        Draw::Edge(clip, numbers) => {
+                            let (Some(e), Some(r)) = (&self.edge, scissor(*clip)) else { continue };
+                            let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+                            if ctx.Map(&e.cbuf, 0, D3D11_MAP_WRITE_DISCARD, 0, Some(&mut m)).is_err() {
+                                continue;
+                            }
+                            std::ptr::copy_nonoverlapping(numbers.as_ptr() as *const u8, m.pData as *mut u8, EDGE_CBUF_BYTES);
+                            ctx.Unmap(&e.cbuf, 0);
+                            if !on_edge {
+                                ctx.VSSetShader(&e.vs, None);
+                                ctx.VSSetConstantBuffers(0, Some(&[Some(e.cbuf.clone())]));
+                                ctx.PSSetShader(&e.ps, None);
+                                ctx.PSSetConstantBuffers(0, Some(&[Some(e.cbuf.clone())]));
+                                on_edge = true;
+                            }
+                            ctx.RSSetScissorRects(Some(&[r]));
+                            ctx.Draw(6, 0);
+                        }
                     }
                 }
             }
@@ -540,6 +645,8 @@ mod shader_tests {
         // Compiled Direct3D shaders start with "DXBC".
         assert!(super::VS_BYTECODE.starts_with(b"DXBC") && super::VS_BYTECODE.len() > 100);
         assert!(super::PS_BYTECODE.starts_with(b"DXBC") && super::PS_BYTECODE.len() > 100);
+        assert!(super::EDGE_VS_BYTECODE.starts_with(b"DXBC") && super::EDGE_VS_BYTECODE.len() > 100);
+        assert!(super::EDGE_PS_BYTECODE.starts_with(b"DXBC") && super::EDGE_PS_BYTECODE.len() > 100);
     }
 }
 
@@ -569,5 +676,157 @@ mod fit_tests {
         for _ in 0..Fit::WINDOW {
             assert!(!f.too_big(10, 64 * 1024));
         }
+    }
+}
+
+/// The edge shader drawn for real, on Windows' software DirectX.
+#[cfg(test)]
+mod edge_tests {
+    use super::*;
+    use crate::edge::{Edge, Kind};
+    use egui::{Pos2, Rect};
+
+    /// Draws `edges` on the box `rect` (points) into a 64x64 picture; None without a WARP device.
+    fn draw(ppp: f32, rect: Rect, edges: &[Edge]) -> Option<Vec<u8>> {
+        let mut r = Renderer::with_drivers(&[D3D_DRIVER_TYPE_WARP]).ok()?;
+        assert!(r.edge.is_some(), "the edge shader did not load");
+        let clip_rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(64.0 / ppp, 64.0 / ppp));
+        let prims: Vec<ClippedPrimitive> = edges
+            .iter()
+            .map(|e| ClippedPrimitive { clip_rect, primitive: Primitive::Callback(egui::PaintCallback { rect, callback: std::sync::Arc::new(*e) }) })
+            .collect();
+        Some(r.draw_and_read([64, 64], ppp, &prims).expect("drawing failed"))
+    }
+
+    fn pixel(picture: &[u8], x: usize, y: usize) -> [u8; 4] {
+        let i = (y * 64 + x) * 4;
+        [picture[i], picture[i + 1], picture[i + 2], picture[i + 3]]
+    }
+
+    const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+    const CLEAR: [u8; 4] = [0, 0, 0, 0];
+
+    #[test]
+    fn a_border_lies_on_the_outline_only() {
+        let e = Edge { kind: Kind::Border { width: 2.0 }, radii: [16.0, 0.0, 16.0, 16.0], color: RED, color2: RED };
+        let Some(p) = draw(1.0, Rect::from_min_max(Pos2::new(4.0, 4.0), Pos2::new(60.0, 60.0)), &[e]) else { return };
+        assert_eq!(pixel(&p, 32, 32), CLEAR, "centre");
+        assert_eq!(pixel(&p, 32, 4), [255, 0, 0, 255], "top side");
+        assert_eq!(pixel(&p, 32, 5), [255, 0, 0, 255], "top side, second pixel");
+        assert_eq!(pixel(&p, 32, 6), CLEAR, "inside the border");
+        assert_eq!(pixel(&p, 4, 32), [255, 0, 0, 255], "left side");
+        assert_eq!(pixel(&p, 4, 4), CLEAR, "outside the round corner");
+        assert_eq!(pixel(&p, 59, 4), [255, 0, 0, 255], "the square corner");
+        assert_eq!(pixel(&p, 2, 32), CLEAR, "outside the box");
+    }
+
+    #[test]
+    fn the_mouse_light_is_on_the_outline_near_the_mouse_only() {
+        let kind = Kind::Light { width: 2.0, at: Pos2::new(32.0, 4.0), radius: 30.0 };
+        let e = Edge { kind, radii: [8.0; 4], color: RED, color2: RED };
+        let Some(p) = draw(1.0, Rect::from_min_max(Pos2::new(4.0, 4.0), Pos2::new(60.0, 60.0)), &[e]) else { return };
+        assert!(pixel(&p, 32, 4)[3] > 240, "under the mouse");
+        assert_eq!(pixel(&p, 32, 6), CLEAR, "inside the border");
+        assert_eq!(pixel(&p, 32, 59), CLEAR, "the far side");
+        assert_eq!(pixel(&p, 32, 32), CLEAR, "centre");
+    }
+
+    #[test]
+    fn a_one_point_border_is_one_pixel_at_125_percent() {
+        let e = Edge { kind: Kind::Border { width: 1.0 }, radii: [8.0; 4], color: RED, color2: RED };
+        let Some(p) = draw(1.25, Rect::from_min_max(Pos2::new(4.0, 4.0), Pos2::new(40.0, 40.0)), &[e]) else { return };
+        assert_eq!(pixel(&p, 25, 5), [255, 0, 0, 255]);
+        assert_eq!(pixel(&p, 25, 4), CLEAR);
+        assert_eq!(pixel(&p, 25, 6), CLEAR);
+    }
+
+    #[test]
+    fn the_glass_edge_and_the_glows_stay_inside_the_box() {
+        let glass = Edge { kind: Kind::Glass { hair: 1.3, rim: 1.2, band: 4.0 }, radii: [12.0; 4], color: [1.0; 4], color2: [0.0; 4] };
+        let glow = Edge { kind: Kind::Glow { width: 12.0 }, radii: [12.0; 4], color: [1.0, 1.0, 1.0, 0.6], color2: [0.0; 4] };
+        let rect = Rect::from_min_max(Pos2::new(4.0, 4.0), Pos2::new(60.0, 60.0));
+        let inner = Edge { kind: Kind::Inner { width: 12.0 }, ..glow };
+        for e in [glass, glow, inner] {
+            let Some(p) = draw(1.0, rect, &[e]) else { return };
+            assert!(pixel(&p, 32, if e.kind == glass.kind { 6 } else { 4 })[3] > 60, "{:?} is not seen", e.kind);
+            assert_eq!(pixel(&p, 32, 32), CLEAR, "{:?} reaches the centre", e.kind);
+            assert_eq!(pixel(&p, 4, 4), CLEAR, "{:?} outside the corner", e.kind);
+        }
+    }
+
+    #[test]
+    fn a_border_in_a_round_corner_is_drawn_as_worked_out() {
+        let rect = Rect::from_min_max(Pos2::new(2.0, 2.0), Pos2::new(62.0, 58.0));
+        let radii = [10.0, 0.0, 20.0, 4.0];
+        let e = Edge { kind: Kind::Border { width: 1.0 }, radii, color: RED, color2: RED };
+        let Some(p) = draw(1.0, rect, &[e]) else { return };
+        for y in 0..64 {
+            for x in 0..64 {
+                let want = 255.0 * crate::edge::coverage(Pos2::new(x as f32 + 0.5, y as f32 + 0.5), rect, radii, 1.0).1;
+                let got = pixel(&p, x, y)[3] as f32;
+                assert!((got - want).abs() <= 2.5, "{x},{y}: {got}, not {want}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_inner_light_is_drawn_as_worked_out() {
+        let rect = Rect::from_min_max(Pos2::new(2.0, 2.0), Pos2::new(62.0, 58.0));
+        let radii = [10.0, 0.0, 20.0, 4.0];
+        let e = Edge { kind: Kind::Inner { width: 14.0 }, radii, color: [1.0, 0.0, 0.0, 0.8], color2: [0.0, 0.0, 1.0, 0.0] };
+        let Some(p) = draw(1.0, rect, &[e]) else { return };
+        for y in 0..64 {
+            for x in 0..64 {
+                let at = Pos2::new(x as f32 + 0.5, y as f32 + 0.5);
+                let inside = crate::edge::coverage(at, rect, radii, 1.0).0;
+                let want = 0.8 * 255.0 * inside * crate::edge::inner_fade(at, rect, radii, 14.0);
+                let [r, _, b, a] = pixel(&p, x, y);
+                assert!((a as f32 - want).abs() <= 2.5, "{x},{y}: {a}, not {want}");
+                // Red at the top left, blue at the bottom right.
+                let t = ((at.x - 2.0) / 60.0 + (at.y - 2.0) / 56.0).clamp(0.0, 2.0) / 2.0;
+                assert!((r as f32 - want * (1.0 - t)).abs() <= 2.5 && (b as f32 - want * t).abs() <= 2.5, "{x},{y}: colour");
+            }
+        }
+    }
+}
+
+/// Tinted icons (`fence_view::TINT_UV`) drawn for real, on Windows' software DirectX.
+#[cfg(test)]
+mod tint_tests {
+    use super::*;
+    use egui::{Color32, Pos2, Rect};
+
+    /// An 8x8 texture of one colour drawn over an 8x8 picture; None without a WARP device.
+    fn draw(texel: Color32, shift: f32, vertex: Color32) -> Option<[u8; 4]> {
+        let mut r = Renderer::with_drivers(&[D3D_DRIVER_TYPE_WARP]).ok()?;
+        let id = TextureId::Managed(7);
+        let image = egui::ImageData::Color(std::sync::Arc::new(egui::ColorImage::new([8, 8], texel)));
+        r.update_textures(&TexturesDelta { set: vec![(id, egui::epaint::ImageDelta::full(image, egui::TextureOptions::LINEAR))], free: vec![] });
+        let full = Rect::from_min_size(Pos2::ZERO, egui::vec2(8.0, 8.0));
+        let mut mesh = egui::Mesh::with_texture(id);
+        mesh.add_rect_with_uv(full, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)).translate(egui::vec2(shift, 0.0)), vertex);
+        let prims = [ClippedPrimitive { clip_rect: full, primitive: Primitive::Mesh(mesh) }];
+        let p = r.draw_and_read([8, 8], 1.0, &prims).expect("drawing failed");
+        let i = (4 * 8 + 4) * 4;
+        Some([p[i], p[i + 1], p[i + 2], p[i + 3]])
+    }
+
+    fn close(a: [u8; 4], b: [u8; 4]) -> bool {
+        a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 1)
+    }
+
+    #[test]
+    fn a_tinted_picture_is_its_brightness_in_the_tone() {
+        let tint = crate::fence_view::TINT_UV;
+        let red = Color32::from_rgb(255, 0, 0);
+        let Some(plain) = draw(red, 0.0, Color32::WHITE) else { return };
+        assert_eq!(plain, [255, 0, 0, 255], "untinted is unchanged");
+        let grey = draw(red, tint, Color32::WHITE).expect("WARP");
+        assert!(close(grey, [54, 54, 54, 255]), "{grey:?}");
+        let blue = draw(Color32::WHITE, tint, Color32::from_rgb(0, 100, 200)).expect("WARP");
+        assert!(close(blue, [0, 100, 200, 255]), "{blue:?}");
+        // See-through parts stay see-through.
+        let half = draw(Color32::from_rgba_premultiplied(128, 128, 128, 128), tint, Color32::WHITE).expect("WARP");
+        assert!(close(half, [128, 128, 128, 128]), "{half:?}");
     }
 }

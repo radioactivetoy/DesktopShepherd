@@ -11,9 +11,10 @@
 #![cfg(windows)]
 
 use crate::app::DeskApp;
+use crate::model::KeyCombo;
 use std::cell::RefCell;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use windows::core::w;
@@ -151,7 +152,7 @@ pub fn take_box_keys() -> Vec<u8> {
 /// Ctrl+Alt+digits: on many keyboards that is AltGr, which types @, # and |.)
 pub fn set_box_hotkeys(nums: &[u8]) {
     use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS};
-    if HOTKEYS_PAUSED.load(Ordering::SeqCst) {
+    if held_back() {
         return;
     }
     let h = WAKE_HWND.load(Ordering::SeqCst);
@@ -181,13 +182,17 @@ static HOTKEYS_PAUSED: AtomicBool = AtomicBool::new(false);
 /// typing keys) while `paused`, so a game gets all its keys; while paused the register functions
 /// do nothing. On resume (`false`) the caller registers them again as configured. App thread only.
 pub fn set_hotkeys_paused(paused: bool) {
-    use windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey;
     if HOTKEYS_PAUSED.swap(paused, Ordering::SeqCst) == paused {
         return;
     }
-    if !paused {
-        return;
+    if paused {
+        release_hotkeys();
     }
+}
+
+/// Gives back every global shortcut the program holds. App thread only.
+fn release_hotkeys() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::UnregisterHotKey;
     let h = WAKE_HWND.load(Ordering::SeqCst);
     if h == 0 {
         return;
@@ -210,6 +215,77 @@ pub fn set_hotkeys_paused(paused: bool) {
     }
 }
 
+/// Settings is waiting for a new shortcut to be pressed: which one (1 quick search, 2 hide
+/// boxes, 3 quick reveal; 0 = not waiting), the key that arrived, whether the settings window
+/// still shows the question, and "register everything again" once the wait is over.
+static CAPTURING: AtomicU8 = AtomicU8::new(0);
+static CAPTURED: Mutex<Option<(u32, u32)>> = Mutex::new(None);
+static CAPTURE_SHOWN: AtomicBool = AtomicBool::new(false);
+static REGISTER_AGAIN: AtomicBool = AtomicBool::new(false);
+
+/// No global shortcut may be registered now (full-screen app, or waiting for a new one).
+fn held_back() -> bool {
+    HOTKEYS_PAUSED.load(Ordering::SeqCst) || CAPTURING.load(Ordering::SeqCst) != 0
+}
+
+/// The shortcut being waited for (0 = none).
+pub fn capturing() -> u8 {
+    CAPTURING.load(Ordering::SeqCst)
+}
+
+/// Waits for the keys of shortcut `slot`. The program's own shortcuts are given back meanwhile,
+/// or pressing one would run it instead of reaching the window. App thread only.
+pub fn start_capture(slot: u8) {
+    if let Ok(mut c) = CAPTURED.lock() {
+        *c = None;
+    }
+    CAPTURING.store(slot, Ordering::SeqCst);
+    CAPTURE_SHOWN.store(true, Ordering::SeqCst);
+    release_hotkeys();
+}
+
+/// The wait is over, however it ended: the shortcuts are registered again on the next pass.
+pub fn end_capture() {
+    if CAPTURING.swap(0, Ordering::SeqCst) != 0 {
+        REGISTER_AGAIN.store(true, Ordering::SeqCst);
+        wake_after(Duration::ZERO);
+    }
+}
+
+/// True once after a wait for a new shortcut ended.
+pub fn take_register_again() -> bool {
+    REGISTER_AGAIN.swap(false, Ordering::SeqCst)
+}
+
+/// A key pressed in the settings window while waiting (modifiers alone are not kept).
+pub fn captured_key(mods: u32, vk: u32) {
+    if crate::shortcuts::read_press(mods, vk) != crate::shortcuts::Pressed::Wait {
+        if let Ok(mut c) = CAPTURED.lock() {
+            *c = Some((mods, vk));
+        }
+    }
+}
+
+pub fn take_captured() -> Option<(u32, u32)> {
+    CAPTURED.lock().ok().and_then(|mut c| c.take())
+}
+
+/// Around one drawing of the settings window: a wait whose question is no longer on screen
+/// (another page, a search) ends. `capture_shown` is called by the question itself.
+pub fn capture_frame_begin() {
+    CAPTURE_SHOWN.store(false, Ordering::SeqCst);
+}
+
+pub fn capture_shown() {
+    CAPTURE_SHOWN.store(true, Ordering::SeqCst);
+}
+
+pub fn capture_frame_end() {
+    if !CAPTURE_SHOWN.load(Ordering::SeqCst) {
+        end_capture();
+    }
+}
+
 /// Page switches asked for with Ctrl+Alt+PageDown (+1) / PageUp (-1) since the last pass.
 static PAGE_STEP: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
 
@@ -221,7 +297,7 @@ pub fn take_page_step() -> i32 {
 /// Registers the page shortcuts (Ctrl+Alt+PageDown / PageUp). Call once, from the app's thread.
 pub fn set_page_hotkeys() {
     use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, HOT_KEY_MODIFIERS};
-    if HOTKEYS_PAUSED.load(Ordering::SeqCst) {
+    if held_back() {
         return;
     }
     let h = WAKE_HWND.load(Ordering::SeqCst);
@@ -244,25 +320,74 @@ pub fn take_hide_request() -> bool {
     HIDE_REQUESTED.swap(false, Ordering::SeqCst)
 }
 
-/// (Re)registers the quick-search shortcut with Windows (an ordinary hotkey, no hook). Returns
-/// false if another program already uses it. Call from the app's thread.
-pub fn set_search_hotkey(index: usize) -> bool {
-    set_hotkey(1, "quick search", index)
+/// (Re)registers the quick-search shortcut with Windows (an ordinary hotkey, no hook; (0, 0) =
+/// off). Returns false if another program already uses it. Call from the app's thread.
+pub fn set_search_hotkey(keys: (u32, u32)) -> bool {
+    set_hotkey(1, "quick search", keys)
 }
 
-/// (Re)registers the hide/show-all-boxes shortcut (index into SEARCH_HOTKEYS, 0 = off).
-pub fn set_hide_hotkey(index: usize) -> bool {
-    set_hotkey(2, "hide boxes", index)
+/// (Re)registers the hide/show-all-boxes shortcut.
+pub fn set_hide_hotkey(keys: (u32, u32)) -> bool {
+    set_hotkey(2, "hide boxes", keys)
 }
 
-/// (Re)registers the Quick Reveal shortcut (index into SEARCH_HOTKEYS, 0 = off).
-pub fn set_reveal_hotkey(index: usize) -> bool {
-    set_hotkey(6, "quick reveal", index)
+/// (Re)registers the Quick Reveal shortcut.
+pub fn set_reveal_hotkey(keys: (u32, u32)) -> bool {
+    set_hotkey(6, "quick reveal", keys)
 }
 
-fn set_hotkey(id: i32, what: &str, index: usize) -> bool {
+/// The keys in force for a shortcut: the person's own, else the entry of `SEARCH_HOTKEYS`.
+pub fn keys_of(index: usize, own: Option<KeyCombo>) -> (u32, u32) {
+    crate::shortcuts::effective(index, own.map(|k| (k.mods, k.vk)), SEARCH_HOTKEYS)
+}
+
+/// A combination as shown ("Ctrl+Alt+D"), with the key named as on this keyboard.
+pub fn keys_label(mods: u32, vk: u32) -> String {
+    crate::shortcuts::label(mods, &key_name(vk))
+}
+
+fn key_name(vk: u32) -> String {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyNameTextW, MapVirtualKeyW, MAPVK_VK_TO_CHAR, MAPVK_VK_TO_VSC};
+    if let Some(n) = crate::shortcuts::fixed_key_name(vk) {
+        return n;
+    }
+    unsafe {
+        // The character on the key in the current layout (the top bit marks a dead key).
+        let c = MapVirtualKeyW(vk, MAPVK_VK_TO_CHAR) & 0x7FFF_FFFF;
+        if let Some(c) = char::from_u32(c).filter(|c| !c.is_control() && !c.is_whitespace()) {
+            return c.to_uppercase().collect();
+        }
+        let scan = MapVirtualKeyW(vk, MAPVK_VK_TO_VSC);
+        let mut buf = [0u16; 64];
+        let n = GetKeyNameTextW((scan << 16) as i32, &mut buf);
+        if scan != 0 && n > 0 {
+            return String::from_utf16_lossy(&buf[..(n as usize).min(buf.len())]);
+        }
+    }
+    format!("Key {vk}")
+}
+
+/// Whether Windows would give us these keys (no other program holds them): registered and given
+/// straight back. Only asked while waiting for a new shortcut, when ours are released.
+pub fn hotkey_free(mods: u32, vk: u32) -> bool {
     use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS};
-    if HOTKEYS_PAUSED.load(Ordering::SeqCst) {
+    let h = WAKE_HWND.load(Ordering::SeqCst);
+    if h == 0 {
+        return true;
+    }
+    let hwnd = HWND(h as *mut _);
+    unsafe {
+        let ok = RegisterHotKey(hwnd, 10, HOT_KEY_MODIFIERS(mods | 0x4000), vk).is_ok();
+        if ok {
+            let _ = UnregisterHotKey(hwnd, 10);
+        }
+        ok
+    }
+}
+
+fn set_hotkey(id: i32, what: &str, (mods, vk): (u32, u32)) -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS};
+    if held_back() {
         return true;
     }
     let h = WAKE_HWND.load(Ordering::SeqCst);
@@ -272,11 +397,13 @@ fn set_hotkey(id: i32, what: &str, index: usize) -> bool {
     let hwnd = HWND(h as *mut _);
     unsafe {
         let _ = UnregisterHotKey(hwnd, id);
-        let Some(&(label, mods, vk)) = SEARCH_HOTKEYS.get(index).filter(|_| index > 0) else { return true };
+        if vk == 0 {
+            return true;
+        }
         // 0x4000 = MOD_NOREPEAT: holding the keys doesn't repeat.
         let ok = RegisterHotKey(hwnd, id, HOT_KEY_MODIFIERS(mods | 0x4000), vk).is_ok();
         if !ok {
-            crate::storage::log_line(&format!("{what} shortcut {label} is already used by another program"));
+            crate::storage::log_line(&format!("{what} shortcut {} is already used by another program", keys_label(mods, vk)));
         }
         ok
     }
@@ -292,7 +419,7 @@ static TYPING_STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::
 const TYPING_ID: i32 = 100;
 
 /// The keys borrowed while the desktop has the focus, as (modifiers, key): digits and letters
-/// (type to jump), Enter, Esc, arrows, Delete, F2, the menu key, Ctrl+A / C / X / V / Z, and the
+/// (type to jump), Enter, Esc, arrows, Delete, F2, the menu key, Ctrl+A / C / X / V / Y / Z, and the
 /// desktop's other keys: Alt+Enter (Properties), Shift+Delete (delete for good), Shift+F10
 /// (right-click menu), Ctrl+Shift+N (new folder) and Ctrl+Tab / Ctrl+Shift+Tab (next / previous tab). Without them those would go to Windows'
 /// hidden icon list and act on whatever it had selected.
@@ -301,7 +428,7 @@ fn typing_keys() -> impl Iterator<Item = (u32, u32)> {
         .chain(0x41..=0x5Au32)
         .chain([0x0D, 0x1B, 0x25, 0x26, 0x27, 0x28, 0x2E, 0x71, 0x5D])
         .map(|vk| (0u32, vk))
-        .chain([0x41u32, 0x43, 0x56, 0x58, 0x5A].map(|vk| (0x0002u32, vk)))
+        .chain([0x41u32, 0x43, 0x56, 0x58, 0x59, 0x5A].map(|vk| (0x0002u32, vk)))
         .chain([(0x0001u32, 0x0Du32), (0x0004, 0x2E), (0x0004, 0x79), (0x0006, 0x4E), (0x0002, 0x09), (0x0006, 0x09)])
 }
 
@@ -435,6 +562,13 @@ pub fn main_hwnd() -> isize {
     WAKE_HWND.load(Ordering::SeqCst)
 }
 
+/// Whether a WM_SETTINGCHANGE names "intl" (Windows' region settings).
+unsafe fn is_intl(lp: LPARAM) -> bool {
+    let p = lp.0 as *const u16;
+    // (Read one unit at a time and stop at the first difference, so a shorter string is never passed.)
+    !p.is_null() && "intl\0".encode_utf16().enumerate().all(|(i, c)| *p.add(i) == c)
+}
+
 unsafe extern "system" fn main_wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     // Windows' right-click menu, while open, draws its submenus through its owner (us).
     if let Some(r) = crate::shellmenu::handle_menu_msg(m, wp, lp) {
@@ -509,6 +643,13 @@ unsafe extern "system" fn main_wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) 
         }
         // Windows' accent colour or theme changed.
         0x0320 | WM_SETTINGCHANGE => {
+            // Region settings (12/24 hours, first weekday, units): the widgets follow them.
+            if m == WM_SETTINGCHANGE && is_intl(lp) {
+                crate::regional::reload();
+            }
+            if m == WM_SETTINGCHANGE {
+                crate::regional::forget_animations();
+            }
             COLORS_CHANGED.store(true, Ordering::SeqCst);
             wake_after(Duration::from_millis(300));
             DefWindowProcW(h, m, wp, lp)
@@ -686,7 +827,7 @@ pub fn run(screenshot: Option<PathBuf>) -> i32 {
     0
 }
 
-/// `--screenshot out.png`: draws the settings view (Layout page) into an off-screen picture
+/// `--screenshot out.png`: draws the settings view (Monitors and layout page) into an off-screen picture
 /// with the DirectX renderer and saves it. No window is created at all, so it never touches
 /// the live desktop.
 fn run_screenshot(path: PathBuf) -> i32 {

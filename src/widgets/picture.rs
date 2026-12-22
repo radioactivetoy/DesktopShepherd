@@ -64,24 +64,180 @@ struct Slide {
     due: bool,
     /// Pictures in a row that could not be read: after a few, wait the usual time instead of 1 s.
     fails: u8,
+    /// Waiting for the folder to be listed: the number of that request and when it was made.
+    asked: Option<(u64, std::time::Instant)>,
+    /// The pictures shown before this one (a random order can only go back by remembering).
+    before: Vec<String>,
+    /// Part of a mouse wheel notch not used yet (touchpads scroll in small steps).
+    wheel: f32,
+}
+
+const MAX_BEFORE: usize = 50;
+
+impl Slide {
+    fn show(&mut self, next: String) {
+        if !self.current.is_empty() && self.current != next {
+            self.before.push(std::mem::take(&mut self.current));
+            if self.before.len() > MAX_BEFORE {
+                self.before.remove(0);
+            }
+        }
+        self.current = next;
+    }
+}
+
+/// Adds this frame's wheel movement (in notches, down is negative) and says where to go: 1 the next
+/// picture, -1 the previous one, 0 nowhere. While a picture is still being read (`busy`) the wheel
+/// is ignored, so turning it fast never queues up pictures to decode.
+fn wheel_step(acc: &mut f32, notches: f32, busy: bool) -> i8 {
+    if busy {
+        *acc = 0.0;
+        return 0;
+    }
+    *acc += notches;
+    if acc.abs() < 1.0 {
+        return 0;
+    }
+    let step = if *acc < 0.0 { 1 } else { -1 };
+    *acc = 0.0;
+    step
+}
+
+/// The picture before `current`: by name, or (random) the one shown before it.
+fn previous_picture(files: &[String], current: &str, random: bool, before: &mut Vec<String>) -> Option<String> {
+    if random {
+        while let Some(p) = before.pop() {
+            if files.contains(&p) {
+                return Some(p);
+            }
+        }
+        return None;
+    }
+    let pos = files.iter().position(|f| f == current).unwrap_or(0);
+    files.get((pos + files.len().checked_sub(1)?) % files.len()).cloned()
+}
+
+/// The mouse wheel over a slideshow: on to the next or previous picture, from the list already read.
+fn slide_wheel(ui: &mut Ui, data: &Value) {
+    let notches: f32 = ui.input(|i| {
+        i.events
+            .iter()
+            .map(|e| match e {
+                egui::Event::MouseWheel { delta, modifiers, .. } if !modifiers.ctrl => delta.y,
+                _ => 0.0,
+            })
+            .sum()
+    });
+    if notches == 0.0 || !ui.rect_contains_pointer(ui.max_rect()) {
+        return;
+    }
+    let sid = ui.make_persistent_id("picture-slide");
+    let folder = data.get("folder").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let Some(mut s) = ui.ctx().data(|d| d.get_temp::<Slide>(sid)).filter(|s| s.folder == folder) else { return };
+    let tid = super::texture_id(ui.ctx(), "picture-tex");
+    let on_show = ui.ctx().data(|d| d.get_temp::<(String, egui::TextureHandle)>(tid)).is_some_and(|(p, _)| p == s.current);
+    let failed = PICTURES.lock().is_ok_and(|g| g.as_ref().is_some_and(|m| matches!(m.get(&s.current), Some(Err(_)))));
+    let step = wheel_step(&mut s.wheel, notches, s.asked.is_some() || !(on_show || failed));
+    if step != 0 {
+        let files = LISTS.lock().ok().and_then(|g| g.as_ref().and_then(|m| m.get(folder)).map(|l| l.files.clone())).unwrap_or_default();
+        let random = data_bool(data, "random", false);
+        let moved = if step > 0 {
+            let next = next_picture(&files, &s.current, random);
+            let moved = !next.is_empty() && next != s.current;
+            if moved {
+                s.show(next);
+            }
+            moved
+        } else {
+            match previous_picture(&files, &s.current, random, &mut s.before) {
+                Some(p) if p != s.current => {
+                    s.current = p;
+                    true
+                }
+                _ => false,
+            }
+        };
+        if moved {
+            // The new one gets its full time.
+            (s.since, s.due, s.fails) = (std::time::Instant::now(), false, 0);
+        }
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(sid, s));
 }
 
 const MAX_QUICK_SKIPS: u8 = 5;
 
-/// The pictures of a folder (PNG and JPEG, the types the frame accepts), sorted by name.
-fn folder_pictures(folder: &str) -> Vec<String> {
+/// The pictures of a folder (the types the frame accepts), sorted by name.
+/// None when the folder can't be read.
+fn folder_pictures(folder: &str) -> Option<Vec<String>> {
     let mut v: Vec<String> = std::fs::read_dir(folder)
         .map(|rd| {
             rd.flatten()
                 .filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false))
                 .map(|e| e.path())
-                .filter(|p| p.extension().and_then(|x| x.to_str()).map(|x| matches!(x.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg")).unwrap_or(false))
+                .filter(|p| crate::imaging::is_picture(p))
                 .map(|p| p.to_string_lossy().to_string())
                 .collect()
         })
-        .unwrap_or_default();
+        .ok()?;
     v.sort_by_key(|p| p.to_lowercase());
-    v
+    Some(v)
+}
+
+/// What is known about one slideshow folder.
+#[derive(Default)]
+struct Listing {
+    /// Numbers of the last request and of the last one answered.
+    wanted: u64,
+    done: u64,
+    /// The last good list (kept when a later read fails).
+    files: std::sync::Arc<Vec<String>>,
+}
+
+// Folders are listed on one helper thread: a slow network or cloud folder must not freeze the boxes.
+static LISTS: std::sync::Mutex<Option<std::collections::HashMap<String, Listing>>> = std::sync::Mutex::new(None);
+static LIST_NUMBER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static LISTER: super::poller::Poller = super::poller::Poller::new();
+const MAX_LISTINGS: usize = 8;
+
+/// The helper's job: list every folder that is waiting for it.
+fn list_wanted() {
+    loop {
+        let waiting = LISTS.lock().ok().and_then(|g| g.as_ref().and_then(|m| m.iter().find(|(_, l)| l.wanted > l.done).map(|(f, l)| (f.clone(), l.wanted))));
+        let Some((folder, number)) = waiting else { return };
+        let files = folder_pictures(&folder);
+        let Ok(mut g) = LISTS.lock() else { return };
+        if let Some(l) = g.as_mut().and_then(|m| m.get_mut(&folder)) {
+            if let Some(files) = files {
+                l.files = std::sync::Arc::new(files);
+            }
+            l.done = number;
+        }
+    }
+}
+
+/// Asks the helper to list `folder`; the answer is ready once `listed` gives it for this number.
+fn ask_listing(folder: &str) -> u64 {
+    let number = LIST_NUMBER.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    if let Ok(mut g) = LISTS.lock() {
+        let map = g.get_or_insert_with(Default::default);
+        // Old folders (changed in the settings, or typed letter by letter) don't pile up.
+        if map.len() >= MAX_LISTINGS && !map.contains_key(folder) {
+            map.retain(|_, l| l.wanted > l.done);
+        }
+        map.entry(folder.to_string()).or_default().wanted = number;
+    }
+    // The job runs when woken; the long period only lets the thread go back to sleep.
+    LISTER.ask("picture-list", Duration::from_secs(3600), list_wanted);
+    LISTER.wake();
+    number
+}
+
+/// The answer to request `number`: Ok(None) while being read, Err when it was forgotten (ask again).
+fn listed(folder: &str, number: u64) -> Result<Option<std::sync::Arc<Vec<String>>>, ()> {
+    let g = LISTS.lock().map_err(|_| ())?;
+    let l = g.as_ref().and_then(|m| m.get(folder)).filter(|l| l.wanted >= number).ok_or(())?;
+    Ok((l.done >= number).then(|| l.files.clone()))
 }
 
 /// A cheap random number (the order of a slideshow needs no more).
@@ -119,9 +275,10 @@ fn slide_minutes(data: &Value) -> u64 {
     data.get("interval").and_then(|v| v.as_u64()).map(|v| v.clamp(1, 1440)).unwrap_or(5)
 }
 
-/// The picture a folder slideshow shows now. The folder is listed only when the slideshow starts
-/// and when it moves on; in between nothing is read. Asks to be drawn when the next change is due.
-fn slide_current(ui: &mut Ui, data: &Value, out: &mut WidgetOutput) -> String {
+/// The picture a folder slideshow shows now. The folder is listed (on the helper thread) only when
+/// the slideshow starts and when it moves on; in between nothing is read. Asks to be drawn when the
+/// next change is due. None while the first list is being read.
+fn slide_current(ui: &mut Ui, data: &Value, out: &mut WidgetOutput) -> Option<String> {
     let folder = data.get("folder").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
     let random = data_bool(data, "random", false);
     let every = Duration::from_secs(slide_minutes(data) * 60);
@@ -129,26 +286,39 @@ fn slide_current(ui: &mut Ui, data: &Value, out: &mut WidgetOutput) -> String {
     let state: Option<Slide> = ui.ctx().data(|d| d.get_temp(sid));
     if folder.is_empty() {
         ui.ctx().data_mut(|d| d.remove::<Slide>(sid));
-        return String::new();
+        return Some(String::new());
     }
     let now = std::time::Instant::now();
-    let next = match state {
-        Some(s) if s.folder == folder && s.random == random && !s.due && now.duration_since(s.since) < every => s,
-        Some(s) if s.folder == folder => {
-            // Time to move on (or the first one could not be read): list the folder now.
-            let files = folder_pictures(&folder);
-            Slide { current: next_picture(&files, &s.current, random), folder, random, since: now, due: false, fails: s.fails }
+    // A new folder starts from nothing.
+    let mut s = state.filter(|s| s.folder == folder).unwrap_or_else(|| Slide { folder: folder.clone(), random, current: String::new(), since: now, due: true, fails: 0, asked: None, before: Vec::new(), wheel: 0.0 });
+    // Time to move on (or the picture could not be read): list the folder now.
+    if s.asked.is_none() && (s.random != random || s.due || now.duration_since(s.since) >= every) {
+        s.random = random;
+        s.asked = Some((ask_listing(&folder), now));
+    }
+    if let Some((number, at)) = s.asked {
+        match listed(&folder, number) {
+            Ok(Some(files)) => {
+                let next = if s.current.is_empty() && !random { files.first().cloned().unwrap_or_default() } else { next_picture(&files, &s.current, random) };
+                s.show(next);
+                (s.since, s.due, s.asked) = (now, false, None);
+            }
+            Ok(None) => {
+                // Look again soon; less often when the folder is very slow.
+                out.repaint_after = Some(if now.duration_since(at) < Duration::from_secs(5) { Duration::from_millis(300) } else { Duration::from_secs(2) });
+            }
+            Err(()) => {
+                s.asked = Some((ask_listing(&folder), at));
+                out.repaint_after = Some(Duration::from_millis(300));
+            }
         }
-        _ => {
-            let files = folder_pictures(&folder);
-            let first = if random { next_picture(&files, "", true) } else { files.first().cloned().unwrap_or_default() };
-            Slide { current: first, folder, random, since: now, due: false, fails: 0 }
-        }
-    };
-    let left = every.saturating_sub(now.duration_since(next.since));
-    out.repaint_after = Some(left + Duration::from_millis(50));
-    let current = next.current.clone();
-    ui.ctx().data_mut(|d| d.insert_temp(sid, next));
+    }
+    if s.asked.is_none() {
+        out.repaint_after = Some(every.saturating_sub(now.duration_since(s.since)) + Duration::from_millis(50));
+    }
+    // Before the first answer there is no picture to name.
+    let current = (s.asked.is_none() || !s.due || !s.current.is_empty()).then(|| s.current.clone());
+    ui.ctx().data_mut(|d| d.insert_temp(sid, s));
     current
 }
 
@@ -156,7 +326,8 @@ fn slide_current(ui: &mut Ui, data: &Value, out: &mut WidgetOutput) -> String {
 fn slide_skip(ui: &mut Ui) {
     let sid = ui.make_persistent_id("picture-slide");
     let state: Option<Slide> = ui.ctx().data(|d| d.get_temp(sid));
-    if let Some(mut s) = state {
+    // (Not again while the next one is already being looked for.)
+    if let Some(mut s) = state.filter(|s| s.asked.is_none()) {
         s.fails = s.fails.saturating_add(1);
         s.due = s.fails <= MAX_QUICK_SKIPS; // then it waits for its turn like any other picture
         ui.ctx().data_mut(|d| d.insert_temp(sid, s));
@@ -185,11 +356,38 @@ fn take_picked(slot: &std::sync::Mutex<Option<(u64, String)>>, bid: u64) -> Opti
 
 pub(super) struct Picture;
 
+/// The pictures are read again on the next draw (another file, or shown in another way).
+pub(super) fn forget_pictures() {
+    if let Ok(mut g) = PICTURES.lock() {
+        g.get_or_insert_with(Default::default).clear();
+    }
+}
+
 impl DeskWidget for Picture {
+    fn needs_setup(&self) -> bool {
+        true
+    }
+
     fn ui(&self, ui: &mut Ui, data: &mut Value) -> WidgetOutput {
         let mut out = WidgetOutput::default();
         let folder_mode = data.get("mode").and_then(|v| v.as_str()) == Some("folder");
-        let path = if folder_mode { slide_current(ui, data, &mut out) } else { data.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string() };
+        let path = if folder_mode {
+            slide_wheel(ui, data);
+            match slide_current(ui, data, &mut out) {
+                Some(p) => p,
+                None => {
+                    // The folder is still being listed: keep the picture on show, else stay empty
+                    // like while a picture is read.
+                    let tid = super::texture_id(ui.ctx(), "picture-tex");
+                    match ui.ctx().data(|d| d.get_temp::<(String, egui::TextureHandle)>(tid)) {
+                        Some((p, _)) => p,
+                        None => return out,
+                    }
+                }
+            }
+        } else {
+            data.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string()
+        };
         let fill = data_bool(data, "fill", false);
         let rect = ui.max_rect();
         if path.is_empty() {
@@ -308,7 +506,7 @@ impl DeskWidget for Picture {
         let folder_mode = data.get("mode").and_then(|v| v.as_str()) == Some("folder");
         if folder_mode {
             let mut folder = data.get("folder").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            ui.label(egui::RichText::new(t("Folder with pictures (PNG or JPEG)")).strong());
+            ui.label(egui::RichText::new(t("Folder with pictures (PNG, JPEG, GIF, WebP, BMP or TIFF)")).strong());
             ui.horizontal(|ui| {
                 if ui.add(egui::TextEdit::singleline(&mut folder).hint_text("C:\\Users\\…\\Pictures\\Holidays").desired_width(420.0)).changed() {
                     data["folder"] = json!(folder.trim());
@@ -346,7 +544,7 @@ impl DeskWidget for Picture {
         }
         let mut path = data.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
         if !folder_mode {
-            ui.label(egui::RichText::new(t("Picture (PNG or JPEG)")).strong());
+            ui.label(egui::RichText::new(t("Picture (PNG, JPEG, GIF, WebP, BMP or TIFF)")).strong());
         }
         if !folder_mode { ui.horizontal(|ui| {
             if ui.add(egui::TextEdit::singleline(&mut path).hint_text("C:\\Users\\…\\Pictures\\photo.jpg").desired_width(420.0)).changed() {
@@ -381,12 +579,46 @@ impl DeskWidget for Picture {
         });
         data["fill"] = json!(fill);
         if changed {
-            // Read the (new) file again on the next draw.
-            if let Ok(mut g) = PICTURES.lock() {
-                g.get_or_insert_with(Default::default).clear();
-            }
+            forget_pictures();
             ui.ctx().request_repaint();
         }
         changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_picture_per_wheel_notch_and_none_while_reading() {
+        let mut acc = 0.0;
+        assert_eq!(wheel_step(&mut acc, -1.0, false), 1);
+        assert_eq!(wheel_step(&mut acc, 1.0, false), -1);
+        assert_eq!(wheel_step(&mut acc, -3.0, false), 1);
+        assert_eq!(wheel_step(&mut acc, -0.5, false), 0);
+        assert_eq!(wheel_step(&mut acc, -0.5, false), 1);
+        assert_eq!(wheel_step(&mut acc, -1.0, true), 0);
+        assert_eq!(acc, 0.0);
+    }
+
+    #[test]
+    fn going_back_a_picture() {
+        let files: Vec<String> = ["a", "b", "c"].map(String::from).to_vec();
+        let mut before = vec!["c".to_string(), "gone".to_string()];
+        assert_eq!(previous_picture(&files, "a", false, &mut before).as_deref(), Some("c"));
+        assert_eq!(previous_picture(&files, "c", false, &mut before).as_deref(), Some("b"));
+        assert_eq!(previous_picture(&files, "a", true, &mut before).as_deref(), Some("c"));
+        assert_eq!(previous_picture(&files, "c", true, &mut before), None);
+        assert_eq!(previous_picture(&[], "a", false, &mut before), None);
+    }
+
+    #[test]
+    fn an_unreadable_folder_is_not_an_empty_one() {
+        let dir = std::env::temp_dir().join(format!("desktopshepherd-slides-{}", std::process::id()));
+        assert_eq!(folder_pictures(&dir.to_string_lossy()), None);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(folder_pictures(&dir.to_string_lossy()), Some(Vec::new()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

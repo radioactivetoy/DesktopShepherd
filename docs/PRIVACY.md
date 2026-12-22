@@ -19,7 +19,7 @@ your computer unless you choose to share it.
 
 To start quickly, DesktopShepherd can also keep the pictures of your desktop icons and one blurred
 copy of your wallpaper (for the Acrylic look) in the same folder. They stay on your computer. The
-icon pictures can be turned off, and then deleted, in Settings > Desktop.
+icon pictures can be turned off, and then deleted, in Settings > Desktop icons.
 
 ## Optional online features
 

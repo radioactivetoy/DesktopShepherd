@@ -33,7 +33,7 @@ pub static LINKS: &[(&str, &str)] = &[
     ("Themes", "ms-settings:themes"),
     ("Lock screen", "ms-settings:lockscreen"),
     ("Taskbar", "ms-settings:taskbar"),
-    ("Start", "ms-settings:personalization-start"),
+    ("Start menu", "ms-settings:personalization-start"),
     ("Installed apps", "ms-settings:appsfeatures"),
     ("Default apps", "ms-settings:defaultapps"),
     ("Startup apps", "ms-settings:startupapps"),
@@ -48,6 +48,18 @@ pub static LINKS: &[(&str, &str)] = &[
     ("Clipboard", "ms-settings:clipboard"),
     ("Game Mode", "ms-settings:gaming-gamemode"),
 ];
+
+/// The setting "Quick search also finds Windows settings", for the Search box widget (the app
+/// keeps it up to date each pass).
+static ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_enabled(on: bool) {
+    ENABLED.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn enabled() -> bool {
+    ENABLED.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 /// True for an address of a settings page (what the search result's path holds).
 pub fn is_setting(path: &str) -> bool {

@@ -185,6 +185,12 @@ impl DeskApp {
                 ..Fence::default()
             });
             self.mark_dirty();
+            // One that shows nothing yet opens its Widget settings.
+            if (k.make)().needs_setup() {
+                self.personalize = Some(id);
+                self.personalize_tab = personalize::PTab::Widget;
+                self.focus_personalize = true;
+            }
         }
     }
 
@@ -214,6 +220,8 @@ impl DeskApp {
         ui.rounded.remove(&id);
         ui.focused.remove(&id);
         ui.hover_open.remove(&id);
+        ui.hover_since.remove(&id);
+        ui.rolls.remove(&id);
         ui.hover_at.remove(&id);
         ui.hot_boxes.remove(&id);
         ui.moved_by_person.remove(&id);
@@ -228,6 +236,26 @@ impl DeskApp {
         ink.gen.remove(&id);
         ink.pic.remove(&id);
         ink.tint.remove(&id);
+    }
+
+    /// Kept for "Undo" (the last 10, until the program closes).
+    pub(super) fn act_tasks_removed(&mut self, id: u64, tasks: widgets::RemovedTasks) {
+        self.removed_tasks.push((id, tasks, Instant::now()));
+        if self.removed_tasks.len() > 10 {
+            self.removed_tasks.remove(0);
+        }
+        // The note with "Undo" is drawn on the next pass.
+        crate::runloop::wake_after(Duration::ZERO);
+    }
+
+    /// Puts the last removed tasks back into their To-do box.
+    pub(super) fn undo_removed_tasks(&mut self) {
+        let Some((id, tasks, _)) = self.removed_tasks.pop() else { return };
+        let data = self.layout.fences.iter_mut().find(|f| f.id == id).and_then(|f| f.widget.as_mut()).filter(|w| w.kind == "todo");
+        if data.map(|w| widgets::put_back_tasks(&mut w.data, &tasks)).unwrap_or(false) {
+            self.mark_dirty();
+            self.redraw_all = true;
+        }
     }
 
     pub(super) fn act_restore_deleted(&mut self, id: u64) {
@@ -330,18 +358,19 @@ impl DeskApp {
             storage::backup_now(&self.layout);
             if from_sync {
                 l.keep_agenda_urls_from(&self.layout);
-                // Choices that belong to this PC stay as they are here.
-                let (mine, s) = (&self.layout.settings, &mut l.settings);
-                s.start_with_windows = mine.start_with_windows;
-                s.low_priority = mine.low_priority;
-                s.desktop_menu = mine.desktop_menu;
-                s.check_updates = mine.check_updates;
-                s.updates_asked = mine.updates_asked;
-                s.skipped_version = mine.skipped_version.clone();
-                s.sync_onedrive = mine.sync_onedrive;
             }
+            l.settings.keep_this_pcs_choices(&self.layout.settings, from_sync);
             sanitize(&mut l);
             self.layout = l;
+            // A layout another PC saved holds that PC's box places. Put every box on its monitor
+            // here (by role or display, with its offset, or where they were last with these
+            // monitors), and hide the ones whose monitor isn't connected, instead of showing them
+            // at places that only exist on the other PC.
+            if from_sync {
+                self.visiting.clear();
+                self.switch_setup_or_relayout();
+                self.sync_echo.loaded();
+            }
             // Boxes keep the pages they were saved on.
             self.layout_replaced = true;
             self.place_all_boxes();
@@ -359,11 +388,11 @@ impl DeskApp {
         }
     }
 
-    pub(super) fn act_item_menu(&mut self, from: u64, path: String) {
+    pub(super) fn act_item_menu(&mut self, from: u64, path: String, extended: bool) {
         #[cfg(windows)]
         {
             let (paths, extras, targets) = self.item_menu_parts(from, &path);
-            if crate::shellmenu::spawn(&paths, &extras) {
+            if crate::shellmenu::spawn(&paths, &extras, extended) {
                 self.menu_ctx = Some((path.clone(), paths, targets));
                 self.menu_fallback = Some((from, path.clone()));
             } else {
@@ -373,7 +402,7 @@ impl DeskApp {
             }
         }
         #[cfg(not(windows))]
-        let _ = (from, path);
+        let _ = (from, path, extended);
     }
 
     pub(super) fn act_browse(&mut self, id: u64, to: Option<String>) {
@@ -403,14 +432,14 @@ impl DeskApp {
         let _ = (program, paths);
     }
 
-    pub(super) fn act_prepare_menu(&mut self, from: u64, path: String) {
+    pub(super) fn act_prepare_menu(&mut self, from: u64, path: String, extended: bool) {
         #[cfg(windows)]
         {
             let (paths, extras, _) = self.item_menu_parts(from, &path);
-            crate::shellmenu::prepare(&paths, &extras);
+            crate::shellmenu::prepare(&paths, &extras, extended);
         }
         #[cfg(not(windows))]
-        let _ = (from, path);
+        let _ = (from, path, extended);
     }
 
     pub(super) fn act_new_folder_box(&mut self, smart: bool) {
@@ -446,5 +475,55 @@ impl DeskApp {
         if self.layout.apply_look_to_all(id) {
             self.mark_dirty();
         }
+    }
+
+    pub(super) fn act_paste_look(&mut self, id: u64) {
+        let Some(look) = self.ui.copied_look.as_deref().cloned() else { return };
+        if self.wear_look(id, look) {
+            self.redraw_all = true;
+            self.mark_dirty();
+        }
+    }
+
+    /// Gives box `id` a look that comes without a picture: like a built-in one, so the box keeps its
+    /// own picture (and, per the "keep" options, its title symbol and placement).
+    fn wear_look(&mut self, id: u64, look: Fence) -> bool {
+        let (icon, pos) = (self.layout.settings.look_keep_title_icon, self.layout.settings.look_keep_title_pos);
+        let Some(f) = self.layout.fences.iter_mut().find(|f| f.id == id) else { return false };
+        personalize::apply_look_entry(f, &[crate::model::LookPreset { name: String::new(), look }], &[], 0, icon, pos);
+        true
+    }
+
+    /// What the look file window came back with: a loaded look joins the saved ones, and the box
+    /// whose Looks page asked for it tries it on (if that window is still open).
+    pub(super) fn take_look_file(&mut self) {
+        let Some(done) = lookfile::take() else { return };
+        match done {
+            lookfile::Done::Failed(problem) => {
+                let text = match problem {
+                    lookfile::Problem::NotSaved => t("Couldn't save the look to that file."),
+                    lookfile::Problem::Unreadable => t("Couldn't load the look: the file can't be read."),
+                    lookfile::Problem::NotALook => t("Couldn't load the look: this is not a DesktopShepherd look file."),
+                };
+                self.note = Some((text.to_string(), Instant::now()));
+            }
+            lookfile::Done::Loaded { box_id, name, look } => {
+                let max = crate::model::MAX_LOOK_PRESETS;
+                if self.layout.look_presets.len() >= max {
+                    self.note = Some((tf("Couldn't load the look: you already have {} saved looks. Delete one first.", &[&max]), Instant::now()));
+                } else {
+                    let builtin = crate::model::BUILTIN_LOOK_NAMES.iter().map(|n| t(n).to_string());
+                    let taken: Vec<String> = self.layout.look_presets.iter().map(|p| p.name.clone()).chain(builtin).collect();
+                    let name = lookfile::unique_look_name(&name, t("Look"), &taken);
+                    let preset = crate::model::LookPreset::from_fence(&name, &look);
+                    if self.personalize == Some(box_id) && self.wear_look(box_id, preset.look.clone()) {
+                        self.loaded_look = Some(name);
+                    }
+                    self.layout.look_presets.push(preset);
+                    self.mark_dirty();
+                }
+            }
+        }
+        self.redraw_all = true;
     }
 }

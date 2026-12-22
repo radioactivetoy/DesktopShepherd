@@ -12,26 +12,34 @@ pub(super) fn fence_window(
     icons: &mut IconCache,
     st: &mut UiState,
     actions: &mut Vec<Act>,
-    expand_on_hover: bool,
+    hover: roll::HoverOpen,
 ) -> (bool, bool) {
     let mut dirty = false;
     let mut wake = false;
 
     log_frame_debug(ctx, fence, st);
-    let (pointer_inside, any_down, showing_full) = update_hover_open(ctx, fence, st, expand_on_hover);
-    track_focus_and_size(ctx, fence, st);
-    if remember_box_rect(ctx, fence, st, any_down) {
-        dirty = true;
-    }
-    if take_ole_drops(ctx, fence, actions) {
-        wake = true;
-    }
     // Files from another program are being dragged over this box: where in it (box points).
     #[cfg(windows)]
     let ole_hover = crate::droptarget::hover_in(fence.id);
     #[cfg(not(windows))]
     let ole_hover: Option<Pos2> = None;
-    let hovering_files = ole_hover.is_some() && fence.widget.is_none();
+    #[cfg(windows)]
+    let link_for_widget = links_room(fence) && crate::droptarget::link_hover(fence.id);
+    #[cfg(not(windows))]
+    let link_for_widget = false;
+    let hovering_files = ole_hover.is_some() && (fence.widget.is_none() || link_for_widget);
+    let files_over = hovering_files || icons_dragged_over(ctx, fence, st);
+    let (pointer_inside, any_down, open) = update_hover_open(ctx, fence, st, hover, files_over);
+    let roll = roll_box(ctx, fence, st, open);
+    // While it rolls up it is still drawn as an open box, cut off at the height reached.
+    let showing_full = open || roll.moving;
+    track_focus_and_size(ctx, fence, st);
+    if remember_box_rect(ctx, fence, st, any_down, roll.unsettled) {
+        dirty = true;
+    }
+    if take_ole_drops(ctx, fence, actions) {
+        wake = true;
+    }
     // The folder icon under those files (filled in by the icon grid below).
     let mut drop_folder: Option<Spot> = None;
 
@@ -39,29 +47,54 @@ pub(super) fn fence_window(
         let rect = ui.max_rect();
         let painter = ui.painter().clone();
         let ppp = ctx.pixels_per_point();
+        // The part of the window the box shows, and its full size (the contents are laid out in that,
+        // so they stay put while the box rolls). Both are the window itself at rest.
+        let seen = Rect::from_min_size(rect.min, Vec2::new(rect.width(), roll.height.unwrap_or(rect.height())));
+        let full = if roll.unsettled { Rect::from_min_size(rect.min, Vec2::new(rect.width(), rect.height().max(fence.rect[3]))) } else { rect };
         // Where the box is on screen right now (points).
-        let current = current_box_rect(ctx, fence, st, rect, ppp);
+        let mut current = current_box_rect(ctx, fence, st, rect, ppp);
         let screen = current;
-        paint_box_background(&painter, fence, st, rect, current, ppp, showing_full, pointer_inside, hovering_files);
+        current.max.y = current.min.y + seen.height();
+        paint_box_background(&painter, fence, st, seen, full, current, ppp, showing_full, pointer_inside, hovering_files);
         clear_stale_icon_drag(ctx, st);
-        paint_landing_outline(&painter, fence, st, rect, current, ppp);
-        box_background_click(ctx, ui, fence, st, rect, current, ppp);
+        paint_landing_outline(&painter, fence, st, seen, current, ppp);
+        box_background_click(ctx, ui, fence, st, seen, current, ppp);
 
         let tabs_data = tabs_for(fence, desk, st);
         let tabs = &tabs_data.tabs;
         let tab_count = if fence.widget.is_some() { 1 } else { tabs.len() };
-        let mut a = fv::areas_x(fence, showing_full, rect, tab_count, 1.0);
+        let mut a = fv::areas_x(fence, showing_full, seen, tab_count, 1.0);
+        // Rolling: the title follows the edge; the tabs and contents keep their open places.
+        let mut content_clip = None;
+        if showing_full && roll.unsettled {
+            let open_areas = fv::areas_x(fence, true, full, tab_count, 1.0);
+            let mut clip = seen;
+            if fence.title_pos == TitlePos::Bottom {
+                clip.max.y = a.title.min.y;
+            }
+            content_clip = Some(clip);
+            a.content = open_areas.content;
+            a.tabs = if fv::tabs_in_title_row(fence, tab_count) { Some(a.title) } else { open_areas.tabs };
+        }
 
-        if title_bar(ctx, ui, &painter, fence, st, a.title, tabs, showing_full, pointer_inside, current, ppp, actions) {
+        if title_bar(ctx, ui, &painter, fence, st, a.title, tabs, showing_full, pointer_inside, current, ppp, hover, actions) {
             dirty = true;
         }
-        if rename_box_or_tab(ui, fence, st, rect) {
+        if rename_box_or_tab(ui, fence, st, seen) {
             dirty = true;
         }
 
         if !showing_full {
             return;
         }
+        // Nothing below the rolling edge is drawn or can be clicked.
+        let painter = match content_clip {
+            Some(clip) => {
+                ui.set_clip_rect(ui.clip_rect().intersect(clip));
+                painter.with_clip_rect(clip)
+            }
+            None => painter,
+        };
 
         // The strip of names when this box is in a group (takes its height off the top of the content).
         group_row(ctx, ui, fence.id, (fence.tab_style, fence.group_dots), st, actions, &mut a.content);
@@ -88,7 +121,7 @@ pub(super) fn fence_window(
             let GridMetrics { details, cell, group, style, icon, manual, paged } = grid_metrics(fence, desk.spacing, a.content.width());
             let group_runs: &[(usize, String)] = tabs_data.runs.get(sel).map(|r| r.as_slice()).unwrap_or(&[]);
             let mut content = a.content;
-            back_row(ui, fence, actions, &mut content, a.content);
+            path_row(ui, fence, actions, &mut content, a.content);
             if details && details_header_row(ui, fence, &mut content) {
                 dirty = true;
             }
@@ -175,7 +208,7 @@ pub(super) fn fence_window(
                         // it would open them.
                         let dragged_self = own_drag.as_ref().map(|d| d.iter().any(|p| p.eq_ignore_ascii_case(&it.path))).unwrap_or(false);
                         let over = ole_hover.or_else(|| own_drag.as_ref().filter(|_| !dragged_self).and_then(|_| ui.ctx().pointer_latest_pos()));
-                        if over.map(|p| cr.contains(p)).unwrap_or(false) {
+                        if over.map(|p| cr.contains(p) && clip.contains(p)).unwrap_or(false) {
                             if let Some(t) = drop_spot(it) {
                                 if ole_hover.is_some() {
                                     drop_folder = Some(t);
@@ -308,7 +341,7 @@ pub(super) fn fence_window(
                             }
                         }
                         if resp.double_clicked() {
-                            if fence.folder.is_some() && it.is_dir && !desktop::is_virtual(&it.path) {
+                            if fence.folder.is_some() && !fence.open_in_explorer && it.is_dir && !desktop::is_virtual(&it.path) {
                                 // A folder in a folder box opens inside the box, like in a File Explorer window.
                                 actions.push(Act::Browse { id: fence.id, to: Some(it.path.clone()) });
                             } else {
@@ -331,17 +364,19 @@ pub(super) fn fence_window(
                         #[cfg(windows)]
                         if resp.hovered() && own_drag.is_none() {
                             let pressed = ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Secondary));
+                            let shift = right_click_shift(ui);
                             let same = st.menu_hover.as_ref().map(|(p, _, _)| p.eq_ignore_ascii_case(&it.path)).unwrap_or(false);
                             if !same {
-                                st.menu_hover = Some((it.path.clone(), Instant::now(), false));
+                                st.menu_hover = Some((it.path.clone(), Instant::now(), None));
                             }
                             if let Some((_, since, sent)) = st.menu_hover.as_mut() {
                                 let rest = Duration::from_millis(500);
-                                if !*sent && (pressed || since.elapsed() >= rest) {
-                                    *sent = true;
-                                    actions.push(Act::PrepareMenu { from: fence.id, path: it.path.clone() });
+                                // (Sent again when the button goes down with Shift changed: the other menu.)
+                                if (sent.is_none() && (pressed || since.elapsed() >= rest)) || (pressed && sent.is_some_and(|s| s != shift)) {
+                                    *sent = Some(shift);
+                                    actions.push(Act::PrepareMenu { from: fence.id, path: it.path.clone(), extended: shift });
                                     wake = true;
-                                } else if !*sent {
+                                } else if sent.is_none() {
                                     ctx.request_repaint_after(rest.saturating_sub(since.elapsed()) + Duration::from_millis(10));
                                 }
                             }
@@ -353,7 +388,7 @@ pub(super) fn fence_window(
                                 st.selection.insert(key.clone());
                             }
                             // Windows' own menu with DesktopShepherd' entries on top (falls back to ours).
-                            actions.push(Act::ItemMenu { from: fence.id, path: it.path.clone() });
+                            actions.push(Act::ItemMenu { from: fence.id, path: it.path.clone(), extended: right_click_shift(ui) });
                         }
                         // Resting on an icon: its name, type, size and date modified, like the desktop.
                         if resp.hovered() {
@@ -434,7 +469,7 @@ pub(super) fn fence_window(
                 });
         }
 
-        if !fence.locked && showing_full {
+        if !fence.locked && showing_full && !roll.unsettled {
             resize_grips(ctx, ui, fence, st, rect, screen, ppp);
         }
     });
@@ -460,33 +495,112 @@ fn log_frame_debug(ctx: &egui::Context, fence: &Fence, st: &UiState) {
     }
 }
 
-/// Hover-to-open for rolled-up boxes. Returns (the mouse is over this box, a mouse button is down,
-/// the box shows its full size, i.e. is open or opened by hovering).
-fn update_hover_open(ctx: &egui::Context, fence: &Fence, st: &mut UiState, expand_on_hover: bool) -> (bool, bool, bool) {
-    let pointer_inside = ctx.input(|i| i.pointer.has_pointer());
-    let any_down = ctx.input(|i| i.pointer.any_down());
-    if !fence.expanded && expand_on_hover {
-        let open = st.hover_open.contains(&fence.id);
-        if pointer_inside && !open {
-            st.hover_open.insert(fence.id);
-            ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(fence.rect[2], fence.rect[3])));
-            st.burst.insert(fence.id, 15);
-        } else if !pointer_inside && open && !any_down {
-            st.hover_open.remove(&fence.id);
-            ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(fence.rect[2], ROLLED_HEIGHT)));
-            st.burst.insert(fence.id, 15);
-        }
-    } else {
-        st.hover_open.remove(&fence.id);
+/// Whether Shift is held for a right click: what came with the click itself (as it was at that
+/// moment), else what is held now.
+fn right_click_shift(ui: &egui::Ui) -> bool {
+    ui.input(|i| {
+        let click = i.events.iter().rev().find_map(|e| match e {
+            egui::Event::PointerButton { button: egui::PointerButton::Secondary, modifiers, .. } => Some(modifiers.shift),
+            _ => None,
+        });
+        click.unwrap_or(i.modifiers.shift)
+    })
+}
+
+/// Icons carried from another box are over this one (that box holds the mouse, so this one gets
+/// no mouse messages).
+fn icons_dragged_over(ctx: &egui::Context, fence: &Fence, st: &UiState) -> bool {
+    if fence.widget.is_some() || !st.item_drag.as_ref().is_some_and(|d| d.0 != fence.id) {
+        return false;
     }
-    let showing_full = fence.expanded || st.hover_open.contains(&fence.id);
+    let ppp = ctx.pixels_per_point();
+    let current = current_box_rect(ctx, fence, st, ctx.screen_rect(), ppp);
+    desktop::cursor_points(ppp).is_some_and(|c| current.contains(c))
+}
+
+/// Hover-to-open for rolled-up boxes. Returns (the mouse is over this box, a mouse button is down,
+/// the box is to be open, or opened by hovering).
+fn update_hover_open(ctx: &egui::Context, fence: &Fence, st: &mut UiState, how: roll::HoverOpen, files_over: bool) -> (bool, bool, bool) {
+    let pointer_inside = ctx.input(|i| i.pointer.has_pointer() && i.pointer.latest_pos().is_none_or(|p| roll::pointer_counts(p.y, st.rolls.get(&fence.id))));
+    let any_down = ctx.input(|i| i.pointer.any_down());
+    let step = if fence.expanded {
+        roll::HoverStep::Close
+    } else {
+        let waited = st.hover_since.get(&fence.id).map(|t| t.elapsed());
+        roll::hover_step(how, st.hover_open.contains(&fence.id), pointer_inside, any_down, files_over, waited)
+    };
+    if let roll::HoverStep::Wait(left) = step {
+        // One wake at the end of the pause; leaving before that drops it.
+        st.hover_since.entry(fence.id).or_insert_with(Instant::now);
+        ctx.request_repaint_after(left);
+    } else {
+        st.hover_since.remove(&fence.id);
+    }
+    match step {
+        roll::HoverStep::Open => {
+            st.hover_open.insert(fence.id);
+        }
+        roll::HoverStep::Close => {
+            st.hover_open.remove(&fence.id);
+        }
+        _ => {}
+    }
+    let open = fence.expanded || st.hover_open.contains(&fence.id);
     // The mouse over this box (the box redraws when it enters and leaves).
     if pointer_inside {
         st.hot_boxes.insert(fence.id);
     } else {
         st.hot_boxes.remove(&fence.id);
     }
-    (pointer_inside, any_down, showing_full)
+    (pointer_inside, any_down, open)
+}
+
+/// What `roll_box` found for this frame.
+#[derive(Clone, Copy)]
+struct Rolling {
+    /// The height to draw (None = the whole window).
+    height: Option<f32>,
+    /// The edge is moving.
+    moving: bool,
+    /// Moving, or the window is not its final size yet.
+    unsettled: bool,
+}
+
+/// Rolls the box towards open or rolled up: the window grows before the box opens and shrinks after
+/// it has closed, and the height drawn moves in between. Asks for frames only while it moves.
+fn roll_box(ctx: &egui::Context, fence: &Fence, st: &mut UiState, open: bool) -> Rolling {
+    let now = Instant::now();
+    let window_h = ctx.screen_rect().height();
+    let width = fence.rect[2];
+    // A box seen for the first time is as its window is.
+    let roll = st.rolls.entry(fence.id).or_insert_with(|| roll::Roll::settled(window_h > ROLLED_HEIGHT + 1.0));
+    if roll.open != open {
+        // (Without glass, over Remote Desktop or with Windows' animations off, it just jumps.)
+        let animate = st.animate && st.glass && crate::regional::animations() && !crate::regional::remote_session();
+        roll.turn(open, animate, now);
+        st.burst.insert(fence.id, 15);
+        if open {
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(width, fence.rect[3])));
+        }
+    }
+    roll.window_full(window_h >= fence.rect[3] - 2.0, now);
+    let (moving, unsettled) = (roll.moving(now), roll.unsettled(now));
+    let height = if unsettled {
+        Some(roll.height(ROLLED_HEIGHT, fence.rect[3], now).min(window_h))
+    } else if !open && window_h > ROLLED_HEIGHT + 1.0 {
+        // Closed: the window gets its small size now.
+        ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(width, ROLLED_HEIGHT)));
+        Some(ROLLED_HEIGHT)
+    } else {
+        None
+    };
+    roll.drawn = height.unwrap_or(window_h);
+    roll.busy = moving;
+    st.drawn_height = height;
+    if moving {
+        ctx.request_repaint_after(Duration::from_millis(16));
+    }
+    Rolling { height, moving, unsettled }
 }
 
 /// Keeps the hover time, the focus state and the size-change redraw burst of this box up to date.
@@ -525,11 +639,11 @@ fn track_focus_and_size(ctx: &egui::Context, fence: &Fence, st: &mut UiState) {
 }
 
 /// Remember where the person moved or resized the box. Returns true when the saved rectangle changed.
-fn remember_box_rect(ctx: &egui::Context, fence: &mut Fence, st: &mut UiState, any_down: bool) -> bool {
+fn remember_box_rect(ctx: &egui::Context, fence: &mut Fence, st: &mut UiState, any_down: bool, rolling: bool) -> bool {
     let mut dirty = false;
     if !any_down {
         if let Some(r) = ctx.input(|i| i.viewport().outer_rect) {
-            if let Some(nr) = fence_logic::remembered_rect(fence.rect, (r.min.x, r.min.y), (r.width(), r.height()), fence.expanded) {
+            if let Some(nr) = fence_logic::remembered_rect(fence.rect, (r.min.x, r.min.y), (r.width(), r.height()), fence.expanded && !rolling) {
                 fence.rect = nr;
                 dirty = true;
                 if st.moved_by_person.remove(&fence.id) {
@@ -565,13 +679,21 @@ fn take_ole_drops(ctx: &egui::Context, fence: &Fence, actions: &mut Vec<Act>) ->
     false
 }
 
+/// A Links widget with room for another link.
+#[cfg(windows)]
+fn links_room(fence: &Fence) -> bool {
+    fence.widget.as_ref().is_some_and(|w| w.kind == "links" && !crate::widgets::links_full(&w.data))
+}
+
 /// Files from another program over this box: tell the drop where they would go (the pointer
 /// then shows move / copy / shortcut for that place).
 fn report_drop_target(fence: &Fence, ole_hover: Option<Pos2>, drop_folder: Option<Spot>) {
     #[cfg(windows)]
     if ole_hover.is_some() {
         use crate::droptarget::Target;
-        let target = if fence.widget.is_some() {
+        let target = if links_room(fence) {
+            Target::Links
+        } else if fence.widget.is_some() {
             Target::Refuse
         } else if drop_folder == Some(Spot::RecycleBin) {
             Target::RecycleBin
@@ -601,7 +723,7 @@ fn current_box_rect(ctx: &egui::Context, fence: &Fence, st: &UiState, rect: Rect
 /// solid dark background with the tint and border; the picture behind the icons, and the blue
 /// outline while files from another program are dragged over the box.
 #[allow(clippy::too_many_arguments)]
-fn paint_box_background(painter: &egui::Painter, fence: &Fence, st: &UiState, rect: Rect, current: Rect, ppp: f32, showing_full: bool, pointer_inside: bool, hovering_files: bool) {
+fn paint_box_background(painter: &egui::Painter, fence: &Fence, st: &UiState, rect: Rect, full: Rect, current: Rect, ppp: f32, showing_full: bool, pointer_inside: bool, hovering_files: bool) {
     // The picture behind the icons (inside the rounded corners, under everything else the box draws).
     let box_picture = if showing_full { st.box_pics.get(&fence.id).and_then(|e| e.tex.clone()) } else { None };
     if st.glass {
@@ -611,7 +733,7 @@ fn paint_box_background(painter: &egui::Painter, fence: &Fence, st: &UiState, re
         if fence.uses_wall_blur() {
             let px = [current.min.x * ppp, current.min.y * ppp, current.max.x * ppp, current.max.y * ppp];
             if crate::backdrop::paint_wall_blur(painter, fence, rect, px, &st.wall_blur, 1.0) {
-                // "Less colour": a veil of the wallpaper's own average grey takes some colour out of the
+                // "Greyer background": a veil of the wallpaper's own average grey takes some colour out of the
                 // blurred picture (a light wallpaper gets a light veil, a dark one a dark veil).
                 if fence.blur_gray > 0 {
                     let g = crate::backdrop::brightness([px[0] as i32, px[1] as i32, px[2] as i32, px[3] as i32]).unwrap_or(0.4).clamp(0.0, 1.0);
@@ -621,8 +743,9 @@ fn paint_box_background(painter: &egui::Painter, fence: &Fence, st: &UiState, re
                 fv::paint_tint(painter, fence, rect, 1.0);
             }
         }
+        // (The picture keeps the open box's size, so it does not zoom while the box rolls.)
         if let Some(tex) = &box_picture {
-            fv_layout::paint_box_picture(painter, fence, rect, tex, 1.0);
+            fv_layout::paint_box_picture(&painter.with_clip_rect(rect), fence, full, tex, 1.0);
         }
         fv::paint_body_overlays(painter, fence, rect, 1.0);
         fv::paint_border(painter, fence, rect, 1.0, pointer_inside);
@@ -784,6 +907,7 @@ fn title_bar(
     pointer_inside: bool,
     current: Rect,
     ppp: f32,
+    hover: roll::HoverOpen,
     actions: &mut Vec<Act>,
 ) -> bool {
     let mut dirty = false;
@@ -815,12 +939,15 @@ fn title_bar(
         finish_box_move(st, fence.id);
     }
     if title.double_clicked() {
+        // The next pass rolls it (see `roll_box`).
         fence.expanded = !fence.expanded;
         st.hover_open.remove(&fence.id);
-        let h = if fence.expanded { fence.rect[3] } else { ROLLED_HEIGHT };
-        ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(fence.rect[2], h)));
-        st.burst.insert(fence.id, 15);
+        ctx.request_repaint();
         dirty = true;
+    } else if title.clicked() && hover == roll::HoverOpen::Click && !fence.expanded {
+        // "Only on click": one click opens it until the mouse leaves.
+        st.hover_open.insert(fence.id);
+        ctx.request_repaint();
     }
     if title.secondary_clicked() {
         open_menu(ctx, st, MenuTarget::Fence(fence.id));
@@ -877,7 +1004,7 @@ fn rename_box_or_tab(ui: &mut egui::Ui, fence: &mut Fence, st: &mut UiState, rec
                         None => fence.name = t,
                         Some(i) => {
                             if let Some(tab) = fence.tabs.get_mut(i) {
-                                tab.name = t;
+                                tab.name = crate::i18n::renamed_tab(&tab.name, &crate::i18n::box_tab_name(&tab.name, false), t);
                             }
                         }
                     }
@@ -910,7 +1037,7 @@ fn tabs_strip(
     let mut dirty = false;
     let names: Vec<String> = tabs.iter().map(|t| t.0.clone()).collect();
     // The program's own tab names are drawn in the chosen language (`names` keeps the saved ones).
-    let shown: Vec<String> = if fence.rule_tabs() { names.iter().map(|n| crate::i18n::tab_name(n)).collect() } else { names.clone() };
+    let shown: Vec<String> = names.iter().map(|n| crate::i18n::box_tab_name(n, fence.rule_tabs())).collect();
     let rects = fv::paint_tabs(painter, fence, strip, &shown, sel, 1.0);
     // Tabs can be dragged to a new place (only boxes with several tabs, not widgets; folders only when split by kind).
     let can_reorder = rects.len() > 1 && fence.widget.is_none() && (fence.folder.is_none() || fence.rule_tabs());
@@ -1022,6 +1149,9 @@ fn widget_content(
             }
             if let Some(d) = out.repaint_after {
                 ctx.request_repaint_after(d);
+            }
+            if let Some(tasks) = widgets::take_removed_tasks(ctx) {
+                actions.push(Act::TasksRemoved(fence_id, tasks));
             }
         }
         None => {
@@ -1162,22 +1292,74 @@ fn group_row(ctx: &egui::Context, ui: &mut egui::Ui, id: u64, (tab_style, dots):
     }
 }
 
-/// A folder box showing a subfolder: a Back row on top ("‹ Downloads › Photos"), like a
-/// File Explorer window. Back goes up one folder, ending at the box's own folder. Takes the row's
-/// height off the top of `content`; `area` is the whole content area of the box.
-fn back_row(ui: &mut egui::Ui, fence: &Fence, actions: &mut Vec<Act>, content: &mut Rect, area: Rect) {
-    if let (Some(root), Some(now)) = (fence.folder.clone(), fence.browse.clone()) {
-        let row = Rect::from_min_size(content.min, Vec2::new(content.width(), 24.0));
-        content.min.y += 26.0;
-        let rel = now.strip_prefix(root.as_str()).unwrap_or(&now).trim_start_matches(['\\', '/']).replace('\\', " › ");
-        let root_name = std::path::Path::new(&root).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(root.clone());
-        let label = format!("‹  {root_name} › {rel}");
-        let back = ui.put(row, egui::Button::new(egui::RichText::new(label).size(12.5).color(crate::ink::text())).frame(false)).on_hover_text(t("Back (up one folder)"));
-        let side_back = ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Extra1)) && ui.rect_contains_pointer(area);
-        if back.clicked() || side_back {
-            let to = fence_logic::back_target(&root, &now);
-            actions.push(Act::Browse { id: fence.id, to });
+/// A folder box showing a subfolder: its path on top ("‹  Downloads › Photos › 2026"), like the
+/// address bar of a File Explorer window. A click on a part goes to that folder; "‹" goes up one.
+/// Nothing leads above the box's own folder. Takes the row's height off the top of `content`;
+/// `area` is the whole content area of the box.
+fn path_row(ui: &mut egui::Ui, fence: &Fence, actions: &mut Vec<Act>, content: &mut Rect, area: Rect) {
+    let (Some(root), Some(now)) = (fence.folder.as_deref(), fence.browse.as_deref()) else { return };
+    let row = Rect::from_min_size(content.min, Vec2::new(content.width(), 24.0));
+    content.min.y += 26.0;
+    let parts = fence_logic::path_parts(root, now);
+    let font = FontId::proportional(12.5);
+    let col = crate::ink::text();
+    let painter = ui.painter().with_clip_rect(row.intersect(ui.clip_rect()));
+    let line = |text: &str| painter.layout_no_wrap(text.to_owned(), font.clone(), col);
+    let mut go: Option<Option<String>> = None;
+    // One clickable piece of the row, with a soft patch under the mouse.
+    let piece = |ui: &mut egui::Ui, key: usize, rect: Rect, tip: &str| {
+        let resp = ui.interact(rect, ui.id().with(("path", fence.id, key)), Sense::click()).on_hover_text(tip);
+        if resp.hovered() {
+            painter.rect_filled(rect.shrink2(Vec2::new(0.0, 2.0)), egui::CornerRadius::same(3), if crate::ink::is_dark() { Color32::from_black_alpha(16) } else { Color32::from_white_alpha(16) });
         }
+        resp.clicked()
+    };
+    let put = |x: f32, g: std::sync::Arc<egui::Galley>, colour: Color32| painter.galley(Pos2::new(x, row.center().y - g.size().y / 2.0), g, colour);
+
+    let back = Rect::from_min_size(row.min, Vec2::new(20.0, row.height()));
+    if piece(ui, usize::MAX, back, t("Back (up one folder)")) {
+        go = Some(fence_logic::back_target(root, now));
+    }
+    let arrow = line("‹");
+    put(back.center().x - arrow.size().x / 2.0, arrow, col);
+
+    let sep = line(" › ");
+    let widths: Vec<f32> = parts.iter().map(|p| line(&p.0).size().x + 6.0).collect();
+    let avail = (row.max.x - back.max.x - 2.0).max(0.0);
+    let shown = fence_logic::crumbs_shown(&widths, sep.size().x, line("…").size().x + 6.0, avail);
+    // Still too wide: the first and the last name share what is left and end in "…".
+    let width_of = |i: &Option<usize>| i.map_or(line("…").size().x + 6.0, |i| widths[i]);
+    let total: f32 = shown.iter().map(width_of).sum::<f32>() + sep.size().x * shown.len().saturating_sub(1) as f32;
+    let (first, last) = (0, parts.len() - 1);
+    let fixed = total - widths[first] - widths[last];
+    let (first_w, last_w) = fence_logic::share_width(widths[first], widths[last], avail - fixed);
+    let mut x = back.max.x + 2.0;
+    for (n, i) in shown.iter().enumerate() {
+        if n > 0 {
+            put(x, sep.clone(), col.linear_multiply(0.6));
+            x += sep.size().x;
+        }
+        // "…" stands for the folders left out; a click goes to the deepest of them.
+        let (at, name, w) = match *i {
+            Some(i) => (i, parts[i].0.as_str(), if i == first { first_w } else if i == last { last_w } else { widths[i] }),
+            None => (shown.get(n + 1).copied().flatten().unwrap_or(last).saturating_sub(1), "…", width_of(&None)),
+        };
+        let mut job = egui::text::LayoutJob::simple_singleline(name.to_owned(), font.clone(), col);
+        job.wrap = egui::text::TextWrapping::truncate_at_width((w - 6.0).max(12.0));
+        let g = painter.layout_job(job);
+        let rect = Rect::from_min_size(Pos2::new(x, row.min.y), Vec2::new(g.size().x + 6.0, row.height()));
+        // The folder shown now is only a label.
+        if at != last && piece(ui, at, rect, &parts[at].0) {
+            go = Some(parts[at].1.clone());
+        }
+        put(x + 3.0, g, col);
+        x = rect.max.x;
+    }
+    if ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Extra1)) && ui.rect_contains_pointer(area) {
+        go = Some(fence_logic::back_target(root, now));
+    }
+    if let Some(to) = go {
+        actions.push(Act::Browse { id: fence.id, to });
     }
 }
 

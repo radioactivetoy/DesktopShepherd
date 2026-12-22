@@ -21,6 +21,18 @@ pub(super) struct SearchState {
     pub(super) height: f32,
 }
 
+/// Lays `job` out as one line that ends in "…" when it is wider than `width`.
+fn one_line(p: &egui::Painter, mut job: egui::text::LayoutJob, width: f32) -> Arc<egui::Galley> {
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width.max(0.0));
+    job.break_on_newline = false;
+    p.layout_job(job)
+}
+
+/// `one_line` for a text in a single style.
+fn one_line_of(p: &egui::Painter, text: &str, size: f32, color: Color32, width: f32) -> Arc<egui::Galley> {
+    one_line(p, egui::text::LayoutJob::simple_singleline(text.to_string(), FontId::proportional(size), color), width)
+}
+
 impl DeskApp {
     /// Quick search: a box at the top of the main monitor; typing filters every desktop item.
     /// Enter opens the highlighted one (and selects it in its box), Ctrl+Enter opens its
@@ -159,8 +171,12 @@ impl DeskApp {
                                 other.clone()
                             }
                         });
-                        p.text(Pos2::new(rect.min.x + 38.0, rect.center().y), egui::Align2::LEFT_CENTER, &it.name, FontId::proportional(14.5), crate::theme::text());
-                        p.text(Pos2::new(rect.max.x - 8.0, rect.center().y), egui::Align2::RIGHT_CENTER, home, FontId::proportional(12.0), crate::theme::faint());
+                        // The text on the right first (a long box name gets at most 40 %), the name in the rest.
+                        let right = one_line_of(p, &home, 12.0, crate::theme::faint(), rect.width() * 0.4);
+                        let right_x = rect.max.x - 8.0 - right.size().x;
+                        let name = one_line_of(p, &it.name, 14.5, crate::theme::text(), right_x - 10.0 - (rect.min.x + 38.0));
+                        p.galley(Pos2::new(rect.min.x + 38.0, rect.center().y - name.size().y / 2.0), name, crate::theme::text());
+                        p.galley(Pos2::new(right_x, rect.center().y - right.size().y / 2.0), right, crate::theme::faint());
                         if resp.clicked() {
                             open = Some((it.path.clone(), ctrl));
                         }
@@ -285,12 +301,13 @@ pub(super) fn search_widget(ui: &mut egui::Ui, id: u64, desk: &DeskState, icons:
     } else {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (&q, fits, desk.rev, Arc::as_ptr(&apps) as usize, apps.len(), crate::apps::enabled()).hash(&mut h);
+        (&q, fits, desk.rev, Arc::as_ptr(&apps) as usize, apps.len(), crate::apps::enabled(), crate::settings_links::enabled(), crate::i18n::lang() as u8).hash(&mut h);
         let key = h.finish();
         match cache.get(&id) {
             Some((k, r)) if *k == key => r.clone(),
             _ => {
-                let r: Arc<Vec<DeskItem>> = Arc::new(crate::search::rank(crate::apps::search_pool(desk.items.values(), &apps, crate::apps::enabled(), &[]), &q, fits).into_iter().cloned().collect());
+                let settings = if crate::settings_links::enabled() { crate::settings_links::items() } else { Vec::new() };
+                let r: Arc<Vec<DeskItem>> = Arc::new(crate::search::rank(crate::apps::search_pool(desk.items.values(), &apps, crate::apps::enabled(), &settings), &q, fits).into_iter().cloned().collect());
                 cache.insert(id, (key, r.clone()));
                 r
             }
@@ -340,8 +357,8 @@ pub(super) fn search_widget(ui: &mut egui::Ui, id: u64, desk: &DeskState, icons:
                         ui.painter().rect_filled(ir.shrink(3.0), 3.0, Color32::from_gray(110));
                     }
                 }
-                let g = ui.painter().layout(e.name.clone(), FontId::proportional(13.5), crate::ink::text(), rect.width() - 40.0);
-                ui.painter().with_clip_rect(rect).galley(Pos2::new(rect.min.x + 34.0, rect.center().y - g.size().y.min(row_h) / 2.0), g, crate::ink::text());
+                let g = one_line_of(ui.painter(), &e.name, 13.5, crate::ink::text(), rect.width() - 40.0);
+                ui.painter().with_clip_rect(rect).galley(Pos2::new(rect.min.x + 34.0, rect.center().y - g.size().y / 2.0), g, crate::ink::text());
                 if resp.on_hover_text(e.path.as_str()).clicked() {
                     open = Some(e.path.clone());
                 }
@@ -354,40 +371,42 @@ pub(super) fn search_widget(ui: &mut egui::Ui, id: u64, desk: &DeskState, icons:
     let px = (20.0 * ui.ctx().pixels_per_point()).round() as u32;
     for (i, it) in results.iter().enumerate() {
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::click());
-        if resp.hovered() {
+        // The mouse takes the choice only when it moves, so the arrow keys work while it rests.
+        if resp.hovered() && ui.input(|inp| inp.pointer.delta() != Vec2::ZERO) {
             sel = i;
         }
         if i == sel {
             ui.painter().rect_filled(rect, 4.0, Color32::from_rgba_unmultiplied(60, 130, 230, 150));
         }
         let ir = Rect::from_center_size(Pos2::new(rect.min.x + 16.0, rect.center().y), Vec2::splat(20.0));
-        match icons.get(&it.path, px) {
-            Some(tex) => {
-                ui.painter().image(tex, ir, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-            }
-            None => {
-                ui.painter().rect_filled(ir.shrink(3.0), 3.0, Color32::from_gray(110));
+        if crate::settings_links::is_setting(&it.path) {
+            // A settings page has no icon of its own: a gear.
+            ui.painter().text(ir.center(), egui::Align2::CENTER_CENTER, icon::SETTINGS.to_string(), FontId::proportional(16.0), crate::ink::soft());
+        } else {
+            match icons.get(&it.path, px) {
+                Some(tex) => {
+                    ui.painter().image(tex, ir, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                }
+                None => {
+                    ui.painter().rect_filled(ir.shrink(3.0), 3.0, Color32::from_gray(110));
+                }
             }
         }
         // The letters that match what was typed are brighter and underlined.
         let base_col = if i == sel { Color32::WHITE } else { crate::ink::text() };
         let font = FontId::proportional(13.5);
         let mut job = egui::text::LayoutJob::default();
-        job.wrap.max_width = rect.width() - 40.0;
-        let (lname, lq) = (it.name.to_lowercase(), q.trim().to_lowercase());
-        // (the position is used on the original name: it must fall on letter boundaries there too)
-        let hit = if lname.len() == it.name.len() && !lq.is_empty() { lname.find(&lq).filter(|s| it.name.is_char_boundary(*s) && it.name.is_char_boundary(*s + lq.len())) } else { None };
+        let hit = crate::search::find_folded(&it.name, &q);
         let fmt = |bold: bool| egui::TextFormat { font_id: font.clone(), color: if bold { Color32::WHITE } else { base_col.linear_multiply(0.85) }, underline: if bold && i != sel { egui::Stroke::new(1.0_f32, crate::ink::soft()) } else { egui::Stroke::NONE }, ..Default::default() };
         match hit {
-            Some(s) => {
-                let e = s + lq.len();
+            Some((s, e)) => {
                 job.append(&it.name[..s], 0.0, fmt(false));
                 job.append(&it.name[s..e], 0.0, fmt(true));
                 job.append(&it.name[e..], 0.0, fmt(false));
             }
             None => job.append(&it.name, 0.0, fmt(false)),
         }
-        let text = ui.painter().layout_job(job);
+        let text = one_line(ui.painter(), job, rect.width() - 40.0);
         ui.painter().with_clip_rect(rect).galley(Pos2::new(rect.min.x + 34.0, rect.center().y - text.size().y / 2.0), text, Color32::WHITE);
         if resp.clicked() {
             open = Some(it.path.clone());
@@ -406,19 +425,23 @@ pub(super) fn search_widget(ui: &mut egui::Ui, id: u64, desk: &DeskState, icons:
 }
 
 /// The "Recent files" widget: what was opened lately (read by the helper in `recent.rs`), newest
-/// first. A click opens the file like a click on a desktop icon (on its own thread).
+/// first. A click opens the file like a click on a desktop icon (on its own thread); Ctrl + click
+/// opens its folder.
 pub(super) fn recent_widget(ui: &mut egui::Ui, data: &serde_json::Value, icons: &mut IconCache) {
     crate::recent::ask();
     let sc = widgets::text_scale(data);
     let list = crate::recent::entries();
     let folders = crate::recent::include_folders(data);
+    let types = crate::recent::Types::of(data);
     let want = crate::recent::row_count(data);
     let row_h = 26.0 * sc;
     let fits = ((ui.available_height() / row_h).floor().max(1.0)) as usize;
     let now = chrono::Local::now();
     let px = (20.0 * sc * ui.ctx().pixels_per_point()).round() as u32;
     let mut open: Option<String> = None;
-    for e in list.iter().filter(|e| folders || !e.is_dir).take(want.min(fits)) {
+    let mut any = false;
+    for e in list.iter().filter(|e| crate::recent::listed(&e.name, e.is_dir, types, folders)).take(want.min(fits)) {
+        any = true;
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::click());
         if resp.hovered() {
             ui.painter().rect_filled(rect, 4.0, crate::ink::row_hover());
@@ -435,18 +458,22 @@ pub(super) fn recent_widget(ui: &mut egui::Ui, data: &serde_json::Value, icons: 
         let p = ui.painter().with_clip_rect(rect);
         let when = p.text(Pos2::new(rect.max.x - 6.0, rect.center().y), egui::Align2::RIGHT_CENTER, crate::recent::when_text(e.when, now), FontId::proportional(11.5 * sc), crate::ink::faint());
         let room = (when.min.x - rect.min.x - 34.0 * sc - 8.0).max(30.0);
-        let g = ui.painter().layout(e.name.clone(), FontId::proportional(13.5 * sc), crate::ink::text(), room);
-        // Only the first line of a long name (it is cut at the room's edge).
-        p.galley(Pos2::new(rect.min.x + 30.0 * sc, rect.center().y - g.size().y.min(row_h) / 2.0), g, crate::ink::text());
+        let g = one_line_of(ui.painter(), &e.name, 13.5 * sc, crate::ink::text(), room);
+        p.galley(Pos2::new(rect.min.x + 30.0 * sc, rect.center().y - g.size().y / 2.0), g, crate::ink::text());
         if resp.on_hover_text(e.path.as_str()).clicked() {
             open = Some(e.path.clone());
         }
     }
-    if list.is_empty() {
+    if !any {
         ui.label(egui::RichText::new(t("Nothing opened recently")).size(13.0 * sc).color(crate::ink::faint()));
     }
     if let Some(p) = open {
-        desktop::open_item(&p);
+        // Ctrl + click: the file's folder, with the file selected.
+        if ui.input(|i| i.modifiers.ctrl) {
+            desktop::show_in_folder(&p);
+        } else {
+            desktop::open_item(&p);
+        }
     }
     // The "when" texts: once a minute is plenty.
     ui.ctx().request_repaint_after(Duration::from_secs(60));

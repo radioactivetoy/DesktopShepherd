@@ -1,16 +1,40 @@
 //! Building blocks of the Settings window: a big page title, small section headings, one rounded
 //! card per setting (icon, name, small hint, the control at the right), real on/off switches,
-//! drop-down rows, theme cards and the "Find a setting" search. Drawing only: nothing here starts
+//! drop-down rows, theme cards and the "Find a setting" box. Drawing only: nothing here starts
 //! a thread or asks for repaints (the switch animates for 0.12 s, then rests).
 
 use super::*;
 
 const SEARCH_KEY: &str = "settings-search";
-const GROUP_KEY: &str = "settings-group";
+/// The line a clicked search result wants in view (see `jump_to`).
+const JUMP_KEY: &str = "settings-jump";
 
-/// What is typed in the "Find a setting" box (lower case, trimmed; empty = not searching).
+/// What is typed in the "Find a setting" box (trimmed; empty = not searching).
 pub(super) fn query(ctx: &egui::Context) -> String {
-    ctx.data(|d| d.get_temp::<String>(egui::Id::new(SEARCH_KEY))).unwrap_or_default().trim().to_lowercase()
+    ctx.data(|d| d.get_temp::<String>(egui::Id::new(SEARCH_KEY))).unwrap_or_default().trim().to_string()
+}
+
+/// Leaves the search.
+pub(super) fn clear_query(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new(SEARCH_KEY), String::new()));
+}
+
+/// Asks the page about to be drawn to scroll to the line (or heading) called `title`; None
+/// forgets an earlier wish.
+pub(super) fn jump_to(ctx: &egui::Context, title: Option<&str>) {
+    let id = egui::Id::new(JUMP_KEY);
+    ctx.data_mut(|d| match title {
+        Some(t) => d.insert_temp(id, t.trim_end_matches([':', ' ']).to_string()),
+        None => d.remove::<String>(id),
+    });
+}
+
+fn jump_here(ui: &mut egui::Ui, title: &str, rect: Rect) {
+    let wanted = ui.data(|d| d.get_temp::<String>(egui::Id::new(JUMP_KEY)));
+    if wanted.is_some_and(|w| w == title.trim_end_matches([':', ' '])) {
+        ui.scroll_to_rect(rect, Some(egui::Align::Center));
+        jump_to(ui.ctx(), None);
+    }
 }
 
 /// The search box at the top of the side list.
@@ -24,13 +48,6 @@ pub(super) fn search_box(ui: &mut egui::Ui) {
     }
 }
 
-/// Whether a setting with these texts is shown now (always, unless a search is typed).
-pub(super) fn shown(ctx: &egui::Context, texts: &[&str]) -> bool {
-    let q = query(ctx);
-    let group = ctx.data(|d| d.get_temp::<String>(egui::Id::new(GROUP_KEY))).unwrap_or_default();
-    q.is_empty() || texts.iter().chain([&group.as_str()]).any(|t| t.to_lowercase().contains(&q))
-}
-
 /// The big title of a page.
 pub(super) fn page_title(ui: &mut egui::Ui, text: &str) {
     ui.add_space(2.0);
@@ -38,34 +55,26 @@ pub(super) fn page_title(ui: &mut egui::Ui, text: &str) {
     ui.add_space(8.0);
 }
 
-/// A short bold heading above a group of cards (hidden while searching).
+/// A short bold heading above a group of cards.
 pub(super) fn group_heading(ui: &mut egui::Ui, text: &str) {
-    if !query(ui.ctx()).is_empty() {
-        return;
-    }
     ui.add_space(12.0);
-    ui.label(egui::RichText::new(text).size(15.0).strong().color(crate::theme::strong()));
+    let r = ui.label(egui::RichText::new(text).size(15.0).strong().color(crate::theme::strong()));
+    jump_here(ui, text, r.rect);
     ui.add_space(5.0);
 }
 
-/// Names the group whose lines follow, so a search for the group ("sync") finds them; "" ends it.
-pub(super) fn search_group(ui: &egui::Ui, name: &str) {
-    ui.data_mut(|d| d.insert_temp(egui::Id::new(GROUP_KEY), name.to_string()));
-}
-
 /// A line that belongs to the one above (its value, such as the gap or grid size): no divider in
-/// between, so it reads as part of it. While searching it is an ordinary line.
+/// between, so it reads as part of it.
 pub(super) fn detail_row(ui: &mut egui::Ui, title: &str, control: impl FnOnce(&mut egui::Ui)) {
     let id = egui::Id::new("kit-detail");
-    let plain = query(ui.ctx()).is_empty(); // read first: asking inside data_mut would deadlock
-    ui.data_mut(|d| d.insert_temp(id, plain));
+    ui.data_mut(|d| d.insert_temp(id, true));
     row(ui, None, title, None, control);
     ui.data_mut(|d| d.remove::<bool>(id));
 }
 
 /// A card (a group of settings). Inside it every `row`, `toggle_row`, `choice_row`, `radio_row` and
 /// `note` is one line of the same card, separated by thin dividers; a card with nothing to show
-/// (the search hides every line) is not drawn at all. A row used outside a card makes its own.
+/// is not drawn at all. A row used outside a card makes its own.
 pub(super) fn section(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     let id = egui::Id::new("kit-lines");
     if ui.data(|d| d.get_temp::<usize>(id)).is_some() {
@@ -98,39 +107,59 @@ fn count_line(ui: &egui::Ui) -> usize {
     })
 }
 
+/// A line of a card that the caller paints itself: its area and whether it is the card's first.
+pub(super) fn card_line(ui: &mut egui::Ui, height: f32) -> (Rect, bool) {
+    let before = count_line(ui);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
+    (rect, before == 0)
+}
+
 const TEXT_X: f32 = 40.0;
 /// One width for every drop-down of the settings.
 pub(super) const COMBO_W: f32 = 260.0;
 
-/// One line of a card. `title` and `hint` are the texts (the search looks at them), `glyph` a
+/// One line of a card. `title` and `hint` are the texts, `glyph` a
 /// Segoe Fluent icon character (none: the text is simply indented, for a detail of the line
 /// above). `control` is drawn at the right edge, centred. Everything is centred on the line.
 pub(super) fn row(ui: &mut egui::Ui, glyph: Option<char>, title: &str, hint: Option<&str>, control: impl FnOnce(&mut egui::Ui)) {
-    if !shown(ui.ctx(), &[title, hint.unwrap_or("")]) {
-        return;
-    }
+    line(ui, glyph, None, title, hint, control);
+}
+
+/// A `row` with a small picture at its left instead of an icon.
+pub(super) fn picture_row(ui: &mut egui::Ui, size: Vec2, paint: impl FnOnce(&egui::Painter, Rect), title: &str, hint: Option<&str>, control: impl FnOnce(&mut egui::Ui)) {
+    line(ui, None, Some((size, Box::new(paint))), title, hint, control);
+}
+
+type Picture<'a> = (Vec2, Box<dyn FnOnce(&egui::Painter, Rect) + 'a>);
+
+fn line(ui: &mut egui::Ui, glyph: Option<char>, picture: Option<Picture>, title: &str, hint: Option<&str>, control: impl FnOnce(&mut egui::Ui)) {
     if !in_section(ui) {
-        section(ui, |ui| row(ui, glyph, title, hint, control));
+        section(ui, |ui| line(ui, glyph, picture, title, hint, control));
         return;
     }
     let before = count_line(ui);
     let w = ui.available_width();
-    let text_w = ((w - TEXT_X) * 0.62).max(160.0).min((w - TEXT_X - 8.0).max(60.0));
+    let indent = picture.as_ref().map(|p| p.0.x + 16.0).unwrap_or(TEXT_X);
+    let text_w = ((w - indent) * 0.62).max(160.0).min((w - indent - 8.0).max(60.0));
     let painter = ui.painter().clone();
     let tg = painter.layout(title.to_owned(), FontId::proportional(14.5), crate::theme::text(), text_w);
     let hg = hint.map(|h| painter.layout(h.to_owned(), FontId::proportional(12.0), crate::theme::faint(), text_w));
     let block = tg.size().y + hg.as_ref().map(|g| 3.0 + g.size().y).unwrap_or(0.0);
     let detail = ui.data(|d| d.get_temp::<bool>(egui::Id::new("kit-detail"))).unwrap_or(false);
-    let height = block.max(24.0) + if detail { 14.0 } else { 20.0 };
+    let height = block.max(picture.as_ref().map(|p| p.0.y).unwrap_or(24.0)) + if detail { 14.0 } else { 20.0 };
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, height), Sense::hover());
+    jump_here(ui, title, rect);
     if before > 0 && !detail {
         painter.hline(rect.x_range(), rect.top(), egui::Stroke::new(1.0_f32, crate::theme::line()));
     }
     if let Some(g) = glyph {
         painter.text(Pos2::new(rect.left() + 14.0, rect.center().y), egui::Align2::CENTER_CENTER, g, FontId::proportional(19.0), crate::theme::text());
     }
+    if let Some((size, paint)) = picture {
+        paint(&painter, Rect::from_min_size(Pos2::new(rect.left(), rect.center().y - size.y / 2.0), size));
+    }
     let top = rect.center().y - block / 2.0;
-    let x = rect.left() + TEXT_X;
+    let x = rect.left() + indent;
     let title_h = tg.size().y;
     painter.galley(Pos2::new(x, top), tg, crate::theme::text());
     if let Some(g) = hg {
@@ -141,12 +170,9 @@ pub(super) fn row(ui: &mut egui::Ui, glyph: Option<char>, title: &str, hint: Opt
     control(&mut child);
 }
 
-/// A small note (hidden while searching). Inside a card it is a quiet line under the row above,
+/// A small note. Inside a card it is a quiet line under the row above,
 /// lined up with the texts; outside, a plain label.
 pub(super) fn note(ui: &mut egui::Ui, text: &str, warn: bool) {
-    if !query(ui.ctx()).is_empty() {
-        return;
-    }
     let c = if warn { crate::theme::warn() } else { crate::theme::faint() };
     if !in_section(ui) {
         ui.label(egui::RichText::new(text).size(12.0).color(c));
@@ -157,6 +183,39 @@ pub(super) fn note(ui: &mut egui::Ui, text: &str, warn: bool) {
     let g = ui.painter().layout(text.to_owned(), FontId::proportional(12.0), c, (w - TEXT_X).max(60.0));
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, g.size().y + if before == 0 { 20.0 } else { 12.0 }), Sense::hover());
     ui.painter().galley(Pos2::new(rect.left() + TEXT_X, rect.center().y - g.size().y / 2.0 + if before == 0 { 0.0 } else { -2.0 }), g, c);
+}
+
+/// One result of "Find a setting": the line's name and, below, the page it is on. Returns true
+/// when clicked.
+pub(super) fn result_row(ui: &mut egui::Ui, title: &str, page: &str) -> bool {
+    let before = count_line(ui);
+    let w = ui.available_width();
+    let painter = ui.painter().clone();
+    let tg = painter.layout(title.to_owned(), FontId::proportional(14.5), crate::theme::text(), (w - 16.0).max(60.0));
+    let pg = painter.layout(format!("{page} ›"), FontId::proportional(12.0), accent_text(), (w - 16.0).max(60.0));
+    let block = tg.size().y + 3.0 + pg.size().y;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, block + 18.0), Sense::click());
+    if resp.hovered() {
+        painter.rect_filled(rect, egui::CornerRadius::same(5), crate::theme::hover());
+    }
+    if before > 0 {
+        painter.hline(rect.x_range(), rect.top(), egui::Stroke::new(1.0_f32, crate::theme::line()));
+    }
+    let top = rect.center().y - block / 2.0;
+    let title_h = tg.size().y;
+    painter.galley(Pos2::new(rect.left() + 8.0, top), tg, crate::theme::text());
+    painter.galley(Pos2::new(rect.left() + 8.0, top + title_h + 3.0), pg, accent_text());
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+/// The accent colour, dark enough to read as text on a light card.
+pub(super) fn accent_text() -> Color32 {
+    let a = accent();
+    if crate::theme::is_light() {
+        Color32::from_rgb((a.r() as f32 * 0.55) as u8, (a.g() as f32 * 0.55) as u8, (a.b() as f32 * 0.55) as u8)
+    } else {
+        a
+    }
 }
 
 fn card_frame() -> egui::Frame {
@@ -320,6 +379,13 @@ pub(super) fn look_cards_idle() {
     }
 }
 
+/// After a graphics reset: the card textures belonged to the old device, make them again.
+pub(super) fn look_cards_reset() {
+    if let Ok(mut w) = WALL_TEX.lock() {
+        *w = None;
+    }
+}
+
 /// The wallpaper textures (sharp id, blurred id, average colour of the crop), or None while the
 /// helper has not made them yet (a repaint is asked for then).
 fn look_wall(ctx: &egui::Context) -> Option<(egui::TextureId, egui::TextureId, [u8; 3])> {
@@ -359,21 +425,74 @@ fn look_wall(ctx: &egui::Context) -> Option<(egui::TextureId, egui::TextureId, [
 /// The part of the wallpaper a card shows: left, top, right, bottom as fractions.
 const CROP: (f32, f32, f32, f32) = (0.30, 0.34, 0.66, 0.70);
 
-/// The whole card is `w` wide. Picture area 0.5 of that in height.
-fn card_height(w: f32) -> f32 {
-    w * 0.52 + 36.0
+/// Room under the picture for the look's name.
+const LOOK_NAME_H: f32 = 22.0;
+/// Room between two cards, and the narrowest a card gets before a row holds one less.
+const LOOK_GAP: f32 = 6.0;
+const LOOK_MIN_W: f32 = 138.0;
+
+/// The looks to pick from: the person's own first, then the built-in ones with a button per group.
+/// `after_own` draws what belongs to a chosen look of the person's own, right under them. Looks are
+/// numbered built-in first, then the person's own. Returns the one clicked. Which group is shown is
+/// remembered per page (`id`) while the program runs.
+pub(super) fn look_gallery(ui: &mut egui::Ui, id: &str, builtin: &[crate::model::LookPreset], own: &[crate::model::LookPreset], sel: Option<usize>, default_name: Option<&str>, after_own: impl FnOnce(&mut egui::Ui)) -> Option<usize> {
+    let mut picked = None;
+    let room = ui.available_width();
+    let per_row = ((room + LOOK_GAP) / (LOOK_MIN_W + LOOK_GAP)).floor().max(1.0);
+    let w = ((room + LOOK_GAP) / per_row - LOOK_GAP).floor().clamp(80.0, 180.0);
+    let mut grid = |ui: &mut egui::Ui, cards: &[(usize, &Fence, &str, bool)]| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::splat(LOOK_GAP);
+            for (i, look, name, is_default) in cards {
+                if look_card(ui, look, name, sel == Some(*i), *is_default, w).clicked() {
+                    picked = Some(*i);
+                }
+            }
+        });
+    };
+    if !own.is_empty() {
+        group_heading(ui, t("Your looks"));
+        let cards: Vec<_> = own.iter().enumerate().map(|(k, p)| (builtin.len() + k, &p.look, p.name.as_str(), default_name == Some(p.name.as_str()))).collect();
+        grid(ui, &cards);
+        after_own(ui);
+    }
+    group_heading(ui, t("Built-in looks"));
+    let group_id = egui::Id::new(("look-group", id));
+    let mut group: usize = ui.data(|d| d.get_temp(group_id)).unwrap_or(0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(LOOK_GAP);
+        for (g, name) in std::iter::once(t("All")).chain(crate::model::LOOK_GROUPS.iter().map(|(n, _)| t(n))).enumerate() {
+            let on = g == group;
+            // (Dark letters on a light accent colour, white ones on a dark one.)
+            let a = accent();
+            let light = a.r() as u32 * 299 + a.g() as u32 * 587 + a.b() as u32 * 114 > 140_000;
+            let (fill, ink) = if on { (a, if light { Color32::BLACK } else { Color32::WHITE }) } else { (crate::theme::hover(), crate::theme::text()) };
+            if ui.add(egui::Button::new(egui::RichText::new(name).color(ink)).fill(fill).corner_radius(14.0).min_size(Vec2::new(54.0, 28.0))).clicked() {
+                group = g;
+            }
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(group_id, group));
+    let cards: Vec<_> = crate::model::looks_in_group(group)
+        .into_iter()
+        .filter_map(|i| builtin.get(i).map(|p| (i, &p.look, t(crate::model::BUILTIN_LOOK_NAMES[i]), default_name == Some(p.name.as_str()))))
+        .collect();
+    grid(ui, &cards);
+    picked
 }
 
-/// A big card that shows a box look as it really draws: the person's wallpaper (blurred as much as the
+/// A card that shows a box look as it really draws: the person's wallpaper (blurred as much as the
 /// look blurs), the tint, fade, grain, border style, raised edge, shadow, title and a few icons with
-/// names. Radio button and name below, like the theme cards. Drawing only; the pictures are made
+/// names (left out on a small card: too small to read). The look's name below. Drawing only; the pictures are made
 /// once and shared by all cards.
-pub(super) fn look_card(ui: &mut egui::Ui, look: &Fence, name: &str, selected: bool, is_default: bool, w: f32) -> egui::Response {
+fn look_card(ui: &mut egui::Ui, look: &Fence, name: &str, selected: bool, is_default: bool, w: f32) -> egui::Response {
     use crate::fence_view as fv;
-    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, card_height(w)), Sense::click());
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, w * 0.56 + LOOK_NAME_H), Sense::click());
     let p = ui.painter_at(r);
-    p.rect_filled(r, egui::CornerRadius::same(7), if resp.hovered() { crate::theme::hover() } else { crate::theme::line().linear_multiply(0.4) });
-    let pic = Rect::from_min_max(r.min + Vec2::splat(6.0), Pos2::new(r.max.x - 6.0, r.max.y - 30.0));
+    if selected || resp.hovered() {
+        p.rect_filled(r, egui::CornerRadius::same(7), crate::theme::hover());
+    }
+    let pic = Rect::from_min_max(r.min + Vec2::splat(4.0), Pos2::new(r.max.x - 4.0, r.max.y - LOOK_NAME_H));
     let wall = look_wall(ui.ctx());
     let crop = Rect::from_min_max(Pos2::new(CROP.0, CROP.1), Pos2::new(CROP.2, CROP.3));
     let round = egui::CornerRadius::same(5);
@@ -387,7 +506,7 @@ pub(super) fn look_card(ui: &mut egui::Ui, look: &Fence, name: &str, selected: b
         }
     }
     // The real drawing code of the box, at a smaller size, with the box's own settings.
-    let scale = w / 232.0 * 0.72;
+    let scale = w / 232.0 * 0.82;
     let bx = pic.shrink2(Vec2::new(12.0 * w / 232.0, 10.0 * w / 232.0));
     let mut f = look.clone();
     f.name = t("Documents").to_string();
@@ -416,9 +535,16 @@ pub(super) fn look_card(ui: &mut egui::Ui, look: &Fence, name: &str, selected: b
     if f.shadow {
         let k = (f.shadow_strength as f32 / 100.0).clamp(0.3, 2.0);
         let size = (f.shadow_size as f32 / 100.0).clamp(0.5, 3.0) * 7.0 * scale;
+        let accent = crate::app::style::accent();
+        let [r, g, b] = f.shadow_rgb([accent.r(), accent.g(), accent.b()], Some(avg));
+        let (dx, dy) = crate::shadow::direction(f.shadow_dir);
+        // (Plain see-through colour: egui's own mixing makes a weak bright colour far too strong.)
+        let a = ((14.0 * k) as u8).max(3);
+        let weak = |v: u8| (v as u32 * a as u32 / 255) as u8;
+        let colour = Color32::from_rgba_premultiplied(weak(r), weak(g), weak(b), a);
         for i in 0..6 {
             let t = i as f32 / 6.0;
-            p.rect_filled(bx.translate(Vec2::new(0.0, size * 0.35)).expand(size * (1.0 - t)), egui::CornerRadius::same(((size * (1.0 - t)) + 6.0) as u8), Color32::from_black_alpha(((14.0 * k) as u8).max(3)));
+            p.rect_filled(bx.translate(Vec2::new(dx, dy) * size * 0.35).expand(size * (1.0 - t)), egui::CornerRadius::same(((size * (1.0 - t)) + 6.0) as u8), colour);
         }
     }
     // The wallpaper behind the box: sharp, softened as much as the look's Blur says (acrylic = fully).
@@ -445,31 +571,32 @@ pub(super) fn look_card(ui: &mut egui::Ui, look: &Fence, name: &str, selected: b
     crate::ink::set(body_ink);
     let style = fv::text_style(&f);
     let cell_w = (a.content.width() / 3.0).max(1.0);
-    let icon = (f.icon_size as f32 * scale).min(cell_w * 0.62).min(a.content.height() * 0.5).max(10.0);
+    let icon = (f.icon_size as f32 * scale).min(cell_w * 0.62).min(a.content.height() * 0.62).max(10.0);
     let clip = p.with_clip_rect(a.content);
+    let c = |x: Color32| fv::tinted(x, style.icon_tint);
     for (n, label) in [t("Photos"), t("Report"), t("Music")].into_iter().enumerate() {
         let cx = a.content.min.x + cell_w * (n as f32 + 0.5);
         let ic = Rect::from_center_size(Pos2::new(cx, a.content.min.y + 3.0 * scale + icon / 2.0), Vec2::splat(icon));
         match n {
             0 => {
-                clip.rect_filled(ic.shrink(icon * 0.06), egui::CornerRadius::same(3), Color32::from_rgb(86, 160, 214));
-                clip.rect_filled(Rect::from_min_max(Pos2::new(ic.min.x + icon * 0.06, ic.center().y + icon * 0.12), ic.max - Vec2::splat(icon * 0.06)), egui::CornerRadius { sw: 3, se: 3, nw: 0, ne: 0 }, Color32::from_rgb(70, 150, 96));
-                clip.circle_filled(Pos2::new(ic.min.x + icon * 0.68, ic.min.y + icon * 0.3), icon * 0.1, Color32::from_rgb(250, 224, 120));
+                clip.rect_filled(ic.shrink(icon * 0.06), egui::CornerRadius::same(3), c(Color32::from_rgb(86, 160, 214)));
+                clip.rect_filled(Rect::from_min_max(Pos2::new(ic.min.x + icon * 0.06, ic.center().y + icon * 0.12), ic.max - Vec2::splat(icon * 0.06)), egui::CornerRadius { sw: 3, se: 3, nw: 0, ne: 0 }, c(Color32::from_rgb(70, 150, 96)));
+                clip.circle_filled(Pos2::new(ic.min.x + icon * 0.68, ic.min.y + icon * 0.3), icon * 0.1, c(Color32::from_rgb(250, 224, 120)));
             }
             1 => {
                 let pg = Rect::from_center_size(ic.center(), Vec2::new(icon * 0.7, icon * 0.92));
-                clip.rect_filled(pg, egui::CornerRadius::same(2), Color32::from_gray(238));
+                clip.rect_filled(pg, egui::CornerRadius::same(2), c(Color32::from_gray(238)));
                 for l in 0..3 {
                     let y = pg.min.y + pg.height() * (0.3 + l as f32 * 0.2);
-                    clip.line_segment([Pos2::new(pg.min.x + pg.width() * 0.18, y), Pos2::new(pg.max.x - pg.width() * 0.18, y)], egui::Stroke::new(1.2_f32, Color32::from_rgb(120, 140, 190)));
+                    clip.line_segment([Pos2::new(pg.min.x + pg.width() * 0.18, y), Pos2::new(pg.max.x - pg.width() * 0.18, y)], egui::Stroke::new(1.2_f32, c(Color32::from_rgb(120, 140, 190))));
                 }
             }
             _ => {
-                clip.rect_filled(Rect::from_min_max(Pos2::new(ic.min.x, ic.min.y + icon * 0.18), ic.max - Vec2::new(0.0, icon * 0.06)), egui::CornerRadius::same(3), Color32::from_rgb(232, 190, 80));
-                clip.rect_filled(Rect::from_min_size(Pos2::new(ic.min.x, ic.min.y + icon * 0.06), Vec2::new(icon * 0.42, icon * 0.2)), egui::CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, Color32::from_rgb(214, 166, 60));
+                clip.rect_filled(Rect::from_min_max(Pos2::new(ic.min.x, ic.min.y + icon * 0.18), ic.max - Vec2::new(0.0, icon * 0.06)), egui::CornerRadius::same(3), c(Color32::from_rgb(232, 190, 80)));
+                clip.rect_filled(Rect::from_min_size(Pos2::new(ic.min.x, ic.min.y + icon * 0.06), Vec2::new(icon * 0.42, icon * 0.2)), egui::CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, c(Color32::from_rgb(214, 166, 60)));
             }
         }
-        if style.captions {
+        if style.captions && w > 170.0 {
             let font = egui::FontId::new((style.size * scale).max(7.0), style.family.clone());
             let g = fv::caption_galley(&clip, label, cell_w - 2.0, font, 1, true);
             let pos = Pos2::new(cx, ic.max.y + 2.0 * scale);
@@ -479,29 +606,66 @@ pub(super) fn look_card(ui: &mut egui::Ui, look: &Fence, name: &str, selected: b
             clip.galley_with_override_text_color(pos, g, style.color.gamma_multiply(style.name_alpha));
         }
     }
-    // Radio and name, like the theme cards; "Default" pill on the right.
-    let radio = Pos2::new(r.min.x + 16.0, r.max.y - 15.0);
-    p.circle_stroke(radio, 7.0, egui::Stroke::new(1.5_f32, if selected { accent() } else { crate::theme::soft() }));
-    if selected {
-        p.circle_filled(radio, 4.0, accent());
-    }
-    let name_w = r.width() - 44.0 - if is_default { 52.0 } else { 0.0 };
     // One line: a name that does not fit ends with "…" (the whole name is in the tooltip).
-    let mut job = egui::text::LayoutJob::simple(name.to_string(), FontId::proportional(13.0), crate::theme::text(), name_w.max(40.0));
+    let shown = if is_default { format!("{name} ({})", t("default")) } else { name.to_string() };
+    let ink = if selected { crate::theme::strong() } else { crate::theme::text() };
+    let mut job = egui::text::LayoutJob::simple(shown, FontId::proportional(12.5), ink, r.width() - 8.0);
     job.wrap.max_rows = 1;
     job.wrap.break_anywhere = true;
     job.wrap.overflow_character = Some('…');
     let g = p.layout_job(job);
-    p.galley(Pos2::new(r.min.x + 30.0, radio.y - g.size().y.min(16.0) / 2.0 - 1.0), g, crate::theme::text());
-    if is_default {
-        let g = p.layout_no_wrap(t("Default").to_string(), FontId::proportional(10.0), Color32::WHITE);
-        let pw = g.size().x + 12.0;
-        let pill = Rect::from_min_size(Pos2::new(r.max.x - pw - 8.0, radio.y - 8.0), Vec2::new(pw, 16.0));
-        p.rect_filled(pill, egui::CornerRadius::same(8), accent());
-        p.galley(Pos2::new(pill.center().x - g.size().x / 2.0, pill.center().y - g.size().y / 2.0), g, Color32::WHITE);
-    }
+    p.galley(Pos2::new(r.center().x - g.size().x / 2.0, r.max.y - LOOK_NAME_H + 2.0), g, ink);
     if selected {
         p.rect_stroke(r, egui::CornerRadius::same(7), egui::Stroke::new(2.0_f32, accent()), egui::StrokeKind::Inside);
     }
     resp.on_hover_text(name)
+}
+
+// ---- Lines of the Personalize window (same cards; no icon column, not touched by "Find a setting") ---
+
+/// One line of a card: texts at the left, a control `control_w` wide at the right; in a window too
+/// narrow for both the control goes under the texts, so nothing overlaps. Returns the line's place.
+pub(super) fn fit_row(ui: &mut egui::Ui, title: &str, hint: Option<&str>, control_w: f32, control: impl FnOnce(&mut egui::Ui)) -> Rect {
+    let before = count_line(ui);
+    let w = ui.available_width();
+    let painter = ui.painter().clone();
+    let one_line = painter.layout_no_wrap(title.to_owned(), FontId::proportional(14.5), crate::theme::text()).size().x;
+    let room = w - control_w - 16.0;
+    let beside = room >= one_line.min(190.0);
+    let text_w = if beside { room } else { w };
+    let tg = painter.layout(title.to_owned(), FontId::proportional(14.5), crate::theme::text(), text_w);
+    let hg = hint.map(|h| painter.layout(h.to_owned(), FontId::proportional(12.0), crate::theme::faint(), text_w));
+    let block = tg.size().y + hg.as_ref().map(|g| 3.0 + g.size().y).unwrap_or(0.0);
+    let height = if beside { block.max(24.0) + 20.0 } else { block + 20.0 + 32.0 };
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, height), Sense::hover());
+    if before > 0 {
+        painter.hline(rect.x_range(), rect.top(), egui::Stroke::new(1.0_f32, crate::theme::line()));
+    }
+    let top = if beside { rect.center().y - block / 2.0 } else { rect.top() + 10.0 };
+    let title_h = tg.size().y;
+    painter.galley(Pos2::new(rect.left(), top), tg, crate::theme::text());
+    if let Some(g) = hg {
+        painter.galley(Pos2::new(rect.left(), top + title_h + 3.0), g, crate::theme::faint());
+    }
+    let area = if beside {
+        egui::Rect::from_min_max(Pos2::new(rect.right() - control_w, rect.top()), rect.right_bottom())
+    } else {
+        egui::Rect::from_min_max(Pos2::new(rect.left(), top + block + 4.0), rect.right_bottom())
+    };
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    control(&mut child);
+    rect
+}
+
+/// A line of a card with any content, wrapping at the card's width.
+pub(super) fn block_row(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
+    if count_line(ui) > 0 {
+        ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), egui::Stroke::new(1.0_f32, crate::theme::line()));
+    }
+    ui.add_space(9.0);
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+        ui.horizontal_wrapped(add);
+    });
+    ui.add_space(9.0);
 }

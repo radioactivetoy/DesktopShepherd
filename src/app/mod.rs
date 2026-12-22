@@ -27,19 +27,34 @@ mod layout_plan;
 mod menus;
 mod nav;
 mod actions;
+mod backup_list;
 mod boxes;
 mod tick;
 mod fence_logic;
+mod roll;
 mod fence_window;
 use fence_window::fence_window;
 mod file_actions;
+mod gallery;
 mod personalize;
 mod rename;
 mod search_ui;
+mod settings_find;
 mod settings_pages;
+#[cfg(windows)]
+mod shortcuts_ui;
 mod style;
 mod toasts;
 mod ui_kit;
+#[cfg(test)]
+pub(crate) fn colour_names() -> Vec<&'static str> {
+    personalize::colour_names()
+}
+
+#[cfg(test)]
+pub(crate) fn widget_abouts() -> Vec<&'static str> {
+    gallery::abouts()
+}
 
 /// Ids of the program's own panel windows (box ids are small numbers, so these count down from the top).
 #[allow(dead_code)]
@@ -62,25 +77,27 @@ pub(crate) mod panel_ids {
     pub const UPDATES_ASK_PANEL: u64 = u64::MAX - 8;
     /// The note toast.
     pub const NOTE_PANEL: u64 = u64::MAX - 9;
+    /// The "Add a widget" gallery.
+    pub const GALLERY_PANEL: u64 = u64::MAX - 10;
 
     #[cfg(test)]
     mod tests {
         #[test]
         fn ids_are_distinct() {
             use super::*;
-            let ids = [MENU_PANEL, SETTINGS_PANEL, SEARCH_PANEL, RENAME_PANEL, PERSONALIZE_PANEL, UNDO_PANEL, UPDATE_PANEL, UPDATES_ASK_PANEL, NOTE_PANEL];
+            let ids = [MENU_PANEL, SETTINGS_PANEL, SEARCH_PANEL, RENAME_PANEL, PERSONALIZE_PANEL, UNDO_PANEL, UPDATE_PANEL, UPDATES_ASK_PANEL, NOTE_PANEL, GALLERY_PANEL];
             let set: std::collections::HashSet<u64> = ids.iter().copied().collect();
             assert_eq!(set.len(), ids.len());
         }
     }
 }
 
+mod lookfile;
 use layout_plan::{bind_to_monitor, dedupe_items, default_layout, sanitize};
 use nav::nav_list;
 /// The saved looks, the default look and its name (what Personalize's Cancel puts back).
 type LookSnapshot = (Vec<crate::model::LookPreset>, Option<Box<Fence>>, Option<String>);
 
-use menus::{check_row, color_row, corner_toggles, effect_options, header_options, heading, hint, icon_options, pick_row, LABEL_W, sep, slider_row};
 pub(crate) use panel_ids::*;
 pub use style::{accent, TrayCmd};
 use style::{icon, make_tray, refresh_accent, setup_style};
@@ -88,23 +105,24 @@ use fence_logic::{drop_items_decision, typed_command, DropDecision, TypedCmd};
 use rename::{rename_in_place, RenameState};
 use search_ui::{recent_widget, search_widget, SearchCache, SearchState};
 use settings_pages::rules_editor;
+#[cfg(test)]
+pub(crate) use settings_find::search_keys;
 
 const SAVE_DELAY: Duration = Duration::from_millis(1500);
+/// After a save that failed (disk full, file held by another program), the next try.
+const SAVE_RETRY: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Page {
-    Boxes,
-    Layout,
     General,
+    Boxes,
+    Behaviour,
+    Icons,
+    Search,
     Appearance,
-    Desktop,
     Monitors,
-    AutoTabs,
-    Computer,
-    Sync,
-    Updates,
-    Backups,
-    Broken,
+    Rules,
+    Backup,
 }
 
 enum Act {
@@ -124,7 +142,7 @@ enum Act {
     NewShortcut { folder: bool, in_box: u64 },
     /// Build Windows' right-click menu for an icon ahead (the mouse rests on it, or the right
     /// button went down), so it opens at once.
-    PrepareMenu { from: u64, path: String },
+    PrepareMenu { from: u64, path: String, extended: bool },
     /// Files dropped onto a program's icon: that program opens them.
     OpenWith { program: String, paths: Vec<String> },
     /// Files dropped on the Recycle Bin: to the Recycle Bin (can be undone).
@@ -135,9 +153,13 @@ enum Act {
     Browse { id: u64, to: Option<String> },
     /// Undo the last file operation (Ctrl+Z, box menu > Undo).
     Undo,
+    /// Do again what Undo reversed (Ctrl+Y, box menu > Redo).
+    Redo,
     MoveToNewFence { path: String },
     NewFence { auto: bool },
     NewWidget(&'static str),
+    /// "Widget…": open the gallery to pick one (it takes the waiting `new_place`).
+    OpenGallery,
     DeleteFence(u64),
     /// Box menu > Group with...: box `join` joins `keep`'s group (a new one if `keep` has none).
     GroupWith { keep: u64, join: u64 },
@@ -151,12 +173,16 @@ enum Act {
     RestoreBackup(PathBuf),
     /// Give every box the look of this one (Personalize > Apply this look to all boxes).
     ApplyLookToAll(u64),
+    /// Box menu > Paste look: the copied look, on this box.
+    PasteLook(u64),
     /// Open the Personalize window for this box.
     Personalize(u64),
     /// Open the settings window of this widget box on its "Widget settings" tab.
     WidgetSettings(u64),
     /// Bring back a deleted box (by its id, looked up in `deleted` when the command runs).
     RestoreDeleted(u64),
+    /// A To-do box took tasks off its list: offer "Undo".
+    TasksRemoved(u64, widgets::RemovedTasks),
     /// Save the layout to a file / load one (Settings > Layout).
     ExportLayout,
     ImportLayout,
@@ -170,7 +196,7 @@ enum Act {
     RefreshWatched,
     /// Right-click on an item: Windows' own menu (and the other selected items with it), with
     /// DesktopShepherd' entries on top, shown by a helper process.
-    ItemMenu { from: u64, path: String },
+    ItemMenu { from: u64, path: String, extended: bool },
     /// An icon renamed in place (F2): its path and the new name.
     RenameItem { path: String, name: String },
     Quit,
@@ -201,7 +227,7 @@ struct UiState {
     /// are over in their own box: dropping there puts them into it.
     drag_into: Option<Spot>,
     /// The icon the mouse rests on: path, since when, and whether its menu was prepared.
-    menu_hover: Option<(String, Instant, bool)>,
+    menu_hover: Option<(String, Instant, Option<bool>)>,
     /// Ctrl + wheel movement not yet turned into an icon size step (less than one click).
     zoom_wheel: f32,
     /// Selection rectangle in progress: box id and where it started (window points).
@@ -216,6 +242,14 @@ struct UiState {
     icon_rename: Option<IconRename>,
     confirm_delete: Option<u64>,
     hover_open: HashSet<u64>,
+    /// Rolled-up boxes waiting out the short pause before they open: since when.
+    hover_since: HashMap<u64, Instant>,
+    /// Each box's roll-up / opening: where it is heading and how far it is.
+    rolls: HashMap<u64, roll::Roll>,
+    /// The "Animate boxes when they open and roll up" setting.
+    animate: bool,
+    /// The height the box being drawn shows, when less than its window's (for the glass).
+    drawn_height: Option<f32>,
     menu: Option<OpenMenu>,
     /// Boxes whose window corners Windows already rounds, with the radius asked for.
     rounded: HashMap<u64, i32>,
@@ -280,6 +314,8 @@ struct UiState {
     /// Each box's icons as last drawn (paths, in order), how many fit in a row and where each one sits, for the arrow
     /// keys and Ctrl+A.
     grid_order: HashMap<u64, (Vec<String>, usize, Vec<Rect>)>,
+    /// The look taken with "Copy look" in a box menu, until the program closes.
+    copied_look: Option<Box<Fence>>,
     /// Commands for box windows from elsewhere (menus, monitor changes): box id, command.
     box_cmds: Vec<(u64, ViewportCommand)>,
     /// Boxes whose next position update comes from a move or resize by the person.
@@ -336,7 +372,7 @@ impl InkCache {
 type MoveTargets = Arc<Vec<(u64, String, Vec<String>)>>;
 /// What the box windows were shown or hidden for: page, all hidden, each box's (id, page, away).
 type ShownFor = (u32, bool, Vec<(u64, u32, bool)>);
-/// A broken shortcut found in Settings > Broken shortcuts: its path and name.
+/// A broken shortcut found in Settings > Desktop icons > Broken shortcuts: its path and name.
 type BrokenShortcut = (String, String);
 
 pub struct DeskApp {
@@ -365,9 +401,11 @@ pub struct DeskApp {
     screenshot: bool,
     tray_cmds: Arc<Mutex<Vec<TrayCmd>>>,
     #[cfg(windows)]
-    _tray: Option<tray_icon::TrayIcon>,
+    tray: Option<style::Tray>,
     icons_hidden: bool,
     backups: Vec<PathBuf>,
+    /// When the last automatic backup was made or looked at (so a save doesn't list the folder).
+    backup_checked: Option<std::time::SystemTime>,
     /// Displays, ordered by role (main first), and a flag the watcher sets when they change.
     monitors: Vec<desktop::Monitor>,
     monitors_shared: Arc<Mutex<Vec<desktop::Monitor>>>,
@@ -379,6 +417,8 @@ pub struct DeskApp {
     panel_force: bool,
     /// Bring the settings window to the front on its next pass (tray "Open" while it's open).
     focus_settings: bool,
+    /// The "Add a widget" gallery, while it is open.
+    gallery: Option<gallery::Gallery>,
     /// The box whose Personalize window is open, and whether to bring that window forward.
     personalize: Option<u64>,
     focus_personalize: bool,
@@ -391,6 +431,12 @@ pub struct DeskApp {
     /// Widget settings the Personalize window changed (Cancel undoes only these, not what was
     /// typed into the widget meanwhile, like a note's text).
     personalize_touched: HashSet<String>,
+    /// The name of a look just loaded from a file, for the Looks page to show as picked.
+    loaded_look: Option<String>,
+    /// "Apply this look to all boxes…" was clicked once and waits for the second click.
+    personalize_ask_all: bool,
+    /// Every box's look as it was before it was given to all boxes (empty = it wasn't), for Cancel.
+    personalize_before_all: Vec<(u64, Fence)>,
     /// Shared data changed (files, icons, layout, selection): every box draws on the next pass.
     /// Otherwise a DirectX box draws only for its own reasons (see `HostSystem::frame`).
     redraw_all: bool,
@@ -423,17 +469,17 @@ pub struct DeskApp {
     /// The icon whose Windows menu was asked for (box, path): DesktopShepherd's own menu opens for it
     /// if the menu helper does not answer.
     menu_fallback: Option<(u64, String)>,
-    /// The quick-search shortcut registered with Windows (index into SEARCH_HOTKEYS) and
+    /// The quick-search shortcut registered with Windows (modifiers and key; None = register again) and
     /// whether Windows accepted it.
-    hotkey_applied: usize,
+    hotkey_applied: Option<(u32, u32)>,
     hotkey_ok: bool,
     /// The hide/show shortcut registered (index), whether Windows accepted it, and whether the
     /// boxes are hidden right now.
-    hide_hotkey_applied: usize,
+    hide_hotkey_applied: Option<(u32, u32)>,
     hide_hotkey_ok: bool,
-    /// Quick Reveal: the shortcut registered (index) and accepted, and since when the boxes are
+    /// Quick Reveal: the shortcut registered (modifiers and key) and accepted, and since when the boxes are
     /// above the windows (None = normal).
-    reveal_hotkey_applied: usize,
+    reveal_hotkey_applied: Option<(u32, u32)>,
     reveal_hotkey_ok: bool,
     revealed: Option<Instant>,
     group_redraw_at: Option<Instant>,
@@ -470,6 +516,8 @@ pub struct DeskApp {
     occluded: HashSet<u64>,
     /// Deleted boxes (for Undo) and when they were deleted.
     deleted: Vec<(Fence, Instant)>,
+    /// Tasks taken off To-do lists (for Undo): the box, the tasks and when.
+    removed_tasks: Vec<(u64, widgets::RemovedTasks, Instant)>,
     /// A layout file chosen in "Import layout…", waiting to be loaded.
     picked_layout: Arc<Mutex<Option<String>>>,
     /// Box shortcuts registered now (numbers 1..9 = Ctrl+Alt+F2..F10).
@@ -489,6 +537,8 @@ pub struct DeskApp {
     sync_check_at: Instant,
     /// The next RestoreBackup comes from the OneDrive copy: keep this PC's agenda links.
     restoring_sync: bool,
+    /// Keeps a layout just loaded from OneDrive from being sent straight back.
+    sync_echo: tick::SyncEcho,
     /// The whole layout was replaced this pass (backup, import, OneDrive): boxes keep their pages.
     layout_replaced: bool,
     /// A short message at the bottom of the main monitor (e.g. a refused rename), with its start time.
@@ -755,13 +805,14 @@ impl DeskApp {
             dirty_at: None,
             persist,
             manager_open: !persist || first_run || layout.fences.is_empty(),
-            page: if persist { Page::Boxes } else { Page::Layout },
+            page: if persist { Page::Boxes } else { Page::Monitors },
             screenshot: screenshot.is_some(),
             tray_cmds,
             #[cfg(windows)]
-            _tray: tray,
+            tray,
             icons_hidden: icons_hidden_early,
             backups: storage::list_backups(),
+            backup_checked: storage::last_auto_backup(),
             monitors: monitors_now,
             monitors_shared,
             monitors_changed,
@@ -769,12 +820,16 @@ impl DeskApp {
             hosts,
             panel_force: true,
             focus_settings: false,
+            gallery: None,
             personalize: None,
             focus_personalize: false,
-            personalize_tab: personalize::PTab::Colour,
+            personalize_tab: personalize::PTab::Looks,
             personalize_before: None,
             personalize_before_looks: None,
             personalize_touched: HashSet::new(),
+            loaded_look: None,
+            personalize_ask_all: false,
+            personalize_before_all: Vec::new(),
             redraw_all: true,
             icon_sizes: Vec::new(),
             cfg_fp: None,
@@ -789,11 +844,11 @@ impl DeskApp {
             picked_folder: Arc::new(Mutex::new(None)),
             tear: None,
             pasted: Arc::new(Mutex::new(Vec::new())),
-            hotkey_applied: usize::MAX,
+            hotkey_applied: None,
             hotkey_ok: true,
-            hide_hotkey_applied: usize::MAX,
+            hide_hotkey_applied: None,
             hide_hotkey_ok: true,
-            reveal_hotkey_applied: usize::MAX,
+            reveal_hotkey_applied: None,
             reveal_hotkey_ok: true,
             revealed: None,
             group_redraw_at: None,
@@ -813,6 +868,7 @@ impl DeskApp {
             covered_count: 0,
             occluded: HashSet::new(),
             deleted: Vec::new(),
+            removed_tasks: Vec::new(),
             picked_layout: Arc::new(Mutex::new(None)),
             box_hotkeys_applied: None,
             pending_checked: false,
@@ -823,6 +879,7 @@ impl DeskApp {
             sync_seen: None,
             sync_check_at: Instant::now() - Duration::from_secs(60),
             restoring_sync: false,
+            sync_echo: Default::default(),
             layout_replaced: false,
             note: None,
             pending_rename: None,
@@ -909,9 +966,22 @@ impl DeskApp {
         }
         if let Err(e) = storage::save(&self.layout) {
             storage::log_line(&format!("save failed: {e}"));
+            // Still unsaved: try again in a while (not at once: the reason may last).
+            self.dirty_at = Some(Instant::now() + SAVE_RETRY);
+            #[cfg(windows)]
+            crate::runloop::wake_after(SAVE_RETRY + SAVE_DELAY);
+        } else if storage::backup_due(self.backup_checked, std::time::SystemTime::now()) {
+            // Backups at start only would leave a PC that is never restarted with old ones.
+            self.backup_checked = Some(std::time::SystemTime::now());
+            storage::backup_now(&self.layout);
+            self.backups = storage::list_backups();
         }
         if self.layout.settings.sync_onedrive {
-            self.sync_seen = storage::write_sync(&self.layout);
+            // (Only a layout that came from OneDrive needs comparing.)
+            let share = !self.sync_echo.active() || self.sync_echo.share(storage::sync_fingerprint(&self.layout));
+            if share {
+                self.sync_seen = storage::write_sync(&self.layout);
+            }
         }
     }
 
@@ -936,8 +1006,7 @@ impl DeskApp {
     /// Where a new box goes: the rectangle just drawn, or next to where the person right-clicked
     /// (box menu / desktop menu), else a free spot near the top-left of the main monitor.
     fn new_fence_rect(&mut self, size: [f32; 2]) -> [f32; 4] {
-        let place = self.ui.new_place.take().filter(|(_, t)| t.elapsed() < Duration::from_secs(120)).map(|(p, _)| p);
-        match place {
+        match fresh_place(self.ui.new_place.take()) {
             Some(NewPlace::Rect(r)) if r.width() >= 120.0 && r.height() >= 60.0 => [r.min.x, r.min.y, r.width(), r.height()],
             Some(NewPlace::Rect(r)) => self.rect_at(r.min, size),
             Some(NewPlace::At(p)) => self.rect_at(p, size),
@@ -981,12 +1050,14 @@ impl DeskApp {
                 Act::MoveToNewFence { path } => self.act_move_to_new_box(path),
                 Act::NewFence { auto } => self.act_new_box(auto),
                 Act::NewWidget(kind) => self.act_new_widget(kind),
+                Act::OpenGallery => self.open_gallery(),
                 Act::DeleteFence(id) => self.act_delete_box(id),
                 Act::GroupWith { keep, join } => self.act_group_with(keep, join),
                 Act::Ungroup(id) => self.act_ungroup(id),
                 Act::TearOut(id) => self.act_tear_out(id),
                 Act::GroupSelect(id) => self.act_group_select(id),
                 Act::RestoreDeleted(id) => self.act_restore_deleted(id),
+                Act::TasksRemoved(id, tasks) => self.act_tasks_removed(id, tasks),
                 Act::ExportLayout => self.act_export_layout(),
                 Act::ImportLayout => self.act_import_layout(),
                 Act::OpenManager => self.manager_open = true,
@@ -1001,19 +1072,23 @@ impl DeskApp {
                     self.mark_dirty();
                 }
                 Act::RestoreBackup(p) => self.act_restore_backup(p),
-                Act::ItemMenu { from, path } => self.act_item_menu(from, path),
+                Act::ItemMenu { from, path, extended } => self.act_item_menu(from, path, extended),
                 Act::PasteHere { into, shortcut } => self.paste_files(Some(into), shortcut),
                 Act::Browse { id, to } => self.act_browse(id, to),
                 Act::Undo => self.undo_last(),
+                Act::Redo => self.redo_last(),
                 Act::RecycleFiles(paths) => self.act_recycle(paths),
                 Act::OpenWith { program, paths } => self.act_open_with(program, paths),
-                Act::PrepareMenu { from, path } => self.act_prepare_menu(from, path),
+                Act::PrepareMenu { from, path, extended } => self.act_prepare_menu(from, path, extended),
                 Act::NewFolderBox => self.act_new_folder_box(false),
                 Act::NewSmartBox => self.act_new_folder_box(true),
                 Act::RefreshWatched => self.refresh_watched_paths(),
                 Act::Personalize(id) => {
+                    // A window already open (for another box) keeps its page.
+                    if self.personalize.is_none() {
+                        self.personalize_tab = personalize::PTab::Looks;
+                    }
                     self.personalize = Some(id);
-                    self.personalize_tab = personalize::PTab::Colour;
                     self.focus_personalize = true;
                 }
                 Act::SetBoxHotkey(id, n) => self.act_set_box_hotkey(id, n),
@@ -1023,6 +1098,7 @@ impl DeskApp {
                     self.focus_personalize = true;
                 }
                 Act::ApplyLookToAll(id) => self.act_apply_look_to_all(id),
+                Act::PasteLook(id) => self.act_paste_look(id),
                 Act::Quit => {
                     self.save_now();
                     // Ends the run loop cleanly (exit code 0: the supervisor stops too).
@@ -1055,6 +1131,7 @@ impl DeskApp {
         self.schedule_update_check();
         self.check_onedrive_sync();
         self.take_picked_layout();
+        self.take_look_file();
         self.handle_new_box_requests();
         // The box settings the shortcut, icon size and font lists come from: those lists are only
         // worked out again when this fingerprint changes.
@@ -1101,6 +1178,16 @@ impl DeskApp {
             #[cfg(windows)]
             if let Some(h) = self.hosts.as_mut() {
                 h.close_panel(PERSONALIZE_PANEL);
+            }
+        }
+
+        // ---- "Add a widget" gallery
+        if self.gallery.is_some() {
+            self.show_gallery();
+        } else {
+            #[cfg(windows)]
+            if let Some(h) = self.hosts.as_mut() {
+                h.close_panel(GALLERY_PANEL);
             }
         }
 
@@ -1206,6 +1293,11 @@ pub enum MenuTarget {
     Create,
 }
 
+/// The waiting place for a new box, unless it was decided so long ago that it no longer counts.
+fn fresh_place(waiting: Option<(NewPlace, Instant)>) -> Option<NewPlace> {
+    waiting.filter(|(_, t)| t.elapsed() < Duration::from_secs(120)).map(|(p, _)| p)
+}
+
 /// Where a new box should go (see `DeskApp::new_fence_rect`).
 #[derive(Clone, Copy, Debug)]
 pub enum NewPlace {
@@ -1217,8 +1309,8 @@ pub enum NewPlace {
 pub enum MenuPage {
     Main,
     View,
+    /// "Sort and group".
     Sort,
-    Group,
     New,
     MoveTo,
     GroupWith,
@@ -1227,6 +1319,10 @@ pub enum MenuPage {
     Shortcut,
     /// Sound output devices (media boxes).
     Output,
+    /// The box's less used entries.
+    More,
+    /// A new folder or shortcut (under "New").
+    Desktop,
 }
 
 pub struct OpenMenu {
@@ -1238,6 +1334,12 @@ pub struct OpenMenu {
     frames: u32,
     was_focused: bool,
     rounded: bool,
+    /// Its contents don't fit on the screen: it scrolls.
+    tall: bool,
+    /// The page drawn last, to start a new one at its top.
+    shown_page: MenuPage,
+    /// The keyboard's highlight.
+    nav: menus::MenuNav,
 }
 
 impl OpenMenu {
@@ -1246,7 +1348,7 @@ impl OpenMenu {
 
     /// A menu for `target` on its main page, opened at `at` (screen points) with a first `size`.
     fn new(target: MenuTarget, at: Pos2, size: Vec2) -> Self {
-        OpenMenu { target, page: MenuPage::Main, at, size, frames: 0, was_focused: false, rounded: false }
+        OpenMenu { target, page: MenuPage::Main, at, size, frames: 0, was_focused: false, rounded: false, tall: false, shown_page: MenuPage::Main, nav: Default::default() }
     }
 }
 

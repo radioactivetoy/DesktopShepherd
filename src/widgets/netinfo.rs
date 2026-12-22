@@ -12,7 +12,12 @@ struct NetInfo {
     public: Option<String>,
     /// When the public address was last asked for, and for which local address.
     public_at: Option<(std::time::Instant, String)>,
+    /// Asking for it failed: since when, and when it is tried again.
+    trouble: Option<Trouble>,
 }
+
+/// How long after a failed lookup of the internet address the next one is tried.
+const PUBLIC_RETRY: Duration = Duration::from_secs(5 * 60);
 
 static NETINFO: std::sync::Mutex<Option<NetInfo>> = std::sync::Mutex::new(None);
 /// Reads the connection every 30 s on one long-lived thread while a system monitor shows it.
@@ -88,20 +93,26 @@ fn read_netinfo() {
         *g = wifi;
     }
     let prev = NETINFO.lock().ok().and_then(|g| g.clone()).unwrap_or_default();
-    let mut info = NetInfo { name, local: local.clone(), public: prev.public.clone(), public_at: prev.public_at.clone() };
+    let mut info = NetInfo { name, local: local.clone(), public: prev.public.clone(), public_at: prev.public_at.clone(), trouble: prev.trouble };
     let want = PUBLIC_IP_WANTED.load(std::sync::atomic::Ordering::Relaxed);
     if !want || local.is_empty() {
         info.public = None;
         info.public_at = None;
+        info.trouble = None;
     } else {
         let due = match &prev.public_at {
             // A failed lookup (no address kept) is tried again after 5 minutes, not 30.
-            Some((at, for_local)) => *for_local != local || at.elapsed() >= Duration::from_secs(if prev.public.is_some() { 30 * 60 } else { 5 * 60 }),
+            Some((at, for_local)) => *for_local != local || at.elapsed() >= if prev.trouble.is_none() { Duration::from_secs(30 * 60) } else { PUBLIC_RETRY },
             None => true,
         };
         if due {
-            let got = crate::net::get_text("https://api.ipify.org").ok().map(|s| s.trim().to_string()).filter(|s| s.len() <= 45 && s.chars().all(|c| c.is_ascii_hexdigit() || c == '.' || c == ':'));
-            info.public = got;
+            let answer = crate::net::fetch("https://api.ipify.org", 1024, Duration::from_secs(60), false);
+            let offline = answer.as_ref().is_err_and(|e| e.offline());
+            let got = answer.ok().map(|b| String::from_utf8_lossy(&b).trim().to_string()).filter(|s| !s.is_empty() && s.len() <= 45 && s.chars().all(|c| c.is_ascii_hexdigit() || c == '.' || c == ':'));
+            info.trouble = got.is_none().then(|| Trouble::after(prev.trouble, chrono::Local::now(), PUBLIC_RETRY, offline));
+            // A failed lookup keeps the old address, as long as the PC is on the same network.
+            let same_network = prev.public_at.as_ref().is_some_and(|(_, l)| *l == local);
+            info.public = got.or_else(|| prev.public.clone().filter(|_| same_network));
             info.public_at = Some((std::time::Instant::now(), local));
         }
     }
@@ -138,6 +149,10 @@ pub(super) fn netinfo_rows(ui: &mut Ui, sc: f32, show_public: bool, show_wifi: b
     if show_public {
         let shown = info.public.unwrap_or_else(|| t("…").to_string());
         ui.label(egui::RichText::new(tf("Internet address: {}", &[&shown])).size(12.0 * sc).color(col));
+        if let Some(tr) = &info.trouble {
+            let what = if tr.offline { t("No connection") } else { t("Internet address not read") };
+            problem_line(ui, what, tr, sc, "");
+        }
     }
 }
 

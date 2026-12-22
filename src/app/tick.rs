@@ -29,16 +29,30 @@ impl DeskApp {
                 storage::log_line(if paused { "paused: full-screen app" } else { "resumed" });
                 crate::runloop::set_hotkeys_paused(paused);
                 if !paused {
-                    // Register everything again as configured.
-                    self.hotkey_applied = usize::MAX;
-                    self.hide_hotkey_applied = usize::MAX;
-                    self.reveal_hotkey_applied = usize::MAX;
-                    self.page_hotkeys_set = false;
-                    self.cfg_fp = None;
+                    self.register_hotkeys_again();
                     ctx.request_repaint();
                 }
             }
+            // Waiting for a new shortcut ends with the settings window; then everything is
+            // registered as configured again.
+            if crate::runloop::capturing() != 0 && !self.manager_open {
+                crate::runloop::end_capture();
+            }
+            if crate::runloop::take_register_again() {
+                self.register_hotkeys_again();
+                self.redraw_all = true; // the settings window shows whether Windows accepted them
+            }
         }
+    }
+
+    /// Every global shortcut was given back: register them all as configured on this pass.
+    fn register_hotkeys_again(&mut self) {
+        self.hotkey_applied = None;
+        self.hide_hotkey_applied = None;
+        self.reveal_hotkey_applied = None;
+        self.page_hotkeys_set = false;
+        self.box_hotkeys_applied = None;
+        self.cfg_fp = None;
     }
 
     /// Desktop reads from the background thread; true when the items changed.
@@ -53,6 +67,13 @@ impl DeskApp {
             let now = found.get(&bin).map(|i| i.size > 0);
             if was.is_some() && now.is_some() && was != now {
                 self.icons.forget(desktop::RECYCLE_BIN);
+            }
+            // Files that changed since the last read get their picture fetched again. (The Recycle
+            // Bin is handled above.)
+            for (key, new) in found.iter().filter(|(k, _)| **k != bin) {
+                if let Some(preview_only) = self.items.get(key).and_then(|old| picture_changed(old, new)) {
+                    self.icons.changed(&new.path, preview_only);
+                }
             }
             self.items = found;
             self.items_rev = self.items_rev.wrapping_add(1);
@@ -87,7 +108,8 @@ impl DeskApp {
                     TypedCmd::ItemMenu => {
                         // Shift+F10 / the menu key: the right-click menu of the selected icon.
                         if let (Some(p), Some((from, _, _))) = (self.ui.selected.clone(), self.active_box()) {
-                            self.actions.push(Act::ItemMenu { from, path: p });
+                            // (Shift is part of Shift+F10 itself: the ordinary menu, as in File Explorer.)
+                            self.actions.push(Act::ItemMenu { from, path: p, extended: false });
                         }
                     }
                     TypedCmd::NewFolder => self.create_new(true, 0),
@@ -115,6 +137,7 @@ impl DeskApp {
                     TypedCmd::Paste => self.paste_files(None, false),
                     // Ctrl+Z: undo the last file operation done in the boxes, like on the desktop.
                     TypedCmd::Undo => self.undo_last(),
+                    TypedCmd::Redo => self.redo_last(),
                     // Letters typed before the search window has the keyboard still count.
                     TypedCmd::Search(c) => match self.search.as_mut() {
                         Some(s) => s.query.push(c),
@@ -158,7 +181,7 @@ impl DeskApp {
 
     /// Look for a new version at start (after 20 s) and once a day.
     pub(super) fn schedule_update_check(&mut self) {
-        // New versions on GitHub (Settings > Updates): at start (after 20 s) and once a day.
+        // New versions on GitHub (Settings > General): at start (after 20 s) and once a day.
         if self.persist && !crate::store::is_packaged() && self.layout.settings.check_updates && self.layout.settings.updates_asked {
             if self.started_at.elapsed() >= Duration::from_secs(20) {
                 crate::update::check(Duration::from_secs(24 * 3600), false);
@@ -189,9 +212,10 @@ impl DeskApp {
         }
     }
 
-    /// App search setting, and a layout file picked in Settings > Layout (import).
+    /// App search setting, and a layout file picked in Settings > Backup and sync (import).
     pub(super) fn take_picked_layout(&mut self) {
         crate::apps::set_enabled(self.layout.settings.search_apps);
+        crate::settings_links::set_enabled(self.layout.settings.search_settings);
         if let Some(p) = self.picked_layout.lock().ok().and_then(|mut p| p.take()) {
             self.actions.push(Act::RestoreBackup(std::path::PathBuf::from(p)));
         }
@@ -243,7 +267,7 @@ impl DeskApp {
                 // Ask what to create, at the corner where the drag ended.
                 self.ui.confirm_delete = None;
                 // Its real height up front, so near the bottom edge it opens upward.
-                let size = Vec2::new(270.0, 34.0 * (2 + widgets::REGISTRY.len()) as f32 + 24.0);
+                let size = Vec2::new(270.0, 34.0 * 4.0 + 24.0);
                 self.ui.menu = Some(OpenMenu::new(MenuTarget::Create, rect.max, size));
                 self.redraw_all = true;
             }
@@ -287,9 +311,6 @@ impl DeskApp {
                     // Already in view: roll it up or down (a rolled-up box always opens).
                     f.expanded = !f.expanded;
                     self.ui.hover_open.remove(&id);
-                    let h = if f.expanded { f.rect[3] } else { ROLLED_HEIGHT };
-                    self.ui.box_cmds.push((id, ViewportCommand::InnerSize(Vec2::new(f.rect[2], h))));
-                    self.ui.burst.insert(id, 15);
                     self.mark_dirty();
                 }
                 self.redraw_all = true;
@@ -370,10 +391,10 @@ impl DeskApp {
         // Hide/show all boxes (shortcut or tray).
         #[cfg(windows)]
         if self.persist {
-            let want = self.layout.settings.hide_hotkey;
-            if self.hide_hotkey_applied != want {
+            let want = crate::runloop::keys_of(self.layout.settings.hide_hotkey, self.layout.settings.hide_keys);
+            if self.hide_hotkey_applied != Some(want) {
                 self.hide_hotkey_ok = crate::runloop::set_hide_hotkey(want);
-                self.hide_hotkey_applied = want;
+                self.hide_hotkey_applied = Some(want);
             }
             if crate::runloop::take_hide_request() || std::mem::take(&mut self.ui.toggle_hidden) {
                 self.set_boxes_hidden(!self.boxes_hidden);
@@ -399,10 +420,10 @@ impl DeskApp {
         const REVEAL_SECS: u64 = 8;
         #[cfg(windows)]
         if self.persist {
-            let want = self.layout.settings.reveal_hotkey;
-            if self.reveal_hotkey_applied != want {
+            let want = crate::runloop::keys_of(self.layout.settings.reveal_hotkey, self.layout.settings.reveal_keys);
+            if self.reveal_hotkey_applied != Some(want) {
                 self.reveal_hotkey_ok = crate::runloop::set_reveal_hotkey(want);
-                self.reveal_hotkey_applied = want;
+                self.reveal_hotkey_applied = Some(want);
             }
             let pressed = crate::runloop::take_reveal_request() | std::mem::take(&mut self.ui.toggle_reveal);
             let other_window = desktop::take_other_foreground();
@@ -452,10 +473,10 @@ impl DeskApp {
         // the search window.
         #[cfg(windows)]
         if self.persist {
-            let want = self.layout.settings.search_hotkey;
-            if self.hotkey_applied != want {
+            let want = crate::runloop::keys_of(self.layout.settings.search_hotkey, self.layout.settings.search_keys);
+            if self.hotkey_applied != Some(want) {
                 self.hotkey_ok = crate::runloop::set_search_hotkey(want);
-                self.hotkey_applied = want;
+                self.hotkey_applied = Some(want);
             }
             if crate::runloop::take_search_request() {
                 if self.search.is_some() {
@@ -509,6 +530,10 @@ impl DeskApp {
             self.font_names = vec!["\u{0}restyle".into()]; // forces the restyle below
         }
         self.accent_applied = Some(self.layout.settings.follow_accent);
+        // Windows' region settings changed: the widgets write times and dates the new way.
+        if crate::regional::take_changed() {
+            self.redraw_all = true;
+        }
         colour_changed
     }
 
@@ -629,6 +654,11 @@ impl DeskApp {
 
     /// Commands from the tray icon menu.
     pub(super) fn handle_tray_commands(&mut self) {
+        // The language may have changed (Settings, or a restored layout).
+        #[cfg(windows)]
+        if let Some(t) = self.tray.as_mut() {
+            t.follow_language();
+        }
         let cmds: Vec<TrayCmd> = self.tray_cmds.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default();
         for c in cmds {
             match c {
@@ -641,6 +671,7 @@ impl DeskApp {
                 TrayCmd::HideShow => self.ui.toggle_hidden = true,
                 TrayCmd::Reveal => self.ui.toggle_reveal = true,
                 TrayCmd::NextPage => self.ui.page_step += 1,
+                TrayCmd::PrevPage => self.ui.page_step -= 1,
                 TrayCmd::DrawBox => self.ui.start_draw = true,
                 TrayCmd::UndoDelete => {
                     if let Some((f, _)) = self.deleted.last() {
@@ -682,6 +713,13 @@ impl DeskApp {
                     }
                     self.monitors = now_monitors;
                 }
+                let list: Vec<String> = self
+                    .monitors
+                    .iter()
+                    .enumerate()
+                    .map(|(i, m)| format!("#{i} {}{} {:.0}x{:.0} at {:.0},{:.0}", m.name.trim_start_matches("\\\\.\\"), if m.primary { " (main)" } else { "" }, m.rect.width(), m.rect.height(), m.rect.min.x, m.rect.min.y))
+                    .collect();
+                storage::log_line(&format!("monitors: display change ({}), now {}: {}", if told { "told by Windows" } else { "noticed" }, self.monitors.len(), list.join("; ")));
                 self.switch_setup_or_relayout();
                 // When a monitor goes away Windows rearranges windows, and boxes can end up above
                 // some apps: put them back just above the desktop now and again as things settle.
@@ -796,18 +834,30 @@ impl DeskApp {
         for (path, to, tab) in pasted {
             self.actions.push(Act::MoveItem { path, to, tab });
         }
+        // The Calendar widget marks the days of what the agenda widgets have loaded.
+        let links = self.layout.fences.iter().filter_map(|f| f.widget.as_ref()).filter(|w| w.kind == "agenda").flat_map(|w| crate::widgets::linked_calendars(&w.data)).collect();
+        let new_links = crate::agenda::set_linked(links);
+        if crate::agenda::take_changed() || new_links {
+            self.redraw_all = true;
+            #[cfg(windows)]
+            crate::runloop::wake_after(Duration::ZERO);
+        }
         // Timers chime on time even when their box isn't drawn.
         let mut timers = self.layout.fences.iter_mut().filter_map(|f| f.widget.as_mut()).filter(|w| w.kind == "timer").map(|w| &mut w.data);
         if crate::timer::ring_due(&mut timers) {
             self.mark_dirty();
             self.redraw_all = true;
+            // Boxes and toasts were drawn already in this pass: one more, for the note.
+            #[cfg(windows)]
+            crate::runloop::wake_after(Duration::ZERO);
         }
     }
 
     /// Saving, once changes settle.
     pub(super) fn save_if_settled(&mut self, ctx: &egui::Context) {
         if let Some(t) = self.dirty_at {
-            let left = SAVE_DELAY.saturating_sub(t.elapsed());
+            // (`t` lies ahead after a failed save, so the retry waits.)
+            let left = (t + SAVE_DELAY).saturating_duration_since(Instant::now());
             if left.is_zero() {
                 self.save_now();
             } else {
@@ -827,6 +877,42 @@ enum SyncStep {
     Nothing,
 }
 
+/// A layout loaded from OneDrive is fitted to this PC's monitors and keeps this PC's own settings,
+/// so it differs from the shared file without anybody having changed anything. Writing it back would
+/// make the other PC load it, fit it to its monitors and write it back in turn, for ever. So it is
+/// shared again only once something really changes here.
+#[derive(Default)]
+pub(super) struct SyncEcho {
+    /// Loaded, and not saved here yet.
+    fresh: bool,
+    /// The fingerprint of the layout as first saved here after loading.
+    base: Option<u64>,
+}
+
+impl SyncEcho {
+    /// A layout was loaded from OneDrive.
+    pub(super) fn loaded(&mut self) {
+        *self = SyncEcho { fresh: true, base: None };
+    }
+
+    /// Whether `share` has to be asked.
+    pub(super) fn active(&self) -> bool {
+        self.fresh || self.base.is_some()
+    }
+
+    /// At a save: whether the layout (its fingerprint) goes to OneDrive.
+    pub(super) fn share(&mut self, now: u64) -> bool {
+        if std::mem::take(&mut self.fresh) {
+            self.base = Some(now);
+        }
+        if self.base == Some(now) {
+            return false;
+        }
+        self.base = None;
+        true
+    }
+}
+
 /// The OneDrive sync rule. `shared`: the shared file's time (None = no file yet); `seen`: the shared
 /// time this run last wrote or loaded (None = first check since start, or sync just turned on);
 /// `local`: when this PC's own layout file was last saved.
@@ -843,10 +929,30 @@ fn sync_step(shared: Option<std::time::SystemTime>, seen: Option<std::time::Syst
     }
 }
 
+/// Whether an item's picture is out of date: its date or size changed. Some(true): only its content
+/// preview (a folder's date changes with its contents, its icon doesn't).
+fn picture_changed(old: &crate::model::DeskItem, new: &crate::model::DeskItem) -> Option<bool> {
+    (old.modified != new.modified || old.size != new.size).then_some(new.is_dir)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn a_loaded_layout_is_not_sent_back_until_something_changes() {
+        let mut e = SyncEcho::default();
+        assert!(!e.active());
+        assert!(e.share(1));
+        e.loaded();
+        assert!(e.active());
+        assert!(!e.share(2)); // first save after loading: only fitted to this PC
+        assert!(!e.share(2)); // saved again, nothing changed
+        assert!(e.share(3)); // a box was moved here
+        assert!(!e.active());
+        assert!(e.share(2));
+    }
 
     #[test]
     fn sync_newer_copy_wins() {
@@ -864,5 +970,19 @@ mod tests {
         // While running: a newer shared file is loaded, an unchanged one left alone.
         assert_eq!(sync_step(Some(later), Some(t0), Some(t0)), SyncStep::Load(later));
         assert_eq!(sync_step(Some(t0), Some(t0), Some(later)), SyncStep::Nothing);
+    }
+}
+
+#[cfg(test)]
+mod picture_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_new_date_or_size_refreshes_a_picture() {
+        let item = |size, modified, is_dir| crate::model::DeskItem { path: "C:\\D\\a".into(), name: "a".into(), ext: String::new(), is_dir, category: crate::model::Category::Other, on_desktop: true, size, modified, hidden: false };
+        assert_eq!(picture_changed(&item(1, 5, false), &item(1, 5, false)), None);
+        assert_eq!(picture_changed(&item(1, 5, false), &item(2, 5, false)), Some(false));
+        assert_eq!(picture_changed(&item(1, 5, false), &item(1, 6, false)), Some(false));
+        assert_eq!(picture_changed(&item(0, 5, true), &item(0, 6, true)), Some(true));
     }
 }

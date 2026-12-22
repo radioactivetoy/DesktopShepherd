@@ -6,8 +6,12 @@ use super::sysmon::level_color_base;
 
 #[derive(Clone, Default)]
 struct LaptopInfo {
-    /// Battery: percent, charging (plugged in), minutes left (if Windows knows). None = no battery.
-    battery: Option<(u8, bool, Option<u32>)>,
+    /// The first reading of the slower values has arrived (until then they are only blanks).
+    read: bool,
+    /// The optional lines this reading was made for (bits as in COMPUTER_WANT).
+    read_for: u32,
+    /// Battery: percent, what it is doing, minutes left (if Windows knows). None = no battery.
+    battery: Option<(u8, Power, Option<u32>)>,
     /// Connection: Some((wired, link speed in bit/s)) when a network adapter is connected, None = not connected.
     connection: Option<(bool, u64)>,
     /// Bluetooth: None = no Bluetooth, Some((on, connected device names)).
@@ -35,8 +39,32 @@ static LAPTOP: std::sync::Mutex<Option<(std::time::Instant, LaptopInfo)>> = std:
 static LAPTOP_POLL: Poller = Poller::new();
 
 
+/// What the battery is doing.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+enum Power {
+    #[default]
+    OnBattery,
+    Charging,
+    Charged,
+    /// On the mains but not filling up (many laptops hold at 80 % to spare the battery).
+    PluggedIn,
+}
+
+/// From Windows' numbers: `ac_line` 1 = on the mains; `flag` bit 8 = the battery is charging.
+fn power_state(ac_line: u8, flag: u8, percent: u8) -> Power {
+    if ac_line != 1 && flag & 8 == 0 {
+        Power::OnBattery
+    } else if percent >= 100 {
+        Power::Charged
+    } else if flag & 8 != 0 {
+        Power::Charging
+    } else {
+        Power::PluggedIn
+    }
+}
+
 #[cfg(windows)]
-fn read_battery() -> Option<(u8, bool, Option<u32>)> {
+fn read_battery() -> Option<(u8, Power, Option<u32>)> {
     let mut battery = None;
     unsafe {
         use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
@@ -44,13 +72,13 @@ fn read_battery() -> Option<(u8, bool, Option<u32>)> {
         // BatteryFlag 128 = no battery, 255 = unknown.
         if GetSystemPowerStatus(&mut s).is_ok() && s.BatteryFlag != 128 && s.BatteryFlag != 255 && s.BatteryLifePercent <= 100 {
             let left = (s.BatteryLifeTime != u32::MAX).then(|| s.BatteryLifeTime / 60);
-            battery = Some((s.BatteryLifePercent, s.ACLineStatus == 1, left));
+            battery = Some((s.BatteryLifePercent, power_state(s.ACLineStatus, s.BatteryFlag, s.BatteryLifePercent), left));
         }
     }
     battery
 }
 #[cfg(not(windows))]
-fn read_battery() -> Option<(u8, bool, Option<u32>)> {
+fn read_battery() -> Option<(u8, Power, Option<u32>)> {
     None
 }
 
@@ -161,7 +189,8 @@ fn read_laptop() -> LaptopInfo {
     info.bt_batteries = devices.into_iter().filter_map(|(n, b)| b.map(|b| (n, b))).collect();
     info.addresses = read_addresses();
     // The Computer widget's optional lines, only those switched on.
-    let want = COMPUTER_WANT.load(std::sync::atomic::Ordering::Relaxed);
+    let want = COMPUTER_WANT.lock().map(|w| w.bits(std::time::Instant::now())).unwrap_or(0);
+    info.read_for = want;
     if want & 1 != 0 {
         info.restart = crate::sysinfo::restart_needed();
     }
@@ -206,7 +235,9 @@ fn read_laptop() -> LaptopInfo {
     LaptopInfo::default()
 }
 
-fn laptop_now() -> LaptopInfo {
+/// The last reading, for a widget that is being drawn. `new_line`: it wants a line nobody wanted
+/// until now, so read again at once instead of at the next round.
+fn laptop_now(new_line: bool) -> LaptopInfo {
     let current = LAPTOP.lock().ok().and_then(|g| g.clone());
     LAPTOP_POLL.ask("laptop-status", Duration::from_secs(30), || {
         let info = read_laptop();
@@ -214,7 +245,12 @@ fn laptop_now() -> LaptopInfo {
             *g = Some((std::time::Instant::now(), info));
         }
     });
+    if new_line {
+        LAPTOP_POLL.wake();
+    }
+    let read = current.is_some();
     let mut info = current.map(|(_, i)| i).unwrap_or_default();
+    info.read = read;
     info.battery = read_battery();
     info
 }
@@ -233,10 +269,15 @@ fn status_line(ui: &mut Ui, icon: char, text: &str, detail: &str, color: Color32
     });
 }
 
+/// The room of a line not read yet, so the lines below don't move when it arrives.
+fn blank_line(ui: &mut Ui, sc: f32) {
+    ui.horizontal(|ui| ui.allocate_exact_size(egui::vec2(24.0 * sc, 22.0 * sc), Sense::hover()));
+}
+
 pub(super) struct Laptop;
 
 /// The Computer widget's lines that can be turned on or off: data key, label, shown by default.
-const COMPUTER_LINES: [(&str, &str, bool); 15] = [
+pub(super) const COMPUTER_LINES: [(&str, &str, bool); 15] = [
     ("show_name", "Computer name", true),
     ("show_user", "Signed-in user", false),
     ("show_uptime", "Time since Windows started", true),
@@ -254,9 +295,33 @@ const COMPUTER_LINES: [(&str, &str, bool); 15] = [
     ("show_bt_batteries", "Bluetooth devices' batteries", true),
 ];
 
-/// Which slower readings a shown Computer widget wants (bits: 1 restart, 2 power, 4 screens,
-/// 8 sound, 16 battery health), so lines that are off cost nothing.
-static COMPUTER_WANT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Which slower readings the shown Computer widgets want (bits: 1 restart, 2 power, 4 screens,
+/// 8 sound, 16 battery health), so lines that are off cost nothing. There can be several widgets
+/// with different lines on, so each bit remembers when any of them last asked for it.
+static COMPUTER_WANT: std::sync::Mutex<Wanted> = std::sync::Mutex::new(Wanted([None; 5]));
+
+/// A wish lasts this long after the last widget drew with it (a shown one draws every 5 s).
+const WANT_FOR: Duration = Duration::from_secs(20);
+
+struct Wanted([Option<std::time::Instant>; 5]);
+
+impl Wanted {
+    /// A widget drawn at `now` wants `bits`. True if one of them was not wanted until now.
+    fn ask(&mut self, bits: u32, now: std::time::Instant) -> bool {
+        let new = bits & !self.bits(now) != 0;
+        for (i, at) in self.0.iter_mut().enumerate() {
+            if bits & (1 << i) != 0 {
+                *at = Some(now);
+            }
+        }
+        new
+    }
+
+    /// Everything some widget wanted lately.
+    fn bits(&self, now: std::time::Instant) -> u32 {
+        self.0.iter().enumerate().filter(|(_, at)| at.is_some_and(|at| now.saturating_duration_since(at) < WANT_FOR)).fold(0, |a, (i, _)| a | (1 << i))
+    }
+}
 
 /// This computer's name (as on the network).
 #[cfg(windows)]
@@ -327,8 +392,8 @@ impl DeskWidget for Laptop {
         let on = |key: &str| COMPUTER_LINES.iter().find(|l| l.0 == key).map(|l| data_bool(data, key, l.2)).unwrap_or(true);
         // Tell the reader which optional lines are wanted (bits as in COMPUTER_WANT).
         let want = [("show_restart", 1u32), ("show_power", 2), ("show_screens", 4), ("show_sound", 8), ("show_battery_health", 16)].iter().filter(|(k, _)| on(k)).fold(0, |a, (_, b)| a | b);
-        COMPUTER_WANT.store(want, std::sync::atomic::Ordering::Relaxed);
-        let info = laptop_now();
+        let new_line = COMPUTER_WANT.lock().map(|mut w| w.ask(want, std::time::Instant::now())).unwrap_or(false);
+        let info = laptop_now(new_line);
         let sc = text_scale(data);
         let base = has_accent(data).then(|| widget_accent(data, Color32::WHITE));
         let blue = widget_accent(data, Color32::from_rgb(110, 190, 255));
@@ -360,13 +425,14 @@ impl DeskWidget for Laptop {
             status_line(ui, '\u{E945}', t("Power mode"), mode, blue, sc);
         }
         // The battery only on computers that have one (a desktop PC shows nothing here).
-        if let (true, Some((pct, charging, left))) = (on("show_battery"), info.battery) {
-            let icon = if charging { '\u{E83E}' } else { '\u{E83F}' };
-            let detail = match (charging, left) {
-                (true, _) if pct >= 100 => t("charged").to_string(),
-                (true, _) => t("charging").to_string(),
-                (false, Some(m)) => tf("{}h {}m left", &[&(m / 60), &format!("{:02}", m % 60)]),
-                (false, None) => String::new(),
+        if let (true, Some((pct, power, left))) = (on("show_battery"), info.battery) {
+            let icon = if matches!(power, Power::Charging | Power::Charged) { '\u{E83E}' } else { '\u{E83F}' };
+            let detail = match (power, left) {
+                (Power::Charged, _) => t("charged").to_string(),
+                (Power::Charging, _) => t("charging").to_string(),
+                (Power::PluggedIn, _) => t("plugged in").to_string(),
+                (Power::OnBattery, Some(m)) => tf("{}h {}m left", &[&(m / 60), &format!("{:02}", m % 60)]),
+                (Power::OnBattery, None) => String::new(),
             };
             status_line(ui, icon, &tf("Battery {} %", &[&pct]), &detail, level_color_base(1.0 - pct as f32 / 100.0, base), sc);
             // The charge as a bar.
@@ -382,7 +448,9 @@ impl DeskWidget for Laptop {
             let color = if h < 60 { Color32::from_rgb(255, 180, 80) } else { blue };
             status_line(ui, '\u{E83F}', t("Battery health"), &format!("{h} %"), color, sc);
         }
-        if on("show_network") {
+        if on("show_network") && !info.read {
+            blank_line(ui, sc);
+        } else if on("show_network") {
             match info.connection {
                 Some((true, speed)) => status_line(ui, '\u{E839}', t("Wired network"), &link_speed_text(speed), blue, sc),
                 Some((false, speed)) => status_line(ui, '\u{E701}', t("Wi-Fi"), &link_speed_text(speed), blue, sc),
@@ -406,7 +474,9 @@ impl DeskWidget for Laptop {
         // Each device once: one that reports its battery shows with it (below), the others as
         // "connected" here.
         let batteries_shown = on("show_bt_batteries") && !info.bt_batteries.is_empty();
-        if on("show_bluetooth") {
+        if on("show_bluetooth") && !info.read {
+            blank_line(ui, sc);
+        } else if on("show_bluetooth") {
             let without_battery: Vec<&String> = match &info.bluetooth {
                 Some((true, names)) => names.iter().filter(|n| !on("show_bt_batteries") || !info.bt_batteries.iter().any(|(b, _)| b == *n)).collect(),
                 _ => Vec::new(),
@@ -429,8 +499,10 @@ impl DeskWidget for Laptop {
                 status_line(ui, bt_device_icon(name), name, &format!("{pct} %"), color, sc);
             }
         }
-        // (The time since start changes by the minute; the rest is read every 30 s.)
-        WidgetOutput { changed: false, repaint_after: Some(Duration::from_secs(5)) }
+        // (The time since start changes by the minute; the rest is read every 30 s. The first
+        // reading, and one for a newly ticked line, is looked for sooner.)
+        let waiting = !info.read || want & !info.read_for != 0;
+        WidgetOutput { changed: false, repaint_after: Some(Duration::from_secs(if waiting { 1 } else { 5 })) }
     }
 
     fn has_settings(&self) -> bool {
@@ -438,16 +510,28 @@ impl DeskWidget for Laptop {
     }
 
     fn settings(&self, ui: &mut Ui, data: &mut Value) -> bool {
-        let mut changed = look_settings(ui, data, true);
-        ui.add_space(6.0);
-        ui.label(egui::RichText::new(t("Show")).size(13.0).color(crate::theme::soft()));
+        let mut changed = false;
+        ui.label(egui::RichText::new(t("Show")).strong());
         for (key, label, default) in COMPUTER_LINES {
+            // Small headings, so the long list reads in parts.
+            let heading = match key {
+                "show_name" => Some(t("System")),
+                "show_power" => Some(t("Power")),
+                "show_network" => Some(t("Network")),
+                "show_screens" => Some(t("Devices")),
+                _ => None,
+            };
+            if let Some(h) = heading {
+                ui.label(egui::RichText::new(h).size(13.0).color(crate::theme::soft()));
+            }
             let mut v = data_bool(data, key, default);
             if ui.checkbox(&mut v, t(label)).changed() {
                 data[key] = json!(v);
                 changed = true;
             }
         }
+        ui.separator();
+        changed |= look_settings(ui, data, true);
         changed
     }
 }
@@ -559,3 +643,34 @@ pub(super) fn read_bt_devices() -> Vec<(String, Option<u8>)> {
 }
 
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plugged_in_is_not_the_same_as_charging() {
+        assert_eq!(power_state(0, 1, 80), Power::OnBattery);
+        assert_eq!(power_state(1, 8 | 1, 50), Power::Charging);
+        assert_eq!(power_state(1, 1, 80), Power::PluggedIn);
+        assert_eq!(power_state(1, 1, 100), Power::Charged);
+        // "Unknown" mains state, yet Windows says it charges.
+        assert_eq!(power_state(255, 8, 40), Power::Charging);
+    }
+
+    #[test]
+    fn two_widgets_add_up_and_old_wishes_fade() {
+        let start = std::time::Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let mut w = Wanted([None; 5]);
+        assert!(w.ask(1 | 4, at(0)));
+        assert!(w.ask(2, at(1)));
+        assert_eq!(w.bits(at(1)), 1 | 2 | 4);
+        assert!(!w.ask(1 | 4, at(5)));
+        assert!(!w.ask(2, at(6)));
+        // The second widget is gone: its line is no longer read, the first one's still are.
+        w.ask(1 | 4, at(30));
+        assert_eq!(w.bits(at(30)), 1 | 4);
+        assert_eq!(w.bits(at(60)), 0);
+    }
+}

@@ -1,0 +1,61 @@
+# Checks every pull request and push to main: the program builds, Clippy finds no errors and the
+# tests pass; and the crates in Cargo.lock have no known security problems (also checked weekly).
+# Pull request code gets no secrets and a read-only token: never use pull_request_target here.
+
+name: Checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "17 6 * * 1" # Mondays
+
+permissions:
+  contents: read
+
+# A newer push to a pull request cancels the older run; other runs are left alone.
+concurrency:
+  group: checks-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    if: github.event_name != 'schedule'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Rust toolchain (1.100.0, MSVC; same as release.yml)
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal --component clippy
+          rustup default 1.100.0
+          rustc --version
+
+      # Fine here; releases are built without any cache.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: Clippy (errors fail, warnings don't)
+        run: cargo clippy --locked --all-targets
+
+      - name: Test
+        run: cargo test --locked
+
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Rust toolchain (1.100.0)
+        run: |
+          rustup toolchain install 1.100.0 --profile minimal
+          rustup default 1.100.0
+
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --locked --version 0.23.0
+
+      # A newly published advisory must not block a pull request; the weekly run fails, so
+      # GitHub mails the owner.
+      - name: Known security problems
+        continue-on-error: ${{ github.event_name == 'pull_request' }}
+        run: cargo audit

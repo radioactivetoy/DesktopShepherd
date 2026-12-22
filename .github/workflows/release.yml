@@ -43,7 +43,7 @@ jobs:
           rustup default 1.100.0
           rustc --version
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      # No build cache on purpose: signed releases are built from scratch.
 
       # The C runtime is built into the program (crt-static): without it the program needs
       # VCRUNTIME140.dll, which a fresh Windows (like winget's test machines) doesn't have, and

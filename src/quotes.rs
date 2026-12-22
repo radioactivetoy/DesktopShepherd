@@ -6,7 +6,7 @@
 //! other with a short pause, at most 10. After a failed round the next try waits longer.
 
 use crate::i18n::{t, tf};
-use crate::widgets::{look_settings, text_scale, DeskWidget, Poller, WidgetOutput};
+use crate::widgets::{look_settings, problem_line, text_scale, DeskWidget, Poller, Trouble, WidgetOutput};
 use egui::{Color32, Pos2, Sense, Ui};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -37,13 +37,82 @@ struct State {
     interval: Duration,
     next_due: Option<Instant>,
     fails: u32,
-    /// The last round got nothing at all.
-    unavailable: bool,
+    /// The last round got nothing at all: since when, and when it is tried again.
+    trouble: Option<Trouble>,
     updated: Option<chrono::DateTime<chrono::Local>>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 static POLL: Poller = Poller::new();
+
+/// Where a symbol's price is asked for.
+fn chart_url(symbol: &str) -> String {
+    format!("https://query1.finance.yahoo.com/v8/finance/chart/{}?range=1d&interval=15m", crate::net::url_encode(symbol))
+}
+
+// ---- Checking a symbol as it is added -----------------------------------------------------------
+
+/// What the price service said about a new symbol.
+#[derive(Clone, Debug, PartialEq)]
+enum Checked {
+    /// It exists; its name ("" when the service gives none).
+    Found(String),
+    NotFound,
+    /// No connection, or an answer that says neither: added as it is, its price is read later.
+    Unknown,
+}
+
+/// Reads the answer to a check. The service says "no such symbol" with an error status.
+fn checked(answer: Result<Vec<u8>, crate::net::NetError>) -> Checked {
+    match answer {
+        Ok(body) => parse_chart(&String::from_utf8_lossy(&body)).map(|q| Checked::Found(q.name)).unwrap_or(Checked::Unknown),
+        Err(crate::net::NetError::Status(_, _, 400 | 404 | 422)) => Checked::NotFound,
+        Err(_) => Checked::Unknown,
+    }
+}
+
+/// The symbol being added from a widget's settings (one at a time).
+#[derive(Clone)]
+struct Check {
+    box_id: u64,
+    symbol: String,
+    name: String,
+    asked: Instant,
+    /// None while the answer is awaited.
+    result: Option<Checked>,
+}
+
+static CHECK: Mutex<Option<Check>> = Mutex::new(None);
+
+/// Asks about `symbol` once, on a helper thread. False when it couldn't be started.
+fn start_check(box_id: u64, symbol: String, name: String) -> bool {
+    let asked = Instant::now();
+    let Ok(mut g) = CHECK.lock() else { return false };
+    *g = Some(Check { box_id, symbol: symbol.clone(), name, asked, result: None });
+    drop(g);
+    std::thread::Builder::new()
+        .name("quote-check".into())
+        .spawn(move || {
+            let result = std::panic::catch_unwind(|| checked(crate::net::fetch(&chart_url(&symbol), 200 * 1024, Duration::from_secs(20), false))).unwrap_or(Checked::Unknown);
+            if let Ok(mut g) = CHECK.lock() {
+                // (Not when another symbol has been asked about since.)
+                if let Some(c) = g.as_mut().filter(|c| c.asked == asked) {
+                    c.result = Some(result);
+                }
+            }
+            #[cfg(windows)]
+            crate::runloop::wake_after(Duration::ZERO);
+        })
+        .is_ok()
+}
+
+fn add_symbol(data: &mut Value, symbol: &str, name: &str) {
+    let entry = json!({ "symbol": symbol, "name": name });
+    match data.get_mut("symbols").and_then(|v| v.as_array_mut()) {
+        Some(a) => a.push(entry),
+        None => data["symbols"] = json!([entry]),
+    }
+}
 
 /// A symbol as Yahoo wants it: letters, digits and . - ^ = only (stocks "SAN.MC", currencies
 /// "EURUSD=X", indexes "^GSPC"); None for anything else.
@@ -116,12 +185,14 @@ fn job() {
         (s.wanted.clone(), s.interval)
     };
     let mut got: Vec<(String, Option<Quote>)> = Vec::new();
+    let mut offline = true; // no symbol reached the server
     for (i, sym) in symbols.iter().enumerate() {
         if i > 0 {
             std::thread::sleep(Duration::from_secs(1));
         }
-        let url = format!("https://query1.finance.yahoo.com/v8/finance/chart/{}?range=1d&interval=15m", crate::net::url_encode(sym));
-        let q = crate::net::fetch(&url, 200 * 1024, Duration::from_secs(20), false).ok().and_then(|b| parse_chart(&String::from_utf8_lossy(&b)));
+        let answer = crate::net::fetch(&chart_url(sym), 200 * 1024, Duration::from_secs(20), false);
+        offline &= answer.as_ref().is_err_and(|e| e.offline());
+        let q = answer.ok().and_then(|b| parse_chart(&String::from_utf8_lossy(&b)));
         got.push((sym.clone(), q));
     }
     let any = got.iter().any(|(_, q)| q.is_some());
@@ -135,15 +206,15 @@ fn job() {
             s.fetched_for = symbols;
             if any {
                 s.fails = 0;
-                s.unavailable = false;
+                s.trouble = None;
                 s.updated = Some(chrono::Local::now());
                 s.next_due = Some(Instant::now() + interval);
             } else {
                 // Nothing came: try again after 2, 4, 8 ... minutes (at most the interval or an hour).
                 s.fails = s.fails.saturating_add(1);
-                s.unavailable = true;
                 let wait = Duration::from_secs(120u64.saturating_mul(1 << s.fails.min(5))).min(interval.max(Duration::from_secs(120))).min(Duration::from_secs(3600));
                 s.next_due = Some(Instant::now() + wait);
+                s.trouble = Some(Trouble::after(s.trouble, chrono::Local::now(), wait, offline));
             }
         }
     }
@@ -175,6 +246,10 @@ fn interval_minutes(data: &Value) -> u64 {
 pub struct Quotes;
 
 impl DeskWidget for Quotes {
+    fn needs_setup(&self) -> bool {
+        true
+    }
+
     fn ui(&self, ui: &mut Ui, data: &mut Value) -> WidgetOutput {
         let sc = text_scale(data);
         let syms = symbols_of(data);
@@ -188,7 +263,7 @@ impl DeskWidget for Quotes {
             return out;
         }
         // Tell the helper what to read (it starts reading only now, while the widget shows).
-        let (quotes, unavailable, updated) = {
+        let (quotes, trouble, updated) = {
             let Ok(mut g) = STATE.lock() else { return out };
             let s = g.get_or_insert_with(Default::default);
             let now = Instant::now();
@@ -201,11 +276,11 @@ impl DeskWidget for Quotes {
             wanted.sort();
             s.wanted = wanted;
             s.interval = Duration::from_secs(interval_minutes(data) * 60);
-            (s.quotes.clone(), s.unavailable, s.updated)
+            (s.quotes.clone(), s.trouble, s.updated)
         };
         POLL.ask("quotes", Duration::from_secs(60), job);
         // Still waiting for the first answer: look again soon, so the prices show as soon as they come.
-        if quotes.is_empty() && !unavailable {
+        if quotes.is_empty() && trouble.is_none() {
             out.repaint_after = Some(Duration::from_secs(2));
         }
         let green = crate::ink::adapt(Color32::from_rgb(100, 210, 120));
@@ -239,7 +314,7 @@ impl DeskWidget for Quotes {
             let row = egui::Rect::from_min_size(Pos2::new(rect.min.x, y), egui::vec2(rect.width(), row_h));
             y += row_h;
             let q = quotes.get(sym);
-            let dim = unavailable;
+            let dim = trouble.is_some();
             let text_col = if dim { crate::ink::faint() } else { crate::ink::text() };
             let cy = row.center().y;
             let mut name_right = right_price - w_price - 10.0;
@@ -284,14 +359,15 @@ impl DeskWidget for Quotes {
             let g = p.layout_job(job);
             p.galley(Pos2::new(row.min.x + 6.0, cy - g.size().y / 2.0), g, text_col);
         }
-        let footer = if unavailable {
-            t("prices unavailable right now").to_string()
-        } else if let Some(u) = updated {
-            tf("updated {}", &[&u.format("%H:%M")])
+        let foot = Pos2::new(rect.min.x + 6.0, (y + 4.0).min(rect.max.y - footer_h / 2.0));
+        if let Some(tr) = &trouble {
+            let strip = egui::Rect::from_min_max(foot - egui::vec2(0.0, 2.0), Pos2::new(rect.max.x - 6.0, foot.y + footer_h));
+            let what = if tr.offline { t("No connection") } else { t("Prices not updated") };
+            problem_line(&mut ui.new_child(egui::UiBuilder::new().max_rect(strip)), what, tr, sc, "");
         } else {
-            t("Loading prices…").to_string()
-        };
-        p.text(Pos2::new(rect.min.x + 6.0, (y + 4.0).min(rect.max.y - footer_h / 2.0)), egui::Align2::LEFT_TOP, footer, egui::FontId::proportional(11.0 * sc), crate::ink::faint());
+            let footer = if let Some(u) = updated { tf("updated {}", &[&crate::regional::time(&u)]) } else { t("Loading prices…").to_string() };
+            p.text(foot, egui::Align2::LEFT_TOP, footer, egui::FontId::proportional(11.0 * sc), crate::ink::faint());
+        }
         ui.allocate_rect(rect, Sense::hover());
         out
     }
@@ -302,17 +378,18 @@ impl DeskWidget for Quotes {
 
     fn settings(&self, ui: &mut Ui, data: &mut Value) -> bool {
         let mut changed = false;
-        changed |= look_settings(ui, data, false);
         ui.label(egui::RichText::new(t("Symbols (stocks like MSFT or SAN.MC, currencies like EURUSD=X, indexes like ^GSPC)")).strong());
         let mut remove: Option<usize> = None;
-        for (i, (sym, name)) in symbols_of(data).iter().enumerate() {
-            ui.horizontal(|ui| {
-                if ui.small_button(t("Remove")).clicked() {
-                    remove = Some(i);
-                }
-                ui.label(if name.is_empty() { sym.clone() } else { format!("{name}  ({sym})") });
-            });
-        }
+        let syms = symbols_of(data);
+        let list_id = ui.make_persistent_id("quotes-symbols");
+        let moved = crate::reorder::rows(ui, list_id, syms.len(), |ui, i| {
+            let (sym, name) = &syms[i];
+            if ui.small_button(t("Remove")).clicked() {
+                remove = Some(i);
+            }
+            ui.label(if name.is_empty() { sym.clone() } else { format!("{name}  ({sym})") });
+        });
+        changed |= crate::reorder::apply(data, "symbols", moved);
         if let Some(i) = remove {
             if let Some(arr) = data.get_mut("symbols").and_then(|v| v.as_array_mut()) {
                 if i < arr.len() {
@@ -321,23 +398,65 @@ impl DeskWidget for Quotes {
                 }
             }
         }
+        // The answer about a symbol added from this box. An old one (the window was closed before it
+        // came) is forgotten.
+        let bid = crate::widgets::current_box(ui.ctx());
+        let mut waiting = CHECK.lock().ok().and_then(|g| g.clone()).filter(|c| c.box_id == bid);
+        let mut done = false;
+        if let Some(c) = &waiting {
+            if c.asked.elapsed() > Duration::from_secs(120) {
+                done = true;
+            } else {
+                match &c.result {
+                    Some(Checked::Found(found)) => {
+                        let name = if c.name.is_empty() { found.chars().take(40).collect() } else { c.name.clone() };
+                        add_symbol(data, &c.symbol, &name);
+                        (changed, done) = (true, true);
+                    }
+                    Some(Checked::Unknown) => {
+                        add_symbol(data, &c.symbol, &c.name);
+                        (changed, done) = (true, true);
+                    }
+                    Some(Checked::NotFound) => {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new(tf("\"{}\" was not found.", &[&c.symbol])).color(crate::theme::warn()));
+                            if ui.button(t("Add anyway")).clicked() {
+                                add_symbol(data, &c.symbol, &c.name);
+                                (changed, done) = (true, true);
+                            }
+                            if ui.button(t("Cancel")).clicked() {
+                                done = true;
+                            }
+                        });
+                    }
+                    None => {
+                        ui.label(egui::RichText::new(tf("Checking {}…", &[&c.symbol])).weak());
+                    }
+                }
+            }
+        }
+        if done {
+            if let Ok(mut g) = CHECK.lock() {
+                *g = None;
+            }
+            waiting = None;
+        }
         let count = symbols_of(data).len();
         if count < MAX_SYMBOLS {
             let sid = ui.make_persistent_id("quotes-add");
             let mut sym: String = ui.ctx().data(|d| d.get_temp(sid)).unwrap_or_default();
             let mut name: String = ui.ctx().data(|d| d.get_temp(sid.with("name"))).unwrap_or_default();
+            let checking = waiting.as_ref().is_some_and(|c| c.result.is_none());
             ui.horizontal(|ui| {
                 ui.add(egui::TextEdit::singleline(&mut sym).hint_text(t("Symbol")).desired_width(110.0));
                 ui.add(egui::TextEdit::singleline(&mut name).hint_text(t("Name (optional)")).desired_width(150.0));
                 name.truncate(name.char_indices().nth(24).map(|x| x.0).unwrap_or(name.len()));
-                if ui.add_enabled(clean_symbol(&sym).is_some(), egui::Button::new(t("Add"))).clicked() {
+                if ui.add_enabled(!checking && clean_symbol(&sym).is_some(), egui::Button::new(t("Add"))).clicked() {
                     if let Some(s) = clean_symbol(&sym) {
-                        let entry = json!({ "symbol": s, "name": name.trim() });
-                        match data.get_mut("symbols").and_then(|v| v.as_array_mut()) {
-                            Some(a) => a.push(entry),
-                            None => data["symbols"] = json!([entry]),
+                        if !start_check(bid, s.clone(), name.trim().to_string()) {
+                            add_symbol(data, &s, name.trim());
+                            changed = true;
                         }
-                        changed = true;
                         sym.clear();
                         name.clear();
                     }
@@ -349,6 +468,14 @@ impl DeskWidget for Quotes {
             });
         }
         ui.add_space(6.0);
+        let mut pct = data.get("pct").and_then(|v| v.as_bool()).unwrap_or(true);
+        if ui.checkbox(&mut pct, t("Show change in %")).changed() {
+            data["pct"] = json!(pct);
+            changed = true;
+        }
+        ui.separator();
+        changed |= look_settings(ui, data, false);
+        ui.separator();
         let cur = interval_minutes(data);
         ui.horizontal_wrapped(|ui| {
             ui.label(t("Update prices every"));
@@ -359,12 +486,6 @@ impl DeskWidget for Quotes {
                 }
             }
         });
-        let mut pct = data.get("pct").and_then(|v| v.as_bool()).unwrap_or(true);
-        if ui.checkbox(&mut pct, t("Show change in %")).changed() {
-            data["pct"] = json!(pct);
-            changed = true;
-        }
-        ui.add_space(4.0);
         ui.label(egui::RichText::new(t("Prices come from Yahoo Finance (unofficial, may be delayed or stop working). For information only.")).weak());
         changed
     }
@@ -389,6 +510,16 @@ mod tests {
         assert_eq!(q.prev_close, Some(8.0));
         assert!(parse_chart(r#"{"chart":{"result":null,"error":{"code":"Not Found"}}}"#).is_none());
         assert!(parse_chart("not json").is_none());
+    }
+
+    #[test]
+    fn a_new_symbol_is_found_missing_or_left_for_later() {
+        use crate::net::NetError;
+        assert_eq!(checked(Ok(SAMPLE.as_bytes().to_vec())), Checked::Found("EUR/USD".into()));
+        assert_eq!(checked(Err(NetError::Status("h".into(), "/".into(), 404))), Checked::NotFound);
+        assert_eq!(checked(Err(NetError::Status("h".into(), "/".into(), 429))), Checked::Unknown);
+        assert_eq!(checked(Err(NetError::Connect("h".into()))), Checked::Unknown);
+        assert_eq!(checked(Ok(b"<html>".to_vec())), Checked::Unknown);
     }
 
     #[test]

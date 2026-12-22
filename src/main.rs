@@ -4,6 +4,8 @@
 mod agenda;
 mod countdown;
 mod recent;
+mod regional;
+mod reorder;
 mod quotes;
 mod audio;
 mod apps;
@@ -18,10 +20,13 @@ mod appicon;
 #[cfg(windows)]
 mod backdrop;
 mod ink;
+mod edge;
 #[cfg(windows)]
 mod d3d;
 #[cfg(windows)]
 mod host;
+#[cfg(windows)]
+mod frost;
 mod desktop;
 mod fence_view;
 mod fence_layout;
@@ -32,6 +37,7 @@ mod icons;
 mod import_original;
 mod model;
 mod search;
+mod shortcuts;
 mod settings_links;
 #[cfg(windows)]
 mod fileops;

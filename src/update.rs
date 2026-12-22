@@ -400,6 +400,8 @@ mod tests {
         assert!(newer_than("0.2.0", "0.1.9"));
         assert!(newer_than("v1.10.0", "1.9.3"));
         assert!(newer_than("1.0.10", "1.0.9"));
+        assert!(newer_than("v2.0.0", "1.0.32"));
+        assert!(!newer_than("1.0.32", "2.0.0"));
         assert!(!newer_than("0.1.0", "0.1.0"));
         assert!(!newer_than("0.1", "0.1.0"));
     }

@@ -107,6 +107,17 @@ pub struct Fence {
     /// Frosted glass for this box: how strongly the desktop behind it is blurred (0 = clear),
     /// like the original's per-box effectDegree.
     pub blur: u8,
+    /// Real frosted glass (trial): its own blur strength (0..60) and colour intensity (percent,
+    /// 0 grey .. 200 rich) of what is behind the box, instead of `blur`.
+    #[serde(default)]
+    pub frost: bool,
+    #[serde(default = "default_frost_blur")]
+    pub frost_blur: u8,
+    #[serde(default = "default_frost_colour")]
+    pub frost_colour: u8,
+    /// The frosted glass is on and works here (worked out each pass; not saved).
+    #[serde(skip)]
+    pub frost_shown: bool,
     pub monitor_role: usize,
     pub monitor_name: String,
     pub monitor_offset: [f32; 2],
@@ -135,6 +146,9 @@ pub struct Fence {
     /// Not saved: after a restart the box shows its own folder again.
     #[serde(skip)]
     pub browse: Option<String>,
+    /// Folder boxes: a double-clicked folder opens in File Explorer instead of inside the box.
+    #[serde(default)]
+    pub open_in_explorer: bool,
     /// The page this box is on (0 = the first). Only the current page's boxes are shown.
     pub page: u32,
     /// When the icons don't fit: 0 = scroll up/down, 1 = pages with dots (wheel or dots flip).
@@ -148,6 +162,11 @@ pub struct Fence {
     pub shadow_size: u16,
     /// Drop shadow darkness in percent of the standard (25..200, default 100).
     pub shadow_strength: u16,
+    /// Drop shadow colour: 0 black, 1 `shadow_color`, 2 Windows' accent colour, 3 the wallpaper's.
+    pub shadow_from: u8,
+    pub shadow_color: [u8; 3],
+    /// Which way the shadow falls, see `shadow::direction` (0 below, 1 all round).
+    pub shadow_dir: u8,
     /// "Raised look": edge lighting and a sheen on the glass.
     #[serde(default)]
     pub raised: bool,
@@ -189,6 +208,12 @@ pub struct Fence {
     pub hover_zoom: bool,
     /// Icons slightly dimmed until hovered or selected.
     pub calm_icons: bool,
+    /// Icons in one tone until hovered or selected: 0 as they are, 1 grey, 2 `icon_tint_color`,
+    /// 3 the wallpaper's colour.
+    #[serde(default)]
+    pub icon_tint: u8,
+    #[serde(default = "default_icon_tint_color")]
+    pub icon_tint_color: [u8; 3],
     /// This box's own auto-sort tab rules (None = follow the default list in Settings).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub categories: Option<Vec<CategoryRule>>,
@@ -214,6 +239,16 @@ pub struct Fence {
     pub bg_blur: bool,
     /// A soft glow along the border while the mouse is over the box.
     pub hover_glow: bool,
+    /// The border lights up near the mouse pointer while it is over the box.
+    pub mouse_light: bool,
+    /// Shading from the edge inwards: 0 none, 1 soft light, 2 dark (a sunken "well").
+    pub inner_glow: u8,
+    /// The light's own colour (None = the border's colour).
+    pub inner_glow_color: Option<[u8; 3]>,
+    /// How far the light or shadow reaches, 0..100 (default 40).
+    pub inner_glow_size: u8,
+    /// How strong it is, 0..100 (default 50).
+    pub inner_glow_strength: u8,
     /// Old acrylic switch, no longer used: `Layout::fold_acrylic` turns it into the maximum Blur
     /// when a saved layout is loaded. Kept only so old layouts still read.
     pub wall_blur: bool,
@@ -464,6 +499,10 @@ impl Default for Fence {
             icon_size: 48,
             widget: None,
             blur: 16,
+            frost: false,
+            frost_blur: default_frost_blur(),
+            frost_colour: default_frost_colour(),
+            frost_shown: false,
             monitor_role: 0,
             monitor_name: String::new(),
             monitor_offset: [0.0, 0.0],
@@ -478,12 +517,16 @@ impl Default for Fence {
             folder: None,
             smart: None,
             browse: None,
+            open_in_explorer: false,
             page: 0,
             overflow: 0,
             hotkey: 0,
             shadow: false,
             shadow_size: 100,
             shadow_strength: 100,
+            shadow_from: 0,
+            shadow_color: [90, 170, 255],
+            shadow_dir: 0,
             raised: false,
             header_style: 0,
             title_align: 0,
@@ -503,6 +546,8 @@ impl Default for Fence {
             name_backing: false,
             hover_zoom: false,
             calm_icons: false,
+            icon_tint: 0,
+            icon_tint_color: default_icon_tint_color(),
             categories: None,
             kind_tabs: false,
             hide_when_empty: false,
@@ -513,6 +558,11 @@ impl Default for Fence {
             bg_dim: 40,
             bg_blur: true,
             hover_glow: false,
+            mouse_light: false,
+            inner_glow: 0,
+            inner_glow_color: None,
+            inner_glow_size: 50,
+            inner_glow_strength: 40,
             wall_blur: false,
             tab_style: 0,
             group_dots: false,
@@ -544,15 +594,46 @@ impl Default for Fence {
 /// (the old "acrylic" look) instead of Windows' live backdrop blur.
 pub const MAX_BLUR: u8 = 40;
 
+/// The strongest blur of the real frosted glass (trial).
+pub const MAX_FROST_BLUR: u8 = 60;
+
+fn default_frost_blur() -> u8 {
+    20
+}
+
+fn default_frost_colour() -> u8 {
+    125
+}
+
+fn default_icon_tint_color() -> [u8; 3] {
+    [140, 200, 255]
+}
+
 impl Fence {
-    /// True when something about the box takes its colour from the wallpaper (box, border or colour fade).
+    /// The drop shadow's colour now; `accent` is Windows' accent colour, `wall` the wallpaper's
+    /// (black while that is not known yet).
+    pub fn shadow_rgb(&self, accent: [u8; 3], wall: Option<[u8; 3]>) -> [u8; 3] {
+        match self.shadow_from {
+            1 => self.shadow_color,
+            2 => accent,
+            3 => wall.unwrap_or([0; 3]),
+            _ => [0; 3],
+        }
+    }
+
+    /// True when something about the box takes its colour from the wallpaper (box, border, shadow, colour fade or icons).
     pub fn uses_wallpaper_colour(&self) -> bool {
-        self.wallpaper_tint || self.wallpaper_border || self.gradient.as_ref().is_some_and(|g| g.wallpaper)
+        self.wallpaper_tint || self.wallpaper_border || (self.shadow && self.shadow_from == 3) || self.icon_tint == 3 || self.gradient.as_ref().is_some_and(|g| g.wallpaper)
     }
 
     /// True when the box shows the program's blurred wallpaper (Blur at its maximum).
     pub fn uses_wall_blur(&self) -> bool {
-        self.blur >= MAX_BLUR
+        self.blur >= MAX_BLUR && !self.frost_shown
+    }
+
+    /// The real frosted glass to show: [blur amount, saturation 0..2], None = the usual glass.
+    pub fn frost_amounts(&self) -> Option<[f32; 2]> {
+        self.frost_shown.then(|| [self.frost_blur.min(MAX_FROST_BLUR) as f32, self.frost_colour.min(200) as f32 / 100.0])
     }
 
     /// Takes over another box's whole look (colours, glass, border, text, icon size and
@@ -566,6 +647,9 @@ impl Fence {
         self.border_width = o.border_width;
         self.corner = o.corner;
         self.blur = o.blur;
+        self.frost = o.frost;
+        self.frost_blur = o.frost_blur;
+        self.frost_colour = o.frost_colour;
         self.text_color = o.text_color;
         self.text_shadow = o.text_shadow;
         self.font = o.font.clone();
@@ -580,6 +664,9 @@ impl Fence {
         self.shadow = o.shadow;
         self.shadow_size = o.shadow_size;
         self.shadow_strength = o.shadow_strength;
+        self.shadow_from = o.shadow_from;
+        self.shadow_color = o.shadow_color;
+        self.shadow_dir = o.shadow_dir;
         self.raised = o.raised;
         self.header_style = o.header_style;
         self.title_align = o.title_align;
@@ -598,10 +685,17 @@ impl Fence {
         self.name_backing = o.name_backing;
         self.hover_zoom = o.hover_zoom;
         self.calm_icons = o.calm_icons;
+        self.icon_tint = o.icon_tint;
+        self.icon_tint_color = o.icon_tint_color;
         self.bg_image = o.bg_image.clone();
         self.bg_dim = o.bg_dim;
         self.bg_blur = o.bg_blur;
         self.hover_glow = o.hover_glow;
+        self.mouse_light = o.mouse_light;
+        self.inner_glow = o.inner_glow;
+        self.inner_glow_color = o.inner_glow_color;
+        self.inner_glow_size = o.inner_glow_size;
+        self.inner_glow_strength = o.inner_glow_strength;
         self.wall_blur = o.wall_blur;
         self.tab_style = o.tab_style;
         self.group_dots = o.group_dots;
@@ -656,6 +750,14 @@ impl Fence {
     }
 }
 
+/// A key combination: modifier bits as in `shortcuts` and a Windows virtual-key code.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KeyCombo {
+    pub mods: u32,
+    pub vk: u32,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -673,6 +775,10 @@ pub struct Settings {
     pub pause_fullscreen: bool,
     /// Rolled-up boxes open while the mouse is over them.
     pub expand_on_hover: bool,
+    /// How they then open: 0 at once, 1 after a short pause, 2 only on a click on the title.
+    pub hover_opens: u8,
+    /// Boxes slide open and rolled up instead of jumping (off too when Windows' animations are).
+    pub animate_boxes: bool,
     pub start_with_windows: bool,
     /// Lower this program's CPU priority so it never competes with other apps.
     pub low_priority: bool,
@@ -696,6 +802,14 @@ pub struct Settings {
     pub hide_hotkey: usize,
     /// Quick Reveal shortcut (boxes above the windows for a moment): index into `runloop::SEARCH_HOTKEYS`, 0 = off.
     pub reveal_hotkey: usize,
+    /// Shortcuts the person pressed themselves; they win over the three indexes above, which stay
+    /// valid for an older version of the program.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub search_keys: Option<KeyCombo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hide_keys: Option<KeyCombo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reveal_keys: Option<KeyCombo>,
     /// Remember box positions separately for each monitor setup (laptop alone, docked, …).
     pub per_setup: bool,
     /// With no auto-sort box, desktop items in no box (new downloads, installer shortcuts...)
@@ -755,6 +869,23 @@ pub struct Settings {
     pub default_look_name: Option<String>,
 }
 
+impl Settings {
+    /// For a layout about to replace the one in use. Whether this PC syncs through OneDrive is only
+    /// ever changed by its switch: no backup, snapshot or imported file turns it on. A copy that
+    /// came from another PC (`from_sync`) also leaves the other choices that belong to this PC.
+    pub fn keep_this_pcs_choices(&mut self, mine: &Settings, from_sync: bool) {
+        self.sync_onedrive = mine.sync_onedrive;
+        if from_sync {
+            self.start_with_windows = mine.start_with_windows;
+            self.low_priority = mine.low_priority;
+            self.desktop_menu = mine.desktop_menu;
+            self.check_updates = mine.check_updates;
+            self.updates_asked = mine.updates_asked;
+            self.skipped_version = mine.skipped_version.clone();
+        }
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -765,6 +896,8 @@ impl Default for Settings {
             hide_desktop_icons: true,
             pause_fullscreen: true,
             expand_on_hover: true,
+            hover_opens: 0,
+            animate_boxes: true,
             start_with_windows: false,
             low_priority: true,
             rescan_secs: 4,
@@ -776,6 +909,9 @@ impl Default for Settings {
             desktop_typing: 1,
             hide_hotkey: 5,
             reveal_hotkey: 0,
+            search_keys: None,
+            hide_keys: None,
+            reveal_keys: None,
             per_setup: false,
             default_box: None,
             hide_shortcut_ext: true,
@@ -868,7 +1004,7 @@ impl LookPreset {
 }
 
 /// The looks that come with the program (not saved in the layout, can't be deleted).
-pub const BUILTIN_LOOK_NAMES: [&str; 14] = [
+pub const BUILTIN_LOOK_NAMES: [&str; 26] = [
     "Glass",
     "Solid dark",
     "Minimal",
@@ -883,7 +1019,41 @@ pub const BUILTIN_LOOK_NAMES: [&str; 14] = [
     "Dark card",
     "Acrylic",
     "Bright edge",
+    "Frosted",
+    "Neon edge",
+    "Soft well",
+    "Kraft paper",
+    "Midnight",
+    "Rose gold",
+    "Aurora",
+    "Ember",
+    "Graphite",
+    "Pearl",
+    "Lavender",
+    "Sea glass",
 ];
+
+/// The built-in looks offered on the Looks pages, by group and in the order shown. The names in
+/// `BUILTIN_LOOK_NAMES` that are in no group are no longer offered (too much like another one), but
+/// they stay defined: a layout may still use one as its evening look, by name.
+pub const LOOK_GROUPS: [(&str, &[&str]); 4] = [
+    ("Glass", &["Glass", "Minimal", "Acrylic", "Wallpaper colours", "Bright edge", "Frosted"]),
+    ("Dark", &["Graphite", "Midnight", "Rose gold", "Soft well"]),
+    ("Light", &["Pearl", "Light frost", "Lavender", "Kraft paper"]),
+    ("Colourful", &["Aurora", "Sea glass", "Ember", "Neon edge", "Neon outline", "Blueprint"]),
+];
+
+/// The built-in looks of a group (0 = all of them, 1.. = `LOOK_GROUPS`), as places in
+/// `builtin_look_presets`.
+pub fn looks_in_group(group: usize) -> Vec<usize> {
+    LOOK_GROUPS
+        .iter()
+        .enumerate()
+        .filter(|(g, _)| group == 0 || group == g + 1)
+        .flat_map(|(_, (_, names))| names.iter())
+        .filter_map(|n| BUILTIN_LOOK_NAMES.iter().position(|b| b == n))
+        .collect()
+}
 
 pub fn builtin_look_presets() -> Vec<LookPreset> {
     let base = Fence::default();
@@ -1000,9 +1170,253 @@ pub fn builtin_look_presets() -> Vec<LookPreset> {
         border_color: [255, 255, 255, 255],
         border_width: 1.0,
         border_style: 4,
+        ..base.clone()
+    };
+    // The next four fix their text colour: their tints are chosen so it reads on any wallpaper.
+    // Misted slate glass: strong live blur, fine grain and a soft light round the inner edge.
+    let frosted = Fence {
+        color: [62, 76, 94],
+        alpha: 190,
+        blur: 36,
+        corner: 14.0,
+        border_color: [255, 255, 255, 60],
+        texture: true,
+        texture_strength: 18,
+        inner_glow: 1,
+        inner_glow_color: Some([225, 238, 255]),
+        inner_glow_size: 45,
+        inner_glow_strength: 40,
+        text_mode: 1,
+        ..base.clone()
+    };
+    // Near-black violet with a thin pink-to-cyan border that glows inwards in its own colours, a soft
+    // pink halo all round and a light under the mouse.
+    let neon_edge = Fence {
+        color: [14, 10, 28],
+        alpha: 230,
+        blur: 10,
+        corner: 14.0,
+        border_color: [255, 60, 200, 255],
+        border_gradient: Some([0, 220, 255]),
+        border_width: 1.5,
+        inner_glow: 1,
+        inner_glow_size: 60,
+        inner_glow_strength: 70,
+        shadow: true,
+        shadow_from: 1,
+        shadow_color: [255, 60, 200],
+        shadow_dir: 1,
+        shadow_size: 150,
+        shadow_strength: 120,
+        mouse_light: true,
+        title_weight: 1,
+        text_mode: 1,
+        ..base.clone()
+    };
+    // A very round, sunken box with calm grey icons.
+    let soft_well = Fence {
+        color: [40, 45, 55],
+        alpha: 205,
+        blur: 18,
+        corner: 22.0,
+        border_color: [255, 255, 255, 22],
+        inner_glow: 2,
+        inner_glow_size: 70,
+        inner_glow_strength: 80,
+        icon_tint: 1,
+        tab_style: 2,
+        text_mode: 1,
+        ..base.clone()
+    };
+    // Brown wrapping paper with a strong grain, darker towards one corner, and dark ink.
+    let kraft_paper = Fence {
+        color: [212, 186, 146],
+        alpha: 240,
+        blur: 0,
+        corner: 4.0,
+        border_color: [100, 72, 40, 150],
+        texture: true,
+        texture_strength: 45,
+        gradient: Some(Gradient { color2: [150, 116, 76], alpha2: 90, angle: 2, wallpaper: false }),
+        inner_glow: 2,
+        inner_glow_size: 50,
+        inner_glow_strength: 30,
+        shadow: true,
+        shadow_size: 130,
+        header_style: 2,
+        text_color: [44, 30, 18],
+        text_shadow: false,
+        text_mode: 2,
+        ..base.clone()
+    };
+    // Eight quiet looks made with the inner light, two-colour borders, soft coloured shadows and the
+    // light that follows the mouse. Like the four above, each fixes its text colour.
+    // Deep navy with a hairline that runs from silver to blue.
+    let midnight = Fence {
+        color: [12, 20, 40],
+        alpha: 225,
+        blur: 20,
+        corner: 14.0,
+        border_color: [190, 208, 240, 150],
+        border_gradient: Some([60, 96, 170]),
+        border_width: 1.0,
+        gradient: Some(Gradient { color2: [28, 44, 84], alpha2: 110, angle: 0, wallpaper: false }),
+        inner_glow: 1,
+        inner_glow_color: Some([120, 160, 235]),
+        inner_glow_size: 60,
+        inner_glow_strength: 22,
+        shadow: true,
+        shadow_size: 170,
+        shadow_strength: 110,
+        mouse_light: true,
+        text_mode: 1,
+        ..base.clone()
+    };
+    // Dark plum with a thin rose-gold line and a breath of warm light.
+    let rose_gold = Fence {
+        color: [38, 28, 34],
+        alpha: 230,
+        blur: 16,
+        corner: 16.0,
+        border_color: [240, 198, 178, 210],
+        border_gradient: Some([170, 112, 104]),
+        border_width: 1.0,
+        inner_glow: 1,
+        inner_glow_color: Some([232, 176, 160]),
+        inner_glow_size: 55,
+        inner_glow_strength: 20,
+        shadow: true,
+        shadow_size: 160,
+        shadow_strength: 100,
+        header_style: 2,
+        mouse_light: true,
+        text_color: [246, 232, 226],
+        text_mode: 1,
+        ..base.clone()
+    };
+    // Dark teal fading to violet; the border and the light inside follow the same colours.
+    let aurora = Fence {
+        color: [10, 38, 44],
+        alpha: 225,
+        blur: 20,
+        corner: 18.0,
+        border_color: [94, 234, 200, 190],
+        border_gradient: Some([150, 110, 240]),
+        border_width: 1.0,
+        gradient: Some(Gradient { color2: [44, 28, 84], alpha2: 215, angle: 2, wallpaper: false }),
+        inner_glow: 1,
+        inner_glow_size: 80,
+        inner_glow_strength: 32,
+        shadow: true,
+        shadow_size: 170,
+        shadow_strength: 100,
+        text_mode: 1,
+        ..base.clone()
+    };
+    // Warm near-black with the glow of embers rising from below.
+    let ember = Fence {
+        color: [26, 18, 16],
+        alpha: 235,
+        blur: 10,
+        corner: 12.0,
+        border_color: [255, 196, 120, 130],
+        border_gradient: Some([226, 84, 40]),
+        border_width: 1.0,
+        gradient: Some(Gradient { color2: [74, 32, 20], alpha2: 95, angle: 0, wallpaper: false }),
+        inner_glow: 1,
+        inner_glow_size: 55,
+        inner_glow_strength: 25,
+        shadow: true,
+        shadow_size: 150,
+        shadow_strength: 100,
+        mouse_light: true,
+        text_color: [250, 236, 224],
+        text_mode: 1,
+        ..base.clone()
+    };
+    // Neutral dark grey with a very fine grain; grey icons that take their colours under the mouse.
+    let graphite = Fence {
+        color: [34, 35, 38],
+        alpha: 235,
+        blur: 12,
+        corner: 10.0,
+        border_color: [255, 255, 255, 38],
+        border_width: 1.0,
+        texture: true,
+        texture_strength: 14,
+        inner_glow: 1,
+        inner_glow_color: Some([255, 255, 255]),
+        inner_glow_size: 45,
+        inner_glow_strength: 10,
+        shadow: true,
+        shadow_size: 170,
+        shadow_strength: 120,
+        calm_icons: true,
+        tab_style: 2,
+        text_mode: 1,
+        ..base.clone()
+    };
+    // Warm white with a hairline and a soft shadow, dark text.
+    let pearl = Fence {
+        color: [248, 246, 242],
+        alpha: 238,
+        blur: 20,
+        corner: 16.0,
+        border_color: [255, 255, 255, 255],
+        border_gradient: Some([206, 198, 188]),
+        border_width: 1.0,
+        inner_glow: 2,
+        inner_glow_size: 45,
+        inner_glow_strength: 7,
+        shadow: true,
+        shadow_size: 190,
+        shadow_strength: 80,
+        text_color: [48, 46, 44],
+        text_shadow: false,
+        text_mode: 2,
+        ..base.clone()
+    };
+    // Pale lavender with a light inner edge, dark text.
+    let lavender = Fence {
+        color: [218, 210, 240],
+        alpha: 236,
+        blur: 24,
+        corner: 18.0,
+        border_color: [255, 255, 255, 230],
+        border_gradient: Some([164, 146, 214]),
+        border_width: 1.0,
+        inner_glow: 1,
+        inner_glow_color: Some([255, 255, 255]),
+        inner_glow_size: 50,
+        inner_glow_strength: 55,
+        shadow: true,
+        shadow_size: 180,
+        shadow_strength: 80,
+        text_color: [48, 40, 72],
+        text_shadow: false,
+        text_mode: 2,
+        ..base.clone()
+    };
+    // Green-blue glass with a cut-glass edge.
+    let sea_glass = Fence {
+        color: [18, 62, 66],
+        alpha: 205,
+        blur: 30,
+        corner: 20.0,
+        border_color: [214, 255, 246, 255],
+        border_style: 4,
+        border_width: 1.0,
+        gradient: Some(Gradient { color2: [12, 44, 62], alpha2: 170, angle: 0, wallpaper: false }),
+        inner_glow: 1,
+        inner_glow_color: Some([140, 232, 214]),
+        inner_glow_size: 65,
+        inner_glow_strength: 20,
+        mouse_light: true,
+        text_color: [236, 250, 247],
+        text_mode: 1,
         ..base
     };
-    [glass, solid_dark, minimal, light_frost, accent, paper, neon, soft_shadow, wallpaper, blueprint, glow_edge, dark_card, acrylic, bright_edge]
+    [glass, solid_dark, minimal, light_frost, accent, paper, neon, soft_shadow, wallpaper, blueprint, glow_edge, dark_card, acrylic, bright_edge, frosted, neon_edge, soft_well, kraft_paper, midnight, rose_gold, aurora, ember, graphite, pearl, lavender, sea_glass]
         .into_iter()
         .zip(BUILTIN_LOOK_NAMES)
         .map(|(f, n)| LookPreset::from_fence(n, &f))
@@ -1883,8 +2297,35 @@ pub fn follow_index(sel: usize, from: usize, to: usize) -> usize {
 mod move_tests {
     use super::*;
 
+    #[test]
+    fn shadow_colour_follows_its_choice() {
+        let mut f = Fence { shadow_color: [1, 2, 3], ..Fence::default() };
+        let pick = |f: &Fence, wall| f.shadow_rgb([4, 5, 6], wall);
+        assert_eq!(pick(&f, Some([7, 8, 9])), [0; 3]);
+        f.shadow_from = 1;
+        assert_eq!(pick(&f, None), [1, 2, 3]);
+        f.shadow_from = 2;
+        assert_eq!(pick(&f, None), [4, 5, 6]);
+        f.shadow_from = 3;
+        assert_eq!((pick(&f, Some([7, 8, 9])), pick(&f, None)), ([7, 8, 9], [0; 3]));
+        assert!(!f.uses_wallpaper_colour(), "no shadow, nothing to read");
+        f.shadow = true;
+        assert!(f.uses_wallpaper_colour());
+    }
+
     /// A saved look, written to the layout file and read back, gives a box every look option
     /// of the box it was saved from (corners, border, glass, text, effects…).
+    #[test]
+    fn frosted_glass_replaces_the_blur_only_while_it_works() {
+        let mut f = Fence { blur: MAX_BLUR, frost: true, frost_blur: 200, frost_colour: 250, ..Fence::default() };
+        // Not working here (or no glass): the box is as if the switch were off.
+        assert_eq!((f.frost_amounts(), f.uses_wall_blur()), (None, true));
+        f.frost_shown = true;
+        assert_eq!((f.frost_amounts(), f.uses_wall_blur()), (Some([60.0, 2.0]), false));
+        let old: Fence = serde_json::from_str("{}").expect("old box");
+        assert_eq!((old.frost, old.frost_blur, old.frost_colour), (false, 20, 125));
+    }
+
     #[test]
     fn preset_keeps_every_look_option() {
         let mut src = Fence::default();
@@ -1894,10 +2335,18 @@ mod move_tests {
         src.border_width = 2.5;
         src.corner = 13.0;
         src.blur = 33;
+        src.frost = true;
+        src.frost_blur = 45;
+        src.frost_colour = 180;
         src.text_color = [40, 50, 60];
         src.text_shadow = !src.text_shadow;
         src.shadow_size = 180;
         src.shadow_strength = 60;
+        src.shadow_from = 1;
+        src.shadow_color = [11, 12, 13];
+        src.shadow_dir = 3;
+        src.icon_tint = 2;
+        src.icon_tint_color = [21, 22, 23];
         src.font = "Bahnschrift".into();
         src.title_size = 21.0;
         src.caption_size = 9.5;
@@ -1933,6 +2382,11 @@ mod move_tests {
         src.view = 1;
         src.group_by = 2;
         src.hover_glow = !src.hover_glow;
+        src.mouse_light = !src.mouse_light;
+        src.inner_glow = 2;
+        src.inner_glow_color = Some([4, 5, 6]);
+        src.inner_glow_size = 70;
+        src.inner_glow_strength = 15;
         src.wall_blur = !src.wall_blur;
         src.tab_style = 2;
         src.group_dots = !src.group_dots;
@@ -2102,6 +2556,25 @@ mod move_tests {
         // The built-in Acrylic look is at the maximum.
         let acrylic = builtin_look_presets().into_iter().find(|p| p.name == "Acrylic").unwrap();
         assert!(acrylic.look.uses_wall_blur());
+    }
+
+    #[test]
+    fn newer_looks_read_on_light_and_dark_wallpapers() {
+        let lum = |c: [f32; 3]| {
+            let l = c.map(|v| if v / 255.0 <= 0.04045 { v / 255.0 / 12.92 } else { ((v / 255.0 + 0.055) / 1.055).powf(2.4) });
+            0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2]
+        };
+        for name in &BUILTIN_LOOK_NAMES[14..] {
+            let look = builtin_look_presets().into_iter().find(|p| p.name == *name).expect("look").look;
+            // Text mode 1: the box's own (light) colour. 2: dark ink.
+            let ink = if look.text_mode == 2 { [20.0; 3] } else { look.text_color.map(f32::from) };
+            let a = look.alpha as f32 / 255.0;
+            for wall in [0.0, 255.0] {
+                let back = lum(look.color.map(|c| c as f32 * a + wall * (1.0 - a)));
+                let (hi, lo) = (back.max(lum(ink)), back.min(lum(ink)));
+                assert!((hi + 0.05) / (lo + 0.05) >= 4.0, "{name} over {wall}");
+            }
+        }
     }
 
     #[test]
@@ -2389,6 +2862,23 @@ mod old_look_tests {
     }
 
     #[test]
+    fn every_offered_look_exists_once_and_the_retired_ones_are_still_found() {
+        let all = looks_in_group(0);
+        let named: usize = LOOK_GROUPS.iter().map(|(_, n)| n.len()).sum();
+        assert_eq!(all.len(), named, "a name in LOOK_GROUPS is not a built-in look");
+        let mut once = all.clone();
+        once.sort();
+        once.dedup();
+        assert_eq!(once.len(), all.len(), "a look is in two groups");
+        assert_eq!((1..=LOOK_GROUPS.len()).flat_map(looks_in_group).collect::<Vec<_>>(), all);
+        let retired: Vec<&str> = (0..BUILTIN_LOOK_NAMES.len()).filter(|i| !all.contains(i)).map(|i| BUILTIN_LOOK_NAMES[i]).collect();
+        assert_eq!(retired, ["Solid dark", "Accent", "Paper", "Soft shadow", "Glow edge", "Dark card"]);
+        for n in retired {
+            assert!(Layout::default().find_look(n).is_some(), "{n}");
+        }
+    }
+
+    #[test]
     fn night_look_keeps_an_edit_made_in_the_evening() {
         let a = Fence { id: 1, color: [9, 9, 9], ..Fence::default() };
         let mut l = Layout { fences: vec![a], ..Layout::default() };
@@ -2455,5 +2945,22 @@ mod old_look_tests {
         let g: Gradient = serde_json::from_str(r#"{"color2":[1,2,3],"alpha2":50,"angle":1}"#).expect("old fade");
         assert!(!g.wallpaper);
         assert_eq!((g.color2, g.alpha2, g.angle), ([1, 2, 3], 50, 1));
+    }
+}
+
+#[cfg(test)]
+mod this_pc_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_switch_turns_sync_on() {
+        assert!(!Settings::default().sync_onedrive);
+        let mine = Settings::default();
+        for from_sync in [false, true] {
+            let mut other = Settings { sync_onedrive: true, low_priority: !mine.low_priority, ..Default::default() };
+            other.keep_this_pcs_choices(&mine, from_sync);
+            assert!(!other.sync_onedrive);
+            assert_eq!(other.low_priority == mine.low_priority, from_sync);
+        }
     }
 }

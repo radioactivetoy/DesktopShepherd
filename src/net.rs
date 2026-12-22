@@ -32,6 +32,13 @@ pub enum NetError {
     Unavailable,
 }
 
+impl NetError {
+    /// The server was never reached or stopped answering (rather than refusing or saying something odd).
+    pub fn offline(&self) -> bool {
+        matches!(self, NetError::NoSession | NetError::Connect(_) | NetError::Send(..) | NetError::NoAnswer(..) | NetError::Interrupted)
+    }
+}
+
 impl std::fmt::Display for NetError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

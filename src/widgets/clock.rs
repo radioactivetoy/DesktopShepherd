@@ -167,7 +167,7 @@ fn paint_zones(ui: &mut Ui, zones: &[(String, String)], h24: bool, sc: f32, now:
         } else {
             label.trim().to_string()
         };
-        let text = if h24 { there.format("%H:%M").to_string() } else { there.format("%I:%M %p").to_string() };
+        let text = crate::regional::time_of_day(chrono::Timelike::hour(&there), chrono::Timelike::minute(&there), h24);
         let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().min(300.0), row_h), Sense::hover());
         let p = ui.painter_at(rect);
         let col = if night { crate::ink::gray(150) } else { crate::ink::gray(225) };
@@ -197,6 +197,12 @@ fn clock_angles(hour: u32, minute: u32, second: u32, with_seconds: bool) -> (f32
     let min = (minute as f32 + s / 60.0) / 60.0;
     let hr = ((hour % 12) as f32 + minute as f32 / 60.0) / 12.0;
     (hr, min, second as f32 / 60.0)
+}
+
+/// The digital time's size: as large as fits `room` (width, height), given what it measures at
+/// size 44, within limits.
+fn digital_size(at_44: (f32, f32), room: (f32, f32)) -> f32 {
+    (44.0 * (room.0 / at_44.0.max(1.0)).min(room.1 / at_44.1.max(1.0))).clamp(20.0, 160.0)
 }
 
 /// A round clock face: ticks, hour and minute hands, a second hand when `seconds` is on.
@@ -234,8 +240,8 @@ fn paint_analog(ui: &mut Ui, d: f32, now: chrono::DateTime<chrono::Local>, secon
 impl DeskWidget for Clock {
     fn ui(&self, ui: &mut Ui, data: &mut Value) -> WidgetOutput {
         let now = chrono::Local::now();
-        let h24 = data.get("h24").and_then(|v| v.as_bool()).unwrap_or(true);
-        let time = if h24 { now.format("%H:%M").to_string() } else { now.format("%I:%M %p").to_string() };
+        let h24 = data_bool(data, "h24", crate::regional::get().h24);
+        let time = crate::regional::time_of_day(chrono::Timelike::hour(&now), chrono::Timelike::minute(&now), h24);
         let sc = text_scale(data);
         let changed = false;
         let analog = data.get("face").and_then(|v| v.as_str()) == Some("analog");
@@ -260,7 +266,17 @@ impl DeskWidget for Clock {
                     ui.add_space(2.0);
                     ui.label(egui::RichText::new(crate::i18n::long_date(now.date_naive())).size(14.0 * sc).color(crate::ink::gray(200)));
                 } else {
-                    crate::ink::halo_label(ui, time, 44.0 * sc, crate::ink::strong());
+                    // The time fills the box; a smaller text size makes it smaller.
+                    // (Measured with zeros, so the size doesn't change from minute to minute.)
+                    let sample: String = time.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect();
+                    let at_44 = ui.painter().layout_no_wrap(sample, egui::FontId::proportional(44.0), crate::ink::strong()).size();
+                    // The date line and (as many as fit of) the zones keep their room.
+                    let date_h = 14.0 * sc * 1.4 + 8.0;
+                    let row_h = 18.0 * sc;
+                    let rows = zones.len().min(((ui.available_height() - date_h - 50.0) / row_h).floor().max(0.0) as usize);
+                    let extra = if rows > 0 { rows as f32 * row_h + 10.0 } else { 0.0 };
+                    let size = digital_size((at_44.x, at_44.y), (ui.available_width() - 12.0, ui.available_height() - date_h - extra)) * sc.min(1.0);
+                    crate::ink::halo_label(ui, time, size, crate::ink::strong());
                     ui.label(egui::RichText::new(crate::i18n::long_date(now.date_naive())).size(14.0 * sc).color(crate::ink::gray(200)));
                 }
                 paint_zones(ui, &zones, h24, sc, now);
@@ -277,48 +293,23 @@ impl DeskWidget for Clock {
     fn settings(&self, ui: &mut Ui, data: &mut Value) -> bool {
         let mut changed = false;
         let analog = data.get("face").and_then(|v| v.as_str()) == Some("analog");
-        changed |= look_settings(ui, data, analog);
-        ui.horizontal(|ui| {
-            ui.label(t("Face"));
-            for (v, label) in [(false, t("Digital")), (true, t("Analog"))] {
-                if ui.selectable_label(analog == v, label).clicked() && analog != v {
-                    if v {
-                        data["face"] = json!("analog");
-                    } else if let Some(o) = data.as_object_mut() {
-                        o.remove("face");
-                    }
-                    changed = true;
-                }
-            }
-        });
-        if analog {
-            let mut seconds = data_bool(data, "seconds", false);
-            if ui.checkbox(&mut seconds, t("Second hand")).changed() {
-                data["seconds"] = json!(seconds);
-                changed = true;
-            }
-        }
-        let mut h24 = data_bool(data, "h24", true);
-        if ui.checkbox(&mut h24, t("24-hour clock")).changed() {
-            data["h24"] = json!(h24);
-            changed = true;
-        }
-        ui.add_space(6.0);
         ui.label(egui::RichText::new(t("Other time zones")).strong());
         let mut remove: Option<usize> = None;
+        let mut moved = None;
         if let Some(arr) = data.get("zones").and_then(|z| z.as_array()) {
-            for (i, z) in arr.iter().enumerate() {
+            let list_id = ui.make_persistent_id("clock-zones");
+            moved = crate::reorder::rows(ui, list_id, arr.len(), |ui, i| {
+                let z = &arr[i];
                 let id = z.get("id").and_then(|v| v.as_str()).unwrap_or("");
                 let label = z.get("label").and_then(|v| v.as_str()).unwrap_or("").trim();
                 let shown = tz::list().iter().find(|x| x.key == id).map(|x| x.display.clone()).unwrap_or_else(|| id.to_string());
-                ui.horizontal(|ui| {
-                    if ui.small_button(t("Remove")).clicked() {
-                        remove = Some(i);
-                    }
-                    ui.label(if label.is_empty() { shown } else { format!("{label}  ({shown})") });
-                });
-            }
+                if ui.small_button(t("Remove")).clicked() {
+                    remove = Some(i);
+                }
+                ui.label(if label.is_empty() { shown } else { format!("{label}  ({shown})") });
+            });
         }
+        changed |= crate::reorder::apply(data, "zones", moved);
         if let Some(i) = remove {
             if let Some(arr) = data.get_mut("zones").and_then(|z| z.as_array_mut()) {
                 if i < arr.len() {
@@ -360,6 +351,51 @@ impl DeskWidget for Clock {
                 d.insert_temp(sid.with("label"), label);
             });
         }
+        let mut h24 = data_bool(data, "h24", crate::regional::get().h24);
+        if ui.checkbox(&mut h24, t("24-hour clock")).changed() {
+            data["h24"] = json!(h24);
+            changed = true;
+        }
+        ui.separator();
+        ui.label(egui::RichText::new(t("Look")).strong());
+        ui.horizontal(|ui| {
+            ui.label(t("Face"));
+            for (v, label) in [(false, t("Digital")), (true, t("Analog"))] {
+                if ui.selectable_label(analog == v, label).clicked() && analog != v {
+                    if v {
+                        data["face"] = json!("analog");
+                    } else if let Some(o) = data.as_object_mut() {
+                        o.remove("face");
+                    }
+                    changed = true;
+                }
+            }
+        });
+        if analog {
+            let mut seconds = data_bool(data, "seconds", false);
+            if ui.checkbox(&mut seconds, t("Second hand")).changed() {
+                data["seconds"] = json!(seconds);
+                changed = true;
+            }
+        }
+        // (Only the analog face has a highlight colour: the second hand.)
+        if data.get("face").and_then(|v| v.as_str()) == Some("analog") {
+            changed |= accent_setting(ui, data);
+        }
+        changed |= text_size_setting(ui, data);
         changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_time_fills_the_box_within_limits() {
+        assert_eq!(digital_size((100.0, 50.0), (200.0, 300.0)), 88.0);
+        assert_eq!(digital_size((100.0, 50.0), (300.0, 50.0)), 44.0);
+        assert_eq!(digital_size((100.0, 50.0), (2000.0, 2000.0)), 160.0);
+        assert_eq!(digital_size((100.0, 50.0), (10.0, -5.0)), 20.0);
     }
 }

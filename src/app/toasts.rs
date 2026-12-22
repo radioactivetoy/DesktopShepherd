@@ -1,12 +1,33 @@
 use super::*;
 
 impl DeskApp {
-    /// A small note at the bottom of the main monitor after a box was deleted, with "Undo".
+    /// Whether "Undo" is for removed tasks (true) or a deleted box (false), and how long ago that
+    /// was: whichever happened last. None when neither did in the last 8 seconds.
+    #[cfg(windows)]
+    fn last_removal(&self) -> Option<(bool, Duration)> {
+        let tasks = self.removed_tasks.last().map(|r| r.2.elapsed());
+        let boxes = self.deleted.last().map(|d| d.1.elapsed());
+        newest_removal(tasks, boxes, Duration::from_secs(8))
+    }
+
+    /// A small note at the bottom of the main monitor after a box was deleted or tasks were taken
+    /// off a To-do list, with "Undo".
     #[cfg(windows)]
     pub(super) fn show_undo_toast(&mut self, ctx: &egui::Context) {
-        let Some((f, at)) = self.deleted.last() else { return };
-        let name = f.name.clone();
-        let left = Duration::from_secs(8).saturating_sub(at.elapsed());
+        let Some((of_tasks, age)) = self.last_removal() else { return };
+        let message = if of_tasks {
+            match self.removed_tasks.last().map(|r| r.1.as_slice()) {
+                Some([(_, task)]) => tf("“{}” deleted", &[&task["t"].as_str().unwrap_or("")]),
+                Some(tasks) => tf("{} tasks deleted", &[&tasks.len()]),
+                None => return,
+            }
+        } else {
+            match self.deleted.last() {
+                Some((f, _)) => tf("“{}” deleted", &[&f.name]),
+                None => return,
+            }
+        };
+        let left = Duration::from_secs(8).saturating_sub(age);
         let scale = desktop::system_scale();
         let work = desktop::work_area_at(Pos2::new(10.0, 10.0), scale);
         let (w, h) = (380.0_f32, 52.0_f32);
@@ -18,19 +39,23 @@ impl DeskApp {
             hosts.panel(UNDO_PANEL, crate::host::PanelKind::Menu, "DesktopShepherd undo", rect_px, true, force, |pctx| {
                 let frame = egui::Frame::new().fill(crate::theme::menu()).stroke(egui::Stroke::new(1.0_f32, crate::theme::line())).inner_margin(egui::Margin::symmetric(14, 10));
                 egui::CentralPanel::default().frame(frame).show(pctx, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.add(egui::Label::new(egui::RichText::new(tf("“{}” deleted", &[&name])).size(14.0).color(crate::theme::strong())).truncate());
-                        ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                            if ui.button(egui::RichText::new(t("Undo")).size(14.0)).clicked() {
-                                undo = true;
-                            }
+                    // (The button first: a long name is cut, never the button.)
+                    ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if ui.button(egui::RichText::new(t("Undo")).size(14.0)).clicked() {
+                            undo = true;
+                        }
+                        ui.with_layout(egui::Layout::left_to_right(Align::Center), |ui| {
+                            ui.add(egui::Label::new(egui::RichText::new(&message).size(14.0).color(crate::theme::strong())).truncate());
                         });
                     });
                 });
             });
             self.hosts = Some(hosts);
         }
-        if undo {
+        if undo && of_tasks {
+            self.undo_removed_tasks();
+            crate::runloop::wake_after(Duration::ZERO);
+        } else if undo {
             if let Some((f, _)) = self.deleted.last() {
                 self.actions.push(Act::RestoreDeleted(f.id));
             }
@@ -142,7 +167,7 @@ impl DeskApp {
 }
 
 impl DeskApp {
-    /// The toasts (update question, note, update offer, "Box deleted · Undo"), held back while a
+    /// The toasts (update question, note, update offer, "… deleted · Undo"), held back while a
     /// full-screen app runs or the screen is off.
     #[cfg(windows)]
     pub(super) fn show_toasts(&mut self, ctx: &egui::Context) {
@@ -164,6 +189,10 @@ impl DeskApp {
         } else if let Some(h) = self.hosts.as_mut() {
             h.close_panel(UPDATES_ASK_PANEL);
         }
+        // A timer that rang (kept until now if a full-screen app was in front).
+        if let Some(text) = crate::timer::take_rang() {
+            self.note = Some((text, Instant::now()));
+        }
         // A short message (a refused rename…) for 6 seconds.
         if self.note.as_ref().map(|(_, t)| t.elapsed() < Duration::from_secs(6)).unwrap_or(false) {
             self.show_note_toast(ctx);
@@ -178,12 +207,38 @@ impl DeskApp {
         } else if let Some(h) = self.hosts.as_mut() {
             h.close_panel(UPDATE_PANEL);
         }
-        // "Box deleted · Undo" for 8 seconds after a delete.
-        if self.deleted.last().map(|(_, t)| t.elapsed() < Duration::from_secs(8)).unwrap_or(false) {
+        // "… deleted · Undo" for 8 seconds after a box or a task was deleted.
+        if self.last_removal().is_some() {
             self.show_undo_toast(ctx);
         } else if let Some(h) = self.hosts.as_mut() {
             h.close_panel(UNDO_PANEL);
         }
         }
+    }
+}
+
+/// Which of the two removals "Undo" is for: true = tasks, false = a box; with its age. The newer
+/// one wins; one older than `shown` is over.
+fn newest_removal(tasks: Option<Duration>, boxes: Option<Duration>, shown: Duration) -> Option<(bool, Duration)> {
+    let pick = match (tasks, boxes) {
+        (Some(t), Some(b)) if t <= b => (true, t),
+        (_, Some(b)) => (false, b),
+        (Some(t), None) => (true, t),
+        (None, None) => return None,
+    };
+    (pick.1 < shown).then_some(pick)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn undo_is_for_the_latest_removal() {
+        let s = Duration::from_secs;
+        assert_eq!(newest_removal(Some(s(1)), Some(s(3)), s(8)), Some((true, s(1))));
+        assert_eq!(newest_removal(Some(s(5)), Some(s(3)), s(8)), Some((false, s(3))));
+        assert_eq!(newest_removal(Some(s(9)), None, s(8)), None);
+        assert_eq!(newest_removal(None, None, s(8)), None);
     }
 }

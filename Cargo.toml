@@ -1,6 +1,6 @@
 [package]
 name = "desktopshepherd"
-version = "1.0.32"
+version = "2.0.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "A lightweight desktop icon organizer: boxes (fences) on your desktop, plus widgets."
@@ -13,7 +13,7 @@ path = "src/main.rs"
 egui = { version = "0.31", default-features = false, features = ["default_fonts"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "ico"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "ico", "bmp"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 dirs = "5"
 blowfish = "0.9"
@@ -30,6 +30,7 @@ windows = { version = "0.58", features = [
     "Win32_UI_HiDpi",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Dwm",
+    "Win32_Graphics_Imaging",
     "Win32_UI_Controls",
     "Win32_Storage_Xps",
     "Win32_UI_Input_KeyboardAndMouse",
@@ -90,6 +91,10 @@ windows = { version = "0.58", features = [
     "Win32_Devices_DeviceAndDriverInstallation",
     "ApplicationModel",
     "Win32_System_IO",
+    "Graphics_Effects",
+    "Win32_System_WinRT_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D",
+    "Win32_Graphics_Direct2D_Common",
 ] }
 
 [profile.dev]
