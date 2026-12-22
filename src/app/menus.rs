@@ -47,6 +47,26 @@ pub(super) struct MenuNav {
     land: Option<Land>,
     /// Where the mouse was (screen points): it takes over only when it really moves.
     mouse_at: Option<Pos2>,
+    /// The width the widest row drawn needs, texts in full.
+    wanted: f32,
+}
+
+/// A menu grows with its texts up to this; past it they end in "…".
+const MENU_MAX_W: f32 = 320.0;
+
+/// The menu window's width: what its rows need (`wanted`, plus `edges` for the frame and scroll
+/// bar), never narrower than it is now (no jumping between submenus) nor wider than the limit.
+fn menu_width(now: f32, wanted: f32, edges: f32) -> f32 {
+    (wanted + edges).min(MENU_MAX_W).max(now)
+}
+
+/// `text` on one line, ending in "…" when wider than `width`; also whether it was cut.
+fn one_line(ui: &egui::Ui, text: &str, size: f32, color: Color32, width: f32) -> (std::sync::Arc<egui::Galley>, bool) {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), FontId::proportional(size), color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+    let galley = ui.painter().layout_job(job);
+    let cut = galley.elided;
+    (galley, cut)
 }
 
 /// The row the highlight goes to from `from`. `enabled` lists the page's rows in order (greyed ones
@@ -151,6 +171,11 @@ impl RowResp {
 
 /// A full-width menu row: icon, label, optional right-side mark (✓ or ›).
 fn row(ui: &mut egui::Ui, nav: &mut MenuNav, icon_char: char, text: &str, mark: Option<char>, enabled: bool) -> RowResp {
+    row_detail(ui, nav, icon_char, text, mark, "", enabled)
+}
+
+/// `row` with a faint `detail` on the right (a shortcut), which the label never runs into.
+fn row_detail(ui: &mut egui::Ui, nav: &mut MenuNav, icon_char: char, text: &str, mark: Option<char>, detail: &str, enabled: bool) -> RowResp {
     let h = 34.0;
     // Not focusable: the menu moves its own highlight, egui's focus would choose a second row.
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), h), if enabled { Sense::CLICK } else { Sense::hover() });
@@ -171,13 +196,22 @@ fn row(ui: &mut egui::Ui, nav: &mut MenuNav, icon_char: char, text: &str, mark: 
         p.rect_filled(rect, egui::CornerRadius::same(4), crate::theme::hover());
     }
     let fg = if enabled { crate::theme::text() } else { crate::theme::disabled() };
-    let font = FontId::proportional(14.0);
     p.text(Pos2::new(rect.min.x + 14.0, rect.center().y), egui::Align2::LEFT_CENTER, icon_char.to_string(), FontId::proportional(16.0), fg);
-    p.text(Pos2::new(rect.min.x + 44.0, rect.center().y), egui::Align2::LEFT_CENTER, text, font.clone(), fg);
+    // What sits at the right end, and the room it takes from the label.
+    let shown_detail = (!detail.is_empty()).then(|| p.layout_no_wrap(detail.to_string(), FontId::proportional(13.0), if enabled { crate::theme::faint() } else { fg }));
+    let right = shown_detail.as_ref().map(|g| g.size().x + 12.0).or(mark.map(|_| 20.0)).unwrap_or(0.0);
+    let full = p.layout_no_wrap(text.to_string(), FontId::proportional(14.0), fg).size().x;
+    nav.wanted = nav.wanted.max(44.0 + full + right + 12.0);
+    let (label, cut) = one_line(ui, text, 14.0, fg, (rect.width() - 44.0 - right - 8.0).max(20.0));
+    p.galley(Pos2::new(rect.min.x + 44.0, rect.center().y - label.size().y / 2.0), label, fg);
+    if let Some(g) = shown_detail {
+        p.galley(Pos2::new(rect.max.x - 12.0 - g.size().x, rect.center().y - g.size().y / 2.0), g, fg);
+    }
     if let Some(m) = mark {
         p.text(Pos2::new(rect.max.x - 12.0, rect.center().y), egui::Align2::RIGHT_CENTER, m.to_string(), FontId::proportional(12.0), fg);
     }
     let resp = if enabled { resp.on_hover_cursor(CursorIcon::Default) } else { resp };
+    let resp = if cut { resp.on_hover_text(text) } else { resp };
     RowResp { resp, chosen: enabled && nav.choose && nav.kb == Some(i) }
 }
 
@@ -649,7 +683,7 @@ fn fence_menu(ui: &mut egui::Ui, nav: &mut MenuNav, fence: &mut Fence, st: &mut 
                         actions.push(Act::PasteHere { into: fence.id, shortcut: true });
                         close = true;
                     }
-                    if row(ui, nav, icon::UNDO, t("Undo"), None, crate::fileops::can_undo()).on_hover_text(t("Ctrl+Z on the desktop")).clicked() {
+                    if row_detail(ui, nav, icon::UNDO, t("Undo"), None, t("Ctrl+Z"), crate::fileops::can_undo()).on_hover_text(t("Ctrl+Z on the desktop")).clicked() {
                         actions.push(Act::Undo);
                         close = true;
                     }
@@ -1063,7 +1097,7 @@ impl DeskApp {
             }
             self.hosts = Some(hosts);
         }
-        if (measured.y - m.size.y).abs() > 1.0 {
+        if (measured - m.size).length() > 1.0 {
             m.size = measured;
             ctx.request_repaint();
         }
@@ -1129,12 +1163,14 @@ impl DeskApp {
                     m.shown_page = m.page;
                 }
                 let h = area.show(ui, |ui| {
-                    ui.set_width(m.size.x - 12.0 - if tall { ui.spacing().scroll.allocated_width() } else { 0.0 });
+                    let bar_width = if tall { ui.spacing().scroll.allocated_width() } else { 0.0 };
+                    ui.set_width(m.size.x - 12.0 - bar_width);
                     let top = ui.cursor().min.y;
                     self.ui.menu_at = m.at;
                     let drawn = m.page;
                     m.nav.rows.clear();
                     m.nav.hovered = None;
+                    m.nav.wanted = 0.0;
                     match m.target.clone() {
                         MenuTarget::Create => {
                             *close |= create_menu(ui, &mut m.nav, &mut self.actions);
@@ -1181,14 +1217,15 @@ impl DeskApp {
                         m.nav.reveal = true;
                         ctx.request_repaint();
                     }
-                    height
+                    (height, bar_width)
                 }).inner;
+                let (h, bar_width) = h;
                 let (height, tall_now) = menu_height(h, max_h);
                 if tall_now != m.tall {
                     m.tall = tall_now;
                     ctx.request_repaint();
                 }
-                *measured = Vec2::new(m.size.x, height);
+                *measured = Vec2::new(menu_width(m.size.x, m.nav.wanted, 12.0 + bar_width), height);
             });
         }
     }
@@ -1211,6 +1248,14 @@ mod tests {
         assert_eq!(menu_height(700.0, 700.0), (700.0, false));
         assert_eq!(menu_height(930.0, 700.0), (700.0, true));
         assert_eq!(menu_height(10.0, 700.0), (40.0, false));
+    }
+
+    #[test]
+    fn a_menu_grows_with_its_texts_up_to_a_limit() {
+        assert_eq!(menu_width(270.0, 200.0, 12.0), 270.0);
+        assert_eq!(menu_width(270.0, 290.0, 12.0), 302.0);
+        assert_eq!(menu_width(270.0, 500.0, 12.0), 320.0);
+        assert_eq!(menu_width(302.0, 200.0, 12.0), 302.0);
     }
 
     #[test]
