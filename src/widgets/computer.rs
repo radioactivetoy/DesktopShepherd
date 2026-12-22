@@ -236,7 +236,7 @@ fn status_line(ui: &mut Ui, icon: char, text: &str, detail: &str, color: Color32
 pub(super) struct Laptop;
 
 /// The Computer widget's lines that can be turned on or off: data key, label, shown by default.
-const COMPUTER_LINES: [(&str, &str, bool); 15] = [
+pub(super) const COMPUTER_LINES: [(&str, &str, bool); 15] = [
     ("show_name", "Computer name", true),
     ("show_user", "Signed-in user", false),
     ("show_uptime", "Time since Windows started", true),

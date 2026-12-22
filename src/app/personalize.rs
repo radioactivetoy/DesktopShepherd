@@ -11,6 +11,12 @@ const COLORS: &[(&str, [u8; 3], u8)] = &[
     ("Glass (clear)", [0, 0, 0], 30),
 ];
 
+/// The colour dots' names (for the translation test).
+#[cfg(test)]
+pub(super) fn colour_names() -> Vec<&'static str> {
+    COLORS.iter().map(|c| c.0).collect()
+}
+
 /// Gives `fence` the look of entry `i` (the built-in looks first, then the person's saved ones).
 /// A built-in look has no picture of its own, so the box keeps the picture it has. `keep_icon` /
 /// `keep_pos`: the box keeps its own title symbol / title placement (the "keep" options).

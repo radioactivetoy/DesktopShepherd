@@ -40,6 +40,10 @@ mod settings_pages;
 mod style;
 mod toasts;
 mod ui_kit;
+#[cfg(test)]
+pub(crate) fn colour_names() -> Vec<&'static str> {
+    personalize::colour_names()
+}
 
 /// Ids of the program's own panel windows (box ids are small numbers, so these count down from the top).
 #[allow(dead_code)]
