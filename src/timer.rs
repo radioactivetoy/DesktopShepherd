@@ -356,28 +356,6 @@ impl DeskWidget for Timer {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pomodoro_lengths() {
-        let d = json!({});
-        let mins: Vec<i64> = (0..8).map(|r| pomodoro_len(&d, r) / 60_000).collect();
-        assert_eq!(mins, [25, 5, 25, 5, 25, 5, 25, 15]);
-        let own = json!({"work": 50, "short": 10, "long": 30});
-        assert_eq!((pomodoro_len(&own, 0), pomodoro_len(&own, 1), pomodoro_len(&own, 7)), (3_000_000, 600_000, 1_800_000));
-    }
-
-    #[test]
-    fn the_alarm_flashes_for_a_minute_at_most() {
-        assert_eq!(alarm_look(1000, 1000), (90, Some(Duration::from_millis(500))));
-        assert_eq!(alarm_look(1000, 1700), (40, Some(Duration::from_millis(300))));
-        assert_eq!(alarm_look(1000, 1000 + FLASH_MS), (90, None));
-        assert_eq!(alarm_look(0, 5000), (90, None));
-    }
-}
-
 /// A rounded button drawn on the widget: filled with `fill` (the main action), or outlined (with
 /// `selected`, outlined in the text colour and lightly filled). Lighter on hover, darker pressed.
 fn pill(ui: &mut Ui, r: egui::Rect, text: &str, fill: Option<Color32>, selected: bool, sc: f32, id: impl std::hash::Hash) -> egui::Response {
@@ -410,4 +388,26 @@ fn pill(ui: &mut Ui, r: egui::Rect, text: &str, fill: Option<Color32>, selected:
     };
     p.text(r.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(13.5 * sc), text_colour);
     resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pomodoro_lengths() {
+        let d = json!({});
+        let mins: Vec<i64> = (0..8).map(|r| pomodoro_len(&d, r) / 60_000).collect();
+        assert_eq!(mins, [25, 5, 25, 5, 25, 5, 25, 15]);
+        let own = json!({"work": 50, "short": 10, "long": 30});
+        assert_eq!((pomodoro_len(&own, 0), pomodoro_len(&own, 1), pomodoro_len(&own, 7)), (3_000_000, 600_000, 1_800_000));
+    }
+
+    #[test]
+    fn the_alarm_flashes_for_a_minute_at_most() {
+        assert_eq!(alarm_look(1000, 1000), (90, Some(Duration::from_millis(500))));
+        assert_eq!(alarm_look(1000, 1700), (40, Some(Duration::from_millis(300))));
+        assert_eq!(alarm_look(1000, 1000 + FLASH_MS), (90, None));
+        assert_eq!(alarm_look(0, 5000), (90, None));
+    }
 }
