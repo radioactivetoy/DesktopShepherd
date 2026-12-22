@@ -31,6 +31,7 @@ mod backup_list;
 mod boxes;
 mod tick;
 mod fence_logic;
+mod roll;
 mod fence_window;
 use fence_window::fence_window;
 mod file_actions;
@@ -236,6 +237,12 @@ struct UiState {
     icon_rename: Option<IconRename>,
     confirm_delete: Option<u64>,
     hover_open: HashSet<u64>,
+    /// Each box's roll-up / opening: where it is heading and how far it is.
+    rolls: HashMap<u64, roll::Roll>,
+    /// The "Animate boxes when they open and roll up" setting.
+    animate: bool,
+    /// The height the box being drawn shows, when less than its window's (for the glass).
+    drawn_height: Option<f32>,
     menu: Option<OpenMenu>,
     /// Boxes whose window corners Windows already rounds, with the radius asked for.
     rounded: HashMap<u64, i32>,

@@ -148,6 +148,11 @@ pub struct Fence {
     pub shadow_size: u16,
     /// Drop shadow darkness in percent of the standard (25..200, default 100).
     pub shadow_strength: u16,
+    /// Drop shadow colour: 0 black, 1 `shadow_color`, 2 Windows' accent colour, 3 the wallpaper's.
+    pub shadow_from: u8,
+    pub shadow_color: [u8; 3],
+    /// Which way the shadow falls, see `shadow::direction` (0 below, 1 all round).
+    pub shadow_dir: u8,
     /// "Raised look": edge lighting and a sheen on the glass.
     #[serde(default)]
     pub raised: bool,
@@ -494,6 +499,9 @@ impl Default for Fence {
             shadow: false,
             shadow_size: 100,
             shadow_strength: 100,
+            shadow_from: 0,
+            shadow_color: [90, 170, 255],
+            shadow_dir: 0,
             raised: false,
             header_style: 0,
             title_align: 0,
@@ -560,9 +568,20 @@ impl Default for Fence {
 pub const MAX_BLUR: u8 = 40;
 
 impl Fence {
-    /// True when something about the box takes its colour from the wallpaper (box, border or colour fade).
+    /// The drop shadow's colour now; `accent` is Windows' accent colour, `wall` the wallpaper's
+    /// (black while that is not known yet).
+    pub fn shadow_rgb(&self, accent: [u8; 3], wall: Option<[u8; 3]>) -> [u8; 3] {
+        match self.shadow_from {
+            1 => self.shadow_color,
+            2 => accent,
+            3 => wall.unwrap_or([0; 3]),
+            _ => [0; 3],
+        }
+    }
+
+    /// True when something about the box takes its colour from the wallpaper (box, border, shadow or colour fade).
     pub fn uses_wallpaper_colour(&self) -> bool {
-        self.wallpaper_tint || self.wallpaper_border || self.gradient.as_ref().is_some_and(|g| g.wallpaper)
+        self.wallpaper_tint || self.wallpaper_border || (self.shadow && self.shadow_from == 3) || self.gradient.as_ref().is_some_and(|g| g.wallpaper)
     }
 
     /// True when the box shows the program's blurred wallpaper (Blur at its maximum).
@@ -595,6 +614,9 @@ impl Fence {
         self.shadow = o.shadow;
         self.shadow_size = o.shadow_size;
         self.shadow_strength = o.shadow_strength;
+        self.shadow_from = o.shadow_from;
+        self.shadow_color = o.shadow_color;
+        self.shadow_dir = o.shadow_dir;
         self.raised = o.raised;
         self.header_style = o.header_style;
         self.title_align = o.title_align;
@@ -701,6 +723,8 @@ pub struct Settings {
     pub pause_fullscreen: bool,
     /// Rolled-up boxes open while the mouse is over them.
     pub expand_on_hover: bool,
+    /// Boxes slide open and rolled up instead of jumping (off too when Windows' animations are).
+    pub animate_boxes: bool,
     pub start_with_windows: bool,
     /// Lower this program's CPU priority so it never competes with other apps.
     pub low_priority: bool,
@@ -818,6 +842,7 @@ impl Default for Settings {
             hide_desktop_icons: true,
             pause_fullscreen: true,
             expand_on_hover: true,
+            animate_boxes: true,
             start_with_windows: false,
             low_priority: true,
             rescan_secs: 4,
@@ -1939,6 +1964,22 @@ pub fn follow_index(sel: usize, from: usize, to: usize) -> usize {
 mod move_tests {
     use super::*;
 
+    #[test]
+    fn shadow_colour_follows_its_choice() {
+        let mut f = Fence { shadow_color: [1, 2, 3], ..Fence::default() };
+        let pick = |f: &Fence, wall| f.shadow_rgb([4, 5, 6], wall);
+        assert_eq!(pick(&f, Some([7, 8, 9])), [0; 3]);
+        f.shadow_from = 1;
+        assert_eq!(pick(&f, None), [1, 2, 3]);
+        f.shadow_from = 2;
+        assert_eq!(pick(&f, None), [4, 5, 6]);
+        f.shadow_from = 3;
+        assert_eq!((pick(&f, Some([7, 8, 9])), pick(&f, None)), ([7, 8, 9], [0; 3]));
+        assert!(!f.uses_wallpaper_colour(), "no shadow, nothing to read");
+        f.shadow = true;
+        assert!(f.uses_wallpaper_colour());
+    }
+
     /// A saved look, written to the layout file and read back, gives a box every look option
     /// of the box it was saved from (corners, border, glass, text, effects…).
     #[test]
@@ -1954,6 +1995,9 @@ mod move_tests {
         src.text_shadow = !src.text_shadow;
         src.shadow_size = 180;
         src.shadow_strength = 60;
+        src.shadow_from = 1;
+        src.shadow_color = [11, 12, 13];
+        src.shadow_dir = 3;
         src.font = "Bahnschrift".into();
         src.title_size = 21.0;
         src.caption_size = 9.5;

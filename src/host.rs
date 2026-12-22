@@ -673,13 +673,15 @@ impl Quad {
 impl Glass {
     /// Gives the glass the box's size, tint, blur and corner radii (`radii`: top left, top right,
     /// bottom right, bottom left, in pixels). `compositor` is needed only the first time the radii
-    /// differ.
-    unsafe fn shape(&mut self, compositor: Option<&Compositor>, w: f32, h: f32, radii: [f32; 4], tint: Color, blur: f32) -> Result<()> {
+    /// differ. `h` is the height shown, `window_h` the window's (more while the box rolls): the
+    /// glass is cut at `h`, the contents keep their own size.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn shape(&mut self, compositor: Option<&Compositor>, w: f32, h: f32, window_h: f32, radii: [f32; 4], tint: Color, blur: f32) -> Result<()> {
         let size = Vector2 { X: w, Y: h };
         self.container.SetSize(size)?;
         self.backdrop.SetSize(size)?;
         self.tint.SetSize(size)?;
-        self.content.SetSize(size)?;
+        self.content.SetSize(Vector2 { X: w, Y: window_h })?;
         self.geo.SetSize(size)?;
         let uniform = radii.iter().all(|r| (*r - radii[0]).abs() < 0.01);
         let want_quads = !uniform && (self.quads.is_some() || compositor.is_some());
@@ -755,8 +757,9 @@ pub struct Host {
     glass: Option<Glass>,
     /// When egui asked to draw this box again (a timer, an animation), if it did.
     next: Option<std::time::Instant>,
-    /// The look and size last given to the composition layers (set again only on change).
-    applied: Option<([u8; 4], [u32; 4], u32, [u32; 2])>,
+    /// The look and size last given to the composition layers, and the height shown in pixels (set
+    /// again only on change).
+    applied: Option<([u8; 4], [u32; 4], u32, [u32; 2], u32)>,
     /// Setting that glass look failed: how often it was retried, and when to try next.
     glass_tries: u8,
     glass_retry: Option<std::time::Instant>,
@@ -1312,8 +1315,9 @@ impl HostSystem {
     /// Runs one egui frame for a box (creating its window if needed) and draws it — but only
     /// when the box has a reason to: `force` (shared data changed), input or a move/resize, a
     /// look change, or a redraw time egui asked for. Otherwise nothing runs and nothing is
-    /// presented. Returns true when the box was drawn.
-    pub fn frame(&mut self, id: u64, rect_points: [f32; 4], look: &Look, force: bool, mut ui: impl FnMut(&egui::Context)) -> bool {
+    /// presented. `ui` returns the height to show (points) when it is less than the window's (the
+    /// box is rolling). Returns true when the box was drawn.
+    pub fn frame(&mut self, id: u64, rect_points: [f32; 4], look: &Look, force: bool, mut ui: impl FnMut(&egui::Context) -> Option<f32>) -> bool {
         if !self.hosts.contains_key(&id) {
             let s = crate::desktop::system_scale();
             let r = [
@@ -1384,7 +1388,7 @@ impl HostSystem {
             let applied = (look.tint, look.radii.map(|r| (r * ppp).to_bits()), look.blur.to_bits(), [w, ht]);
             let has_input = h.shared.lock().map(|s| s.dirty).unwrap_or(true);
             let due = h.next.map(|t| t <= now).unwrap_or(false);
-            let changed = h.applied != Some(applied);
+            let changed = h.applied.map(|a| (a.0, a.1, a.2, a.3)) != Some(applied);
             let retry = h.glass_retry.is_some_and(|t| t <= now);
             if !(force || has_input || due || changed || retry) {
                 return false;
@@ -1397,23 +1401,6 @@ impl HostSystem {
             if changed {
                 h.glass_tries = 0; // a new look gets its own tries
             }
-            if changed || retry {
-                // Each change makes Windows recompose the box: only send what changed.
-                let mut failed = false;
-                if let Some(g) = h.glass.as_mut() {
-                    let tint = Color { A: look.tint[3], R: look.tint[0], G: look.tint[1], B: look.tint[2] };
-                    if let Err(e) = g.shape(self.compositor.as_ref(), w as f32, ht as f32, look.radii.map(|r| r * ppp), tint, look.blur) {
-                        failed = true;
-                        if !self.logged_error {
-                            self.logged_error = true;
-                            crate::storage::log_line(&format!("box glass shape could not be set: {e:?}"));
-                        }
-                    }
-                }
-                h.applied = Some(applied);
-                (h.glass_tries, h.glass_retry) = next_glass_try(failed, h.glass_tries, now);
-            }
-
             let (events, focused, dropped) = match h.shared.lock() {
                 Ok(mut s) => {
                     s.no_activate = look.no_activate;
@@ -1456,7 +1443,26 @@ impl HostSystem {
                     .collect(),
                 ..Default::default()
             };
-            let out = self.ctx.run(raw, |c| ui(c));
+            let mut drawn = None;
+            let out = self.ctx.run(raw, |c| drawn = ui(c));
+            // The glass is shaped after the contents, which decide how much of the box shows.
+            let shown = drawn.map_or(ht, |d| ((d * ppp).round().max(1.0) as u32).min(ht));
+            if changed || retry || h.applied.map(|a| a.4) != Some(shown) {
+                // Each change makes Windows recompose the box: only send what changed.
+                let mut failed = false;
+                if let Some(g) = h.glass.as_mut() {
+                    let tint = Color { A: look.tint[3], R: look.tint[0], G: look.tint[1], B: look.tint[2] };
+                    if let Err(e) = g.shape(self.compositor.as_ref(), w as f32, shown as f32, ht as f32, look.radii.map(|r| r * ppp), tint, look.blur) {
+                        failed = true;
+                        if !self.logged_error {
+                            self.logged_error = true;
+                            crate::storage::log_line(&format!("box glass shape could not be set: {e:?}"));
+                        }
+                    }
+                }
+                h.applied = Some((applied.0, applied.1, applied.2, applied.3, shown));
+                (h.glass_tries, h.glass_retry) = next_glass_try(failed, h.glass_tries, now);
+            }
             if let Ok(mut s) = h.shared.lock() {
                 s.cursor = out.platform_output.cursor_icon;
             }

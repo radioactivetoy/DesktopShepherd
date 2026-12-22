@@ -220,6 +220,7 @@ impl DeskApp {
         ui.rounded.remove(&id);
         ui.focused.remove(&id);
         ui.hover_open.remove(&id);
+        ui.rolls.remove(&id);
         ui.hover_at.remove(&id);
         ui.hot_boxes.remove(&id);
         ui.moved_by_person.remove(&id);

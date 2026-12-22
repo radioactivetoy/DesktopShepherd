@@ -40,6 +40,45 @@ pub fn reload() {
     }
 }
 
+static ANIMATIONS: Mutex<Option<bool>> = Mutex::new(None);
+
+/// Windows' "Animation effects" switch (on when it can't be asked). Kept like the settings above.
+pub fn animations() -> bool {
+    let Ok(mut g) = ANIMATIONS.lock() else { return true };
+    *g.get_or_insert_with(read_animations)
+}
+
+/// Windows' settings changed: the switch is read again when next needed.
+pub fn forget_animations() {
+    if let Ok(mut g) = ANIMATIONS.lock() {
+        *g = None;
+    }
+}
+
+#[cfg(windows)]
+fn read_animations() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS};
+    let mut on = windows::Win32::Foundation::BOOL(1);
+    let asked = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut on as *mut _ as *mut _), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) };
+    asked.is_err() || on.as_bool()
+}
+
+#[cfg(not(windows))]
+fn read_animations() -> bool {
+    true
+}
+
+/// The screen is being watched over Remote Desktop.
+pub fn remote_session() -> bool {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_REMOTESESSION};
+        GetSystemMetrics(SM_REMOTESESSION) != 0
+    }
+    #[cfg(not(windows))]
+    false
+}
+
 /// True once after `reload` found something different (the boxes must be drawn again).
 pub fn take_changed() -> bool {
     CHANGED.swap(false, Ordering::SeqCst)

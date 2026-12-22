@@ -18,9 +18,12 @@ pub(super) fn fence_window(
     let mut wake = false;
 
     log_frame_debug(ctx, fence, st);
-    let (pointer_inside, any_down, showing_full) = update_hover_open(ctx, fence, st, expand_on_hover);
+    let (pointer_inside, any_down, open) = update_hover_open(ctx, fence, st, expand_on_hover);
+    let roll = roll_box(ctx, fence, st, open);
+    // While it rolls up it is still drawn as an open box, cut off at the height reached.
+    let showing_full = open || roll.moving;
     track_focus_and_size(ctx, fence, st);
-    if remember_box_rect(ctx, fence, st, any_down) {
+    if remember_box_rect(ctx, fence, st, any_down, roll.unsettled) {
         dirty = true;
     }
     if take_ole_drops(ctx, fence, actions) {
@@ -43,29 +46,54 @@ pub(super) fn fence_window(
         let rect = ui.max_rect();
         let painter = ui.painter().clone();
         let ppp = ctx.pixels_per_point();
+        // The part of the window the box shows, and its full size (the contents are laid out in that,
+        // so they stay put while the box rolls). Both are the window itself at rest.
+        let seen = Rect::from_min_size(rect.min, Vec2::new(rect.width(), roll.height.unwrap_or(rect.height())));
+        let full = if roll.unsettled { Rect::from_min_size(rect.min, Vec2::new(rect.width(), rect.height().max(fence.rect[3]))) } else { rect };
         // Where the box is on screen right now (points).
-        let current = current_box_rect(ctx, fence, st, rect, ppp);
+        let mut current = current_box_rect(ctx, fence, st, rect, ppp);
         let screen = current;
-        paint_box_background(&painter, fence, st, rect, current, ppp, showing_full, pointer_inside, hovering_files);
+        current.max.y = current.min.y + seen.height();
+        paint_box_background(&painter, fence, st, seen, full, current, ppp, showing_full, pointer_inside, hovering_files);
         clear_stale_icon_drag(ctx, st);
-        paint_landing_outline(&painter, fence, st, rect, current, ppp);
-        box_background_click(ctx, ui, fence, st, rect, current, ppp);
+        paint_landing_outline(&painter, fence, st, seen, current, ppp);
+        box_background_click(ctx, ui, fence, st, seen, current, ppp);
 
         let tabs_data = tabs_for(fence, desk, st);
         let tabs = &tabs_data.tabs;
         let tab_count = if fence.widget.is_some() { 1 } else { tabs.len() };
-        let mut a = fv::areas_x(fence, showing_full, rect, tab_count, 1.0);
+        let mut a = fv::areas_x(fence, showing_full, seen, tab_count, 1.0);
+        // Rolling: the title follows the edge; the tabs and contents keep their open places.
+        let mut content_clip = None;
+        if showing_full && roll.unsettled {
+            let open_areas = fv::areas_x(fence, true, full, tab_count, 1.0);
+            let mut clip = seen;
+            if fence.title_pos == TitlePos::Bottom {
+                clip.max.y = a.title.min.y;
+            }
+            content_clip = Some(clip);
+            a.content = open_areas.content;
+            a.tabs = if fv::tabs_in_title_row(fence, tab_count) { Some(a.title) } else { open_areas.tabs };
+        }
 
         if title_bar(ctx, ui, &painter, fence, st, a.title, tabs, showing_full, pointer_inside, current, ppp, actions) {
             dirty = true;
         }
-        if rename_box_or_tab(ui, fence, st, rect) {
+        if rename_box_or_tab(ui, fence, st, seen) {
             dirty = true;
         }
 
         if !showing_full {
             return;
         }
+        // Nothing below the rolling edge is drawn or can be clicked.
+        let painter = match content_clip {
+            Some(clip) => {
+                ui.set_clip_rect(ui.clip_rect().intersect(clip));
+                painter.with_clip_rect(clip)
+            }
+            None => painter,
+        };
 
         // The strip of names when this box is in a group (takes its height off the top of the content).
         group_row(ctx, ui, fence.id, (fence.tab_style, fence.group_dots), st, actions, &mut a.content);
@@ -179,7 +207,7 @@ pub(super) fn fence_window(
                         // it would open them.
                         let dragged_self = own_drag.as_ref().map(|d| d.iter().any(|p| p.eq_ignore_ascii_case(&it.path))).unwrap_or(false);
                         let over = ole_hover.or_else(|| own_drag.as_ref().filter(|_| !dragged_self).and_then(|_| ui.ctx().pointer_latest_pos()));
-                        if over.map(|p| cr.contains(p)).unwrap_or(false) {
+                        if over.map(|p| cr.contains(p) && clip.contains(p)).unwrap_or(false) {
                             if let Some(t) = drop_spot(it) {
                                 if ole_hover.is_some() {
                                     drop_folder = Some(t);
@@ -438,7 +466,7 @@ pub(super) fn fence_window(
                 });
         }
 
-        if !fence.locked && showing_full {
+        if !fence.locked && showing_full && !roll.unsettled {
             resize_grips(ctx, ui, fence, st, rect, screen, ppp);
         }
     });
@@ -465,32 +493,75 @@ fn log_frame_debug(ctx: &egui::Context, fence: &Fence, st: &UiState) {
 }
 
 /// Hover-to-open for rolled-up boxes. Returns (the mouse is over this box, a mouse button is down,
-/// the box shows its full size, i.e. is open or opened by hovering).
+/// the box is to be open, or opened by hovering).
 fn update_hover_open(ctx: &egui::Context, fence: &Fence, st: &mut UiState, expand_on_hover: bool) -> (bool, bool, bool) {
-    let pointer_inside = ctx.input(|i| i.pointer.has_pointer());
+    let pointer_inside = ctx.input(|i| i.pointer.has_pointer() && i.pointer.latest_pos().is_none_or(|p| roll::pointer_counts(p.y, st.rolls.get(&fence.id))));
     let any_down = ctx.input(|i| i.pointer.any_down());
     if !fence.expanded && expand_on_hover {
-        let open = st.hover_open.contains(&fence.id);
-        if pointer_inside && !open {
+        if pointer_inside {
             st.hover_open.insert(fence.id);
-            ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(fence.rect[2], fence.rect[3])));
-            st.burst.insert(fence.id, 15);
-        } else if !pointer_inside && open && !any_down {
+        } else if !any_down {
             st.hover_open.remove(&fence.id);
-            ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(fence.rect[2], ROLLED_HEIGHT)));
-            st.burst.insert(fence.id, 15);
         }
     } else {
         st.hover_open.remove(&fence.id);
     }
-    let showing_full = fence.expanded || st.hover_open.contains(&fence.id);
+    let open = fence.expanded || st.hover_open.contains(&fence.id);
     // The mouse over this box (the box redraws when it enters and leaves).
     if pointer_inside {
         st.hot_boxes.insert(fence.id);
     } else {
         st.hot_boxes.remove(&fence.id);
     }
-    (pointer_inside, any_down, showing_full)
+    (pointer_inside, any_down, open)
+}
+
+/// What `roll_box` found for this frame.
+#[derive(Clone, Copy)]
+struct Rolling {
+    /// The height to draw (None = the whole window).
+    height: Option<f32>,
+    /// The edge is moving.
+    moving: bool,
+    /// Moving, or the window is not its final size yet.
+    unsettled: bool,
+}
+
+/// Rolls the box towards open or rolled up: the window grows before the box opens and shrinks after
+/// it has closed, and the height drawn moves in between. Asks for frames only while it moves.
+fn roll_box(ctx: &egui::Context, fence: &Fence, st: &mut UiState, open: bool) -> Rolling {
+    let now = Instant::now();
+    let window_h = ctx.screen_rect().height();
+    let width = fence.rect[2];
+    // A box seen for the first time is as its window is.
+    let roll = st.rolls.entry(fence.id).or_insert_with(|| roll::Roll::settled(window_h > ROLLED_HEIGHT + 1.0));
+    if roll.open != open {
+        // (Without glass, over Remote Desktop or with Windows' animations off, it just jumps.)
+        let animate = st.animate && st.glass && crate::regional::animations() && !crate::regional::remote_session();
+        roll.turn(open, animate, now);
+        st.burst.insert(fence.id, 15);
+        if open {
+            ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(width, fence.rect[3])));
+        }
+    }
+    roll.window_full(window_h >= fence.rect[3] - 2.0, now);
+    let (moving, unsettled) = (roll.moving(now), roll.unsettled(now));
+    let height = if unsettled {
+        Some(roll.height(ROLLED_HEIGHT, fence.rect[3], now).min(window_h))
+    } else if !open && window_h > ROLLED_HEIGHT + 1.0 {
+        // Closed: the window gets its small size now.
+        ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(width, ROLLED_HEIGHT)));
+        Some(ROLLED_HEIGHT)
+    } else {
+        None
+    };
+    roll.drawn = height.unwrap_or(window_h);
+    roll.busy = moving;
+    st.drawn_height = height;
+    if moving {
+        ctx.request_repaint_after(Duration::from_millis(16));
+    }
+    Rolling { height, moving, unsettled }
 }
 
 /// Keeps the hover time, the focus state and the size-change redraw burst of this box up to date.
@@ -529,11 +600,11 @@ fn track_focus_and_size(ctx: &egui::Context, fence: &Fence, st: &mut UiState) {
 }
 
 /// Remember where the person moved or resized the box. Returns true when the saved rectangle changed.
-fn remember_box_rect(ctx: &egui::Context, fence: &mut Fence, st: &mut UiState, any_down: bool) -> bool {
+fn remember_box_rect(ctx: &egui::Context, fence: &mut Fence, st: &mut UiState, any_down: bool, rolling: bool) -> bool {
     let mut dirty = false;
     if !any_down {
         if let Some(r) = ctx.input(|i| i.viewport().outer_rect) {
-            if let Some(nr) = fence_logic::remembered_rect(fence.rect, (r.min.x, r.min.y), (r.width(), r.height()), fence.expanded) {
+            if let Some(nr) = fence_logic::remembered_rect(fence.rect, (r.min.x, r.min.y), (r.width(), r.height()), fence.expanded && !rolling) {
                 fence.rect = nr;
                 dirty = true;
                 if st.moved_by_person.remove(&fence.id) {
@@ -613,7 +684,7 @@ fn current_box_rect(ctx: &egui::Context, fence: &Fence, st: &UiState, rect: Rect
 /// solid dark background with the tint and border; the picture behind the icons, and the blue
 /// outline while files from another program are dragged over the box.
 #[allow(clippy::too_many_arguments)]
-fn paint_box_background(painter: &egui::Painter, fence: &Fence, st: &UiState, rect: Rect, current: Rect, ppp: f32, showing_full: bool, pointer_inside: bool, hovering_files: bool) {
+fn paint_box_background(painter: &egui::Painter, fence: &Fence, st: &UiState, rect: Rect, full: Rect, current: Rect, ppp: f32, showing_full: bool, pointer_inside: bool, hovering_files: bool) {
     // The picture behind the icons (inside the rounded corners, under everything else the box draws).
     let box_picture = if showing_full { st.box_pics.get(&fence.id).and_then(|e| e.tex.clone()) } else { None };
     if st.glass {
@@ -633,8 +704,9 @@ fn paint_box_background(painter: &egui::Painter, fence: &Fence, st: &UiState, re
                 fv::paint_tint(painter, fence, rect, 1.0);
             }
         }
+        // (The picture keeps the open box's size, so it does not zoom while the box rolls.)
         if let Some(tex) = &box_picture {
-            fv_layout::paint_box_picture(painter, fence, rect, tex, 1.0);
+            fv_layout::paint_box_picture(&painter.with_clip_rect(rect), fence, full, tex, 1.0);
         }
         fv::paint_body_overlays(painter, fence, rect, 1.0);
         fv::paint_border(painter, fence, rect, 1.0, pointer_inside);
@@ -827,11 +899,10 @@ fn title_bar(
         finish_box_move(st, fence.id);
     }
     if title.double_clicked() {
+        // The next pass rolls it (see `roll_box`).
         fence.expanded = !fence.expanded;
         st.hover_open.remove(&fence.id);
-        let h = if fence.expanded { fence.rect[3] } else { ROLLED_HEIGHT };
-        ctx.send_viewport_cmd(ViewportCommand::InnerSize(Vec2::new(fence.rect[2], h)));
-        st.burst.insert(fence.id, 15);
+        ctx.request_repaint();
         dirty = true;
     }
     if title.secondary_clicked() {

@@ -309,9 +309,6 @@ impl DeskApp {
                     // Already in view: roll it up or down (a rolled-up box always opens).
                     f.expanded = !f.expanded;
                     self.ui.hover_open.remove(&id);
-                    let h = if f.expanded { f.rect[3] } else { ROLLED_HEIGHT };
-                    self.ui.box_cmds.push((id, ViewportCommand::InnerSize(Vec2::new(f.rect[2], h))));
-                    self.ui.burst.insert(id, 15);
                     self.mark_dirty();
                 }
                 self.redraw_all = true;

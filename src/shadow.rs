@@ -5,6 +5,28 @@
 //! then the program's own copy is freed. Moving a box only moves the window.
 //! The area under the box itself is fully transparent, so the glass is never darkened.
 
+/// Which way the shadow falls (`Fence.shadow_dir`): 0 below, 1 all round (a glow), 2 below right,
+/// 3 below left, 4 above right, 5 above left. Returned as a step of length 1 (or 0).
+pub fn direction(dir: u8) -> (f32, f32) {
+    const D: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    match dir {
+        1 => (0.0, 0.0),
+        2 => (D, D),
+        3 => (-D, D),
+        4 => (D, -D),
+        5 => (-D, -D),
+        _ => (0.0, 1.0),
+    }
+}
+
+/// One pixel of the layered window (0xAARRGGBB): the colour already multiplied by the alpha, as
+/// Windows expects, or a light colour would light up everything behind it.
+fn premultiplied([r, g, b]: [u8; 3], a: f32) -> u32 {
+    let a = a.clamp(0.0, 1.0);
+    let m = |c: u8| (c as f32 * a + 0.5) as u32;
+    ((a * 255.0 + 0.5) as u32) << 24 | m(r) << 16 | m(g) << 8 | m(b)
+}
+
 #[cfg(windows)]
 mod imp {
     use std::sync::Mutex;
@@ -46,8 +68,9 @@ mod imp {
         alpha: u8,
     }
 
-    /// (box width, box height, the four corner radii bits, scale bits, size percent, strength percent).
-    type Key = (i32, i32, [u32; 4], u32, u32, u32);
+    /// (box width, box height, the four corner radii bits, scale bits, size percent, strength percent,
+    /// colour, direction).
+    type Key = (i32, i32, [u32; 4], u32, u32, u32, [u8; 3], u8);
 
     static SHADOWS: Mutex<Vec<(isize, Entry)>> = Mutex::new(Vec::new());
     /// Boxes that are faded out. Kept apart from SHADOWS: the fade can be set before the shadow exists.
@@ -71,7 +94,7 @@ mod imp {
         DefWindowProcW(h, m, wp, lp)
     }
 
-    /// Room around the box for the whole soft edge: the wide layer is moved down 8 and blurred
+    /// Room around the box for the whole soft edge: the wide layer is moved up to 8 and blurred
     /// 3 times with radius 14, so it reaches about 8 + 3 × 14 = 50 (in points × size), and isn't cut off.
     fn margin_for(scale: f32) -> i32 {
         (50.0 * scale).round().max(1.0) as i32
@@ -181,13 +204,13 @@ mod imp {
         outside + qx.max(qy).min(0.0) - r
     }
 
-    /// One shadow layer: the box shape moved down by `dy`, blurred, scaled to `peak`.
+    /// One shadow layer: the box shape moved by `(dx, dy)`, blurred, scaled to `peak`.
     #[allow(clippy::too_many_arguments)]
-    /// `w` x `h` is the (possibly reduced) picture size; `cx`, `cy`, `hx`, `hy`, `r`, `dy` are
+    /// `w` x `h` is the (possibly reduced) picture size; `cx`, `cy`, `hx`, `hy`, `r`, `dx`, `dy` are
     /// already in the same (reduced) units.
-    fn layer(w: usize, h: usize, cx: f32, cy: f32, hx: f32, hy: f32, r: [f32; 4], dy: f32, blur_r: usize, peak: f32) -> Vec<f32> {
+    fn layer(w: usize, h: usize, cx: f32, cy: f32, hx: f32, hy: f32, r: [f32; 4], (dx, dy): (f32, f32), blur_r: usize, peak: f32) -> Vec<f32> {
         let mut a = vec![0.0f32; w * h];
-        let cy = cy + dy;
+        let (cx, cy) = (cx + dx, cy + dy);
         for y in 0..h {
             for x in 0..w {
                 a[y * w + x] = rr_cover(x as f32 + 0.5, y as f32 + 0.5, cx, cy, hx, hy, r);
@@ -215,7 +238,7 @@ mod imp {
     /// Draws the shadow picture and gives it to the layered window. The bitmap and DCs are freed
     /// right away (Windows keeps its own copy).
     #[allow(clippy::too_many_arguments)]
-    fn render(hwnd: isize, bw: i32, bh: i32, m: i32, corner_px: [f32; 4], scale: f32, strength: f32, at: (i32, i32), alpha: u8) -> bool {
+    fn render(hwnd: isize, bw: i32, bh: i32, m: i32, corner_px: [f32; 4], scale: f32, strength: f32, rgb: [u8; 3], dir: u8, at: (i32, i32), alpha: u8) -> bool {
         let (w, h) = (bw + 2 * m, bh + 2 * m);
         if w <= 0 || h <= 0 {
             return false;
@@ -233,9 +256,11 @@ mod imp {
         let (lcx, lcy) = ((m as f32 + bw as f32 / 2.0) / f, (m as f32 + bh as f32 / 2.0) / f);
         let (lhx, lhy, lr) = (bw as f32 / 2.0 / f, bh as f32 / 2.0 / f, r.map(|v| v / f));
         let br = |v: f32| -> usize { if fi == 1 { (v * scale).round().max(1.0) as usize } else { (v * scale / f).round().max(1.0) as usize } };
-        let mut ab = layer(lw, lh, lcx, lcy, lhx, lhy, lr, 2.0 * scale / f, br(3.0), (0.28 * strength).min(1.0));
+        let (ux, uy) = super::direction(dir);
+        let by = |d: f32| (ux * d * scale / f, uy * d * scale / f);
+        let mut ab = layer(lw, lh, lcx, lcy, lhx, lhy, lr, by(2.0), br(3.0), (0.28 * strength).min(1.0));
         {
-            let a2 = layer(lw, lh, lcx, lcy, lhx, lhy, lr, 8.0 * scale / f, br(14.0), (0.22 * strength).min(1.0));
+            let a2 = layer(lw, lh, lcx, lcy, lhx, lhy, lr, by(8.0), br(14.0), (0.22 * strength).min(1.0));
             for (p, q) in ab.iter_mut().zip(a2.iter()) {
                 *p = 1.0 - (1.0 - *p) * (1.0 - *q);
             }
@@ -281,10 +306,10 @@ mod imp {
                         // halo between the box and the shadow).
                         let dist = rr_dist(x as f32 + 0.5, y as f32 + 0.5, cx, cy, ihx, ihy, ir).max(0.0);
                         let t = (dist / (14.0 * scale)).clamp(0.0, 1.0);
-                        let soften = 0.45 + 0.55 * t * t * (3.0 - 2.0 * t);
+                        // (A coloured glow is meant to be seen right up to the edge.)
+                        let soften = if rgb == [0; 3] { 0.45 + 0.55 * t * t * (3.0 - 2.0 * t) } else { 1.0 };
                         let a = (a * soften * (1.0 - inside)).clamp(0.0, 1.0);
-                        // Black: premultiplied colour is zero.
-                        px[i] = ((a * 255.0 + 0.5) as u32) << 24;
+                        px[i] = super::premultiplied(rgb, a);
                     }
                 }
                 let old = SelectObject(mem, bmp);
@@ -328,7 +353,7 @@ mod imp {
 
     /// Brings the shadow of `b` in line with the box: creates / redraws / moves / removes it.
     /// UI thread only. `radii_pts` are the box corners' radii in points (top left, top right, bottom right, bottom left).
-    pub fn sync(b: isize, on: bool, radii_pts: [f32; 4], size_pct: u16, strength_pct: u16) {
+    pub fn sync(b: isize, on: bool, radii_pts: [f32; 4], size_pct: u16, strength_pct: u16, rgb: [u8; 3], dir: u8) {
         if !on {
             let Ok(mut all) = SHADOWS.lock() else { return };
             if let Some(i) = all.iter().position(|(k, _)| *k == b) {
@@ -353,7 +378,7 @@ mod imp {
             let eff = if size_pct == 100 { scale } else { scale * size_pct as f32 / 100.0 };
             let m = margin_for(eff);
             let corner_px = radii_pts.map(|v| v * scale);
-            let key: Key = (bw, bht, corner_px.map(f32::to_bits), scale.to_bits(), size_pct, strength_pct);
+            let key: Key = (bw, bht, corner_px.map(f32::to_bits), scale.to_bits(), size_pct, strength_pct, rgb, dir);
             // Step 1 (locked, quick): look the entry up, move it, or decide that a redraw is due.
             let hwnd = {
                 let Ok(mut all) = SHADOWS.lock() else { return };
@@ -395,7 +420,10 @@ mod imp {
                             }
                         };
                     if !due {
-                        if !e.waiting {
+                        // A new size would not fit the old picture: hide it. A new colour can wait with
+                        // the old one still shown.
+                        let resized = e.drawn.is_none_or(|d| (d.0, d.1) != (key.0, key.1));
+                        if resized && !e.waiting {
                             e.waiting = true;
                             apply_visibility(b, e);
                         }
@@ -419,7 +447,7 @@ mod imp {
             };
             // Step 2 (not locked): draw the picture and hand it to Windows.
             let (hwnd, alpha) = hwnd;
-            let ok = render(hwnd, bw, bht, m, corner_px, eff, strength_pct as f32 / 100.0, (wr.left, wr.top), alpha);
+            let ok = render(hwnd, bw, bht, m, corner_px, eff, strength_pct as f32 / 100.0, rgb, dir, (wr.left, wr.top), alpha);
             // Step 3 (locked): note the result.
             let Ok(mut all) = SHADOWS.lock() else { return };
             let Some(e) = find(&mut all, b) else { return };
@@ -525,7 +553,7 @@ mod imp {
         if let Ok(mut f) = FADED.lock() {
             f.retain(|k| *k != b);
         }
-        sync(b, false, [0.0; 4], 100, 100);
+        sync(b, false, [0.0; 4], 100, 100, [0; 3], 0);
     }
 
     pub fn window_of(b: isize) -> Option<isize> {
@@ -539,7 +567,7 @@ pub use imp::{destroy, follow, restack, set_faded, set_lift, set_visible, sync, 
 
 #[cfg(not(windows))]
 mod stub {
-    pub fn sync(_b: isize, _on: bool, _radii_pts: [f32; 4], _size_pct: u16, _strength_pct: u16) {}
+    pub fn sync(_b: isize, _on: bool, _radii_pts: [f32; 4], _size_pct: u16, _strength_pct: u16, _rgb: [u8; 3], _dir: u8) {}
     pub fn set_lift(_b: isize, _on: bool, _hot: bool) {}
     pub fn follow(_b: isize, _x: i32, _y: i32) {}
     pub fn restack(_b: isize) {}
@@ -552,3 +580,32 @@ mod stub {
 }
 #[cfg(not(windows))]
 pub use stub::*;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_direction_moves_its_own_way() {
+        assert_eq!(direction(0), (0.0, 1.0));
+        assert_eq!(direction(1), (0.0, 0.0));
+        let signs = |d: u8| {
+            let (x, y) = direction(d);
+            (x > 0.0, y > 0.0)
+        };
+        assert_eq!([signs(2), signs(3), signs(4), signs(5)], [(true, true), (false, true), (true, false), (false, false)]);
+        let (x, y) = direction(2);
+        assert!((x.hypot(y) - 1.0).abs() < 1e-6);
+        assert_eq!(direction(99), direction(0));
+    }
+
+    #[test]
+    fn colours_are_premultiplied() {
+        assert_eq!(premultiplied([0, 0, 0], 1.0), 0xFF00_0000);
+        assert_eq!(premultiplied([255, 255, 255], 0.0), 0);
+        assert_eq!(premultiplied([255, 128, 0], 0.5), 0x8080_4000);
+        // No channel is ever brighter than the alpha.
+        let p = premultiplied([255, 255, 255], 0.3);
+        assert_eq!([p >> 16 & 0xFF, p >> 8 & 0xFF, p & 0xFF], [p >> 24; 3]);
+    }
+}

@@ -48,6 +48,7 @@ impl DeskApp {
                 }
                 self.icons.clear();
                 self.ui.hwnds.clear();
+                self.ui.rolls.clear();
                 self.ui.rounded.clear();
                 // Textures of the old device: pictures behind the icons, the blurred wallpaper, the
                 // look cards and website icons.
@@ -68,6 +69,7 @@ impl DeskApp {
         #[cfg(windows)]
         if let Some(hosts) = self.hosts.as_mut().filter(|h| !h.lost) {
             self.ui.glass = hosts.has_glass();
+            self.ui.animate = self.layout.settings.animate_boxes;
             self.ui.snap_on = self.layout.settings.snap;
             self.ui.snap_gap = self.layout.settings.snap_gap;
             let movable: Vec<(u64, isize)> = {
@@ -165,6 +167,7 @@ impl DeskApp {
                     if fence.widget.is_some() {
                         crate::widgets::release_textures(&hosts.ctx, fence.id);
                     }
+                    settle_roll(&mut self.ui, hosts, fence);
                     continue; // on another page, its monitor not connected, or all hidden: nothing to draw
                 }
                 // Under a full-screen / maximized window, wholly under other windows, or screen off /
@@ -180,6 +183,7 @@ impl DeskApp {
                     if self.occluded.insert(fence.id) {
                         hosts.set_occluded(fence.id);
                     }
+                    settle_roll(&mut self.ui, hosts, fence);
                     continue;
                 }
                 let was_occluded = self.occluded.remove(&fence.id);
@@ -243,10 +247,13 @@ impl DeskApp {
                     (true, Some(rgb)) => Some(fv::vivid(rgb)),
                     _ => None,
                 });
-                let drew = hosts.frame(id, rect, &look, force_all || ink_force || was_occluded || pic_changed || wall_blur_changed, |ctx| {
+                // Rolled up or opened from a menu, a shortcut or Settings: draw it so it starts to move.
+                let turning = ui_state.rolls.get(&id).is_some_and(|r| r.open != (fence.expanded || ui_state.hover_open.contains(&id)));
+                let drew = hosts.frame(id, rect, &look, force_all || ink_force || was_occluded || pic_changed || wall_blur_changed || turning, |ctx| {
                     let r = fence_window(ctx, fence, &desk, icons, ui_state, actions, expand_on_hover);
                     dirty |= r.0;
                     wake_scan |= r.1;
+                    ui_state.drawn_height.take()
                 });
                 // Part of the desktop (clicks don't bring it forward) and square Windows corners (the box
                 // draws its own): set up once, by the handle the host created.
@@ -271,7 +278,17 @@ impl DeskApp {
                         self.ui.rounded.insert(id, 0);
                     }
                     // Optional drop shadow: its own window below the box (only exists while on).
-                    crate::shadow::sync(hw, fence.shadow, fence.corner_radii(), fence.shadow_size, fence.shadow_strength);
+                    // (No shadow while the box rolls: redrawing it at every step would be too slow.)
+                    let rolling = self.ui.rolls.get(&id).is_some_and(|r| r.busy);
+                    // The wallpaper's colour in its intense shade, like the accents taken from it.
+                    let accent = crate::app::style::accent();
+                    let wall = fence.wall_rgb.map(|c| {
+                        let v = fv::vivid(c);
+                        [v.r(), v.g(), v.b()]
+                    });
+                    crate::ink::set_night(night_dim);
+                    let rgb = crate::ink::night_rgb(fence.shadow_rgb([accent.r(), accent.g(), accent.b()], wall));
+                    crate::shadow::sync(hw, fence.shadow && !rolling, fence.corner_radii(), fence.shadow_size, fence.shadow_strength, rgb, fence.shadow_dir);
                     if fence.shadow {
                         crate::shadow::set_lift(hw, fence.hover_lift, self.ui.hot_boxes.contains(&id));
                     }
@@ -360,6 +377,18 @@ impl DeskApp {
             #[cfg(not(windows))]
             let _ = (id, cmd);
         }
+    }
+}
+
+/// A box that is not drawn (hidden or covered) does not animate: it takes its new size at once.
+#[cfg(windows)]
+fn settle_roll(ui: &mut UiState, hosts: &crate::host::HostSystem, fence: &Fence) {
+    let open = fence.expanded || ui.hover_open.contains(&fence.id);
+    let Some(r) = ui.rolls.get_mut(&fence.id) else { return };
+    if r.open != open || r.busy || r.unsettled(Instant::now()) {
+        *r = super::roll::Roll::settled(open);
+        let h = if open { fence.rect[3] } else { ROLLED_HEIGHT };
+        hosts.apply(fence.id, &ViewportCommand::InnerSize(Vec2::new(fence.rect[2], h)));
     }
 }
 
