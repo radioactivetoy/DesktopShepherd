@@ -291,6 +291,22 @@ fn places(data: &mut Value) -> Vec<(String, f64, f64)> {
         .unwrap_or_default()
 }
 
+/// One line of text cut with "…" at `width`.
+fn cut(p: &egui::Painter, text: &str, font: egui::FontId, color: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, color);
+    job.wrap.max_width = width.max(1.0);
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    job.wrap.overflow_character = Some('…');
+    p.layout_job(job)
+}
+
+/// Draws a `cut` line with its `anchor` corner (or side) at `pos`.
+fn put(p: &egui::Painter, pos: Pos2, anchor: egui::Align2, galley: std::sync::Arc<egui::Galley>, color: Color32) {
+    let at = anchor.anchor_size(pos, galley.size()).min;
+    p.galley(at, galley, color);
+}
+
 /// Which of the places is on show. It is remembered by where it is, not by its number, so it stays
 /// when the list is reordered.
 fn shown_place(data: &Value, list: &[(String, f64, f64)]) -> usize {
@@ -372,15 +388,17 @@ impl DeskWidget for Weather {
         // low for that says it in the place of "Feels like".
         let mut bottom = ui.max_rect().max.y - if list.len() > 1 { 12.0 } else { 0.0 };
         let mut problem_on_top = false;
+        // Rows and icons grow with a larger text size (a smaller one keeps the normal spacing).
+        let k = sc.max(1.0);
         if let Some((e, tr)) = &err {
             let line_h = 16.0 * sc;
             let area = ui.max_rect();
-            let strip = if bottom - area.min.y - line_h >= 76.0 {
+            let strip = if bottom - area.min.y - line_h >= 76.0 * k {
                 bottom -= line_h;
                 egui::Rect::from_min_max(Pos2::new(area.min.x + 4.0, bottom), Pos2::new(area.max.x - 4.0, bottom + line_h))
             } else {
                 problem_on_top = true;
-                egui::Rect::from_min_size(Pos2::new(area.min.x + 74.0, area.min.y + 54.0), egui::vec2((area.width() * 0.5).max(60.0), line_h))
+                egui::Rect::from_min_size(Pos2::new(area.min.x + 74.0 * k, area.min.y + 54.0 * k), egui::vec2((area.width() * 0.5).max(60.0), line_h))
             };
             problem_line(&mut ui.new_child(egui::UiBuilder::new().max_rect(strip)), wrong(tr.offline), tr, sc, e);
         }
@@ -412,39 +430,43 @@ impl DeskWidget for Weather {
         };
 
         // Now: big icon, temperature and "feels like"; place, sky and today's range on the right.
-        draw_icon(ui, icon_name, Pos2::new(x0 + 34.0, y0 + 34.0), 72.0);
+        draw_icon(ui, icon_name, Pos2::new(x0 + 34.0 * k, y0 + 34.0 * k), 72.0 * k);
         let temp = p.layout_no_wrap(format!("{:.0}°", f.temp), font(40.0), white);
         let temp_w = temp.size().x;
-        p.galley_with_override_text_color(Pos2::new(x0 + 73.0, y0 + 5.0), temp.clone(), crate::ink::halo());
-        p.galley(Pos2::new(x0 + 72.0, y0 + 4.0), temp, white);
-        p.text(Pos2::new(x0 + 74.0 + temp_w, y0 + 14.0), egui::Align2::LEFT_TOP, unit, font(15.0), soft);
+        p.galley_with_override_text_color(Pos2::new(x0 + 72.0 * k + 1.0, y0 + 4.0 * k + 1.0), temp.clone(), crate::ink::halo());
+        p.galley(Pos2::new(x0 + 72.0 * k, y0 + 4.0 * k), temp, white);
+        let unit = p.text(Pos2::new(x0 + 72.0 * k + temp_w + 2.0, y0 + 14.0 * k), egui::Align2::LEFT_TOP, unit, font(15.0), soft);
+        // The texts on the right stop short of the temperature.
+        let rx = full.max.x - 4.0;
+        let right_room = rx - unit.max.x - 6.0;
+        let range = today.map(|d| cut(&p, &format!("↑ {:.0}°   ↓ {:.0}°", d.max, d.min), font(12.0), faint, right_room));
+        // "Feels like" (or "Updated") stays clear of today's range.
+        let left = x0 + 74.0 * k;
+        let room = rx - range.as_ref().map(|g| g.size().x + 8.0).unwrap_or(0.0) - left;
         if problem_on_top {
             // The problem line has this place.
         } else if stale {
-            // In the place of "Feels like" (which is as old as the rest), shrunk if need be so it
-            // stays clear of today's range on the right.
+            // In the place of "Feels like" (which is as old as the rest), shrunk if need be.
             let at = f.fetched.with_timezone(&chrono::Local).naive_local();
             let text = crate::i18n::tf("Updated {}", &[&read_at(at, now_utc.with_timezone(&chrono::Local).naive_local())]);
-            let range = today.map(|d| p.layout_no_wrap(format!("↑ {:.0}°   ↓ {:.0}°", d.max, d.min), font(12.0), faint).size().x + 8.0).unwrap_or(0.0);
-            let room = (full.max.x - 4.0 - range - (x0 + 74.0)).max(1.0);
             let wide = p.layout_no_wrap(text.clone(), font(12.0), faint).size().x;
-            let size = (12.0 * room / wide.max(1.0)).clamp(8.0, 12.0);
-            clear.text(Pos2::new(x0 + 74.0, y0 + 54.0), egui::Align2::LEFT_TOP, text, font(size), soft);
+            let size = (12.0 * room.max(1.0) / wide.max(1.0)).clamp(8.0, 12.0);
+            put(&clear, Pos2::new(left, y0 + 54.0 * k), egui::Align2::LEFT_TOP, cut(&clear, &text, font(size), soft, room), soft);
         } else if f.feels.is_finite() {
-            p.text(Pos2::new(x0 + 74.0, y0 + 54.0), egui::Align2::LEFT_TOP, crate::i18n::tf("Feels like {}°", &[&format!("{:.0}", f.feels)]), font(12.0), faint);
+            let text = crate::i18n::tf("Feels like {}°", &[&format!("{:.0}", f.feels)]);
+            put(&p, Pos2::new(left, y0 + 54.0 * k), egui::Align2::LEFT_TOP, cut(&p, &text, font(12.0), faint, room), faint);
         }
-        let rx = full.max.x - 4.0;
-        p.text(Pos2::new(rx + 1.0, y0 + 9.0), egui::Align2::RIGHT_TOP, &place, font(15.0), crate::ink::halo());
-        p.text(Pos2::new(rx, y0 + 8.0), egui::Align2::RIGHT_TOP, &place, font(15.0), white);
-        p.text(Pos2::new(rx, y0 + 30.0), egui::Align2::RIGHT_TOP, what, font(12.5), soft);
-        if let Some(d) = today {
-            p.text(Pos2::new(rx, y0 + 50.0), egui::Align2::RIGHT_TOP, format!("↑ {:.0}°   ↓ {:.0}°", d.max, d.min), font(12.0), faint);
+        put(&p, Pos2::new(rx + 1.0, y0 + 8.0 * k + 1.0), egui::Align2::RIGHT_TOP, cut(&p, &place, font(15.0), crate::ink::halo(), right_room), crate::ink::halo());
+        put(&p, Pos2::new(rx, y0 + 8.0 * k), egui::Align2::RIGHT_TOP, cut(&p, &place, font(15.0), white, right_room), white);
+        put(&p, Pos2::new(rx, y0 + 30.0 * k), egui::Align2::RIGHT_TOP, cut(&p, what, font(12.5), soft, right_room), soft);
+        if let Some(g) = range {
+            put(&p, Pos2::new(rx, y0 + 50.0 * k), egui::Align2::RIGHT_TOP, g, faint);
         }
-        let mut y = y0 + 76.0;
+        let mut y = y0 + 76.0 * k;
 
         // Details: humidity, wind, chance of rain, next sunrise or sunset, UV (as many as fit).
         let auto = !matches!(view.as_str(), "compact" | "standard" | "detailed");
-        let show_details = if auto { full.max.y - y >= 110.0 } else { view == "detailed" && full.max.y - y >= 50.0 };
+        let show_details = if auto { full.max.y - y >= 110.0 * k } else { view == "detailed" && full.max.y - y >= 50.0 * k };
         if show_details {
             line(y);
             let wind = if fahrenheit { format!("{:.0} mph", f.wind) } else { format!("{:.0} km/h", f.wind) };
@@ -467,22 +489,23 @@ impl DeskWidget for Weather {
                     items.push(("uv-index", format!("{:.0}", d.uv), t("UV index")));
                 }
             }
-            let fit = ((full.width() / 80.0).floor() as usize).clamp(2, 5);
+            let fit = ((full.width() / (80.0 * k)).floor() as usize).clamp(2, 5);
             items.truncate(fit);
             let cw = full.width() / items.len() as f32;
             for (i, (ic, value, label)) in items.iter().enumerate() {
                 let cx = x0 + cw * (i as f32 + 0.5);
-                draw_icon(ui, ic, Pos2::new(cx - 20.0, y + 24.0), 34.0);
+                draw_icon(ui, ic, Pos2::new(cx - 20.0 * k, y + 24.0 * k), 34.0 * k);
                 // (A long value, "10:45 PM", is shrunk so it stays clear of the next item's icon.)
                 let wide = p.layout_no_wrap(value.clone(), font(13.0), white).size().x;
                 let size = 13.0 * ((cw / 2.0 + 4.0) / wide.max(1.0)).min(1.0);
-                p.text(Pos2::new(cx - 2.0, y + 11.0), egui::Align2::LEFT_TOP, value, font(size), white);
-                p.text(Pos2::new(cx - 2.0, y + 28.0), egui::Align2::LEFT_TOP, *label, font(10.5), faint);
+                p.text(Pos2::new(cx - 2.0, y + 11.0 * k), egui::Align2::LEFT_TOP, value, font(size), white);
+                // (Up to the next item's icon; a long word in some languages is cut.)
+                put(&p, Pos2::new(cx - 2.0, y + 28.0 * k), egui::Align2::LEFT_TOP, cut(&p, label, font(10.5), faint, cw - 37.0 * k + 2.0), faint);
                 if *ic == "wind" && f.wind_dir.is_finite() {
                     // A small arrow showing where the wind blows to.
                     let a = (f.wind_dir as f32 + 180.0).to_radians();
                     let dir = egui::vec2(a.sin(), -a.cos());
-                    let c = Pos2::new(cx - 20.0, y + 42.0);
+                    let c = Pos2::new(cx - 20.0 * k, y + 42.0 * k);
                     let tip = c + dir * 5.0;
                     let back = c - dir * 5.0;
                     let side = egui::vec2(-dir.y, dir.x) * 3.0;
@@ -492,50 +515,50 @@ impl DeskWidget for Weather {
                     p.line_segment([tip, tip - dir * 3.0 - side], st);
                 }
             }
-            y += 52.0;
+            y += 52.0 * k;
         }
 
         // The coming hours (when the box is tall enough).
-        let show_hours = if auto { full.max.y - y >= 170.0 } else { view == "detailed" && full.max.y - y >= 90.0 };
+        let show_hours = if auto { full.max.y - y >= 170.0 * k } else { view == "detailed" && full.max.y - y >= 90.0 * k };
         // (An old forecast's first hours are over.)
         let hours: Vec<_> = f.hours.iter().filter(|h| h.0 + chrono::Duration::hours(1) > now_there).collect();
         if show_hours && !hours.is_empty() {
             line(y);
-            let n = ((full.width() / 52.0).floor() as usize).clamp(3, 8);
+            let n = ((full.width() / (52.0 * k)).floor() as usize).clamp(3, 8);
             let step = if hours.len() >= n * 3 { 3 } else if hours.len() >= n * 2 { 2 } else { 1 };
             let cw = full.width() / n as f32;
             for (i, &&(at, code, temp, day, rain)) in hours.iter().step_by(step).take(n).enumerate() {
                 let cx = x0 + cw * (i as f32 + 0.5);
                 let label = if i == 0 && at <= now_there { t("Now").to_string() } else { crate::regional::time(&at) };
-                p.text(Pos2::new(cx, y + 8.0), egui::Align2::CENTER_TOP, label, font(11.0), faint);
-                draw_icon(ui, describe(code, day).0, Pos2::new(cx, y + 38.0), 38.0);
-                p.text(Pos2::new(cx, y + 56.0), egui::Align2::CENTER_TOP, format!("{temp:.0}°"), font(13.0), white);
+                p.text(Pos2::new(cx, y + 8.0 * k), egui::Align2::CENTER_TOP, label, font(11.0), faint);
+                draw_icon(ui, describe(code, day).0, Pos2::new(cx, y + 38.0 * k), 38.0 * k);
+                p.text(Pos2::new(cx, y + 56.0 * k), egui::Align2::CENTER_TOP, format!("{temp:.0}°"), font(13.0), white);
                 if rain >= 20.0 {
-                    p.text(Pos2::new(cx, y + 73.0), egui::Align2::CENTER_TOP, format!("{rain:.0}%"), font(10.0), blue);
+                    p.text(Pos2::new(cx, y + 73.0 * k), egui::Align2::CENTER_TOP, format!("{rain:.0}%"), font(10.0), blue);
                 }
             }
-            y += 90.0;
+            y += 90.0 * k;
         }
 
         // The coming days.
-        if !days.is_empty() && view != "compact" && full.max.y - y >= 60.0 {
+        if !days.is_empty() && view != "compact" && full.max.y - y >= 60.0 * k {
             line(y);
             let room = full.max.y - y;
-            if (auto && room > 120.0) || (view == "detailed" && room > 40.0) {
+            if (auto && room > 120.0 * k) || (view == "detailed" && room > 40.0 * k) {
                 // Rows with a bar for each day's range (enough height).
-                let rows = (((room - 6.0) / 26.0).floor() as usize).clamp(1, days.len());
+                let rows = (((room - 6.0) / (26.0 * k)).floor() as usize).clamp(1, days.len());
                 let lo = days.iter().take(rows).map(|d| d.min).fold(f64::INFINITY, f64::min);
                 let hi = days.iter().take(rows).map(|d| d.max).fold(f64::NEG_INFINITY, f64::max);
                 let span = (hi - lo).max(1.0);
                 let icon_x = x0 + full.width() * 0.27;
                 let bar_l = x0 + full.width() * 0.50;
-                let bar_r = full.max.x - 42.0;
+                let bar_r = full.max.x - 42.0 * k;
                 for (i, d) in days.iter().take(rows).enumerate() {
-                    let cy = y + 17.0 + i as f32 * 26.0;
-                    p.text(Pos2::new(x0 + 6.0, cy), egui::Align2::LEFT_CENTER, day_name(d), font(12.5), soft);
-                    draw_icon(ui, describe(d.code, true).0, Pos2::new(icon_x, cy), 30.0);
+                    let cy = y + (17.0 + i as f32 * 26.0) * k;
+                    put(&p, Pos2::new(x0 + 6.0, cy), egui::Align2::LEFT_CENTER, cut(&p, &day_name(d), font(12.5), soft, icon_x - 15.0 * k - x0 - 8.0), soft);
+                    draw_icon(ui, describe(d.code, true).0, Pos2::new(icon_x, cy), 30.0 * k);
                     if d.rain >= 20.0 {
-                        p.text(Pos2::new(icon_x + 16.0, cy), egui::Align2::LEFT_CENTER, format!("{:.0}%", d.rain), font(10.0), blue);
+                        p.text(Pos2::new(icon_x + 16.0 * k, cy), egui::Align2::LEFT_CENTER, format!("{:.0}%", d.rain), font(10.0), blue);
                     }
                     p.text(Pos2::new(bar_l - 6.0, cy), egui::Align2::RIGHT_CENTER, format!("{:.0}°", d.min), font(12.0), faint);
                     p.text(Pos2::new(full.max.x - 6.0, cy), egui::Align2::RIGHT_CENTER, format!("{:.0}°", d.max), font(12.0), white);
@@ -548,17 +571,17 @@ impl DeskWidget for Weather {
                 }
             } else {
                 // Columns (a short box).
-                let n = ((full.width() / 60.0).floor() as usize).clamp(3, 7).min(days.len());
+                let n = ((full.width() / (60.0 * k)).floor() as usize).clamp(3, 7).min(days.len());
                 let cw = full.width() / n as f32;
                 for (i, d) in days.iter().take(n).enumerate() {
                     let cx = x0 + cw * (i as f32 + 0.5);
-                    p.text(Pos2::new(cx, y + 6.0), egui::Align2::CENTER_TOP, day_name(d), font(11.5), faint);
-                    draw_icon(ui, describe(d.code, true).0, Pos2::new(cx, y + 32.0), 34.0);
+                    put(&p, Pos2::new(cx, y + 6.0 * k), egui::Align2::CENTER_TOP, cut(&p, &day_name(d), font(11.5), faint, cw - 4.0), faint);
+                    draw_icon(ui, describe(d.code, true).0, Pos2::new(cx, y + 32.0 * k), 34.0 * k);
                     let mx = p.layout_no_wrap(format!("{:.0}°", d.max), font(12.0), white);
                     let mn = p.layout_no_wrap(format!(" {:.0}°", d.min), font(12.0), faint);
                     let mxw = mx.size().x;
                     let w = mxw + mn.size().x;
-                    let ty = y + 48.0;
+                    let ty = y + 48.0 * k;
                     p.galley(Pos2::new(cx - w / 2.0, ty), mx, white);
                     p.galley(Pos2::new(cx - w / 2.0 + mxw, ty), mn, faint);
                 }
