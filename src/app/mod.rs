@@ -370,6 +370,8 @@ pub struct DeskApp {
     _tray: Option<tray_icon::TrayIcon>,
     icons_hidden: bool,
     backups: Vec<PathBuf>,
+    /// When the last automatic backup was made or looked at (so a save doesn't list the folder).
+    backup_checked: Option<std::time::SystemTime>,
     /// Displays, ordered by role (main first), and a flag the watcher sets when they change.
     monitors: Vec<desktop::Monitor>,
     monitors_shared: Arc<Mutex<Vec<desktop::Monitor>>>,
@@ -764,6 +766,7 @@ impl DeskApp {
             _tray: tray,
             icons_hidden: icons_hidden_early,
             backups: storage::list_backups(),
+            backup_checked: storage::last_auto_backup(),
             monitors: monitors_now,
             monitors_shared,
             monitors_changed,
@@ -915,6 +918,11 @@ impl DeskApp {
             self.dirty_at = Some(Instant::now() + SAVE_RETRY);
             #[cfg(windows)]
             crate::runloop::wake_after(SAVE_RETRY + SAVE_DELAY);
+        } else if storage::backup_due(self.backup_checked, std::time::SystemTime::now()) {
+            // Backups at start only would leave a PC that is never restarted with old ones.
+            self.backup_checked = Some(std::time::SystemTime::now());
+            storage::backup_now(&self.layout);
+            self.backups = storage::list_backups();
         }
         if self.layout.settings.sync_onedrive {
             self.sync_seen = storage::write_sync(&self.layout);

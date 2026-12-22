@@ -7,9 +7,11 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 const MAX_BACKUPS: usize = 10;
+/// How old the newest automatic backup may get while the program keeps saving changes.
+const BACKUP_EVERY: Duration = Duration::from_secs(24 * 3600);
 /// Copies kept of a layout file that could not be used.
 const MAX_DAMAGED: usize = 3;
 /// A layout file another program holds (virus scanner, backup tool) is tried this often.
@@ -182,7 +184,7 @@ pub fn load() -> Option<Layout> {
 /// The order in which backups are tried when the layout can't be used: the program's own dated
 /// ones, newest first; then every other file (snapshots, hand-named copies), last changed first.
 /// Names alone would try an old `snapshot-…` before yesterday's `layout-…`.
-fn backup_order(mut v: Vec<(PathBuf, Option<std::time::SystemTime>)>) -> Vec<PathBuf> {
+fn backup_order(mut v: Vec<(PathBuf, Option<SystemTime>)>) -> Vec<PathBuf> {
     v.sort_by(|(a, at), (b, bt)| match (is_auto_backup(a), is_auto_backup(b)) {
         (true, true) => b.cmp(a),
         (false, false) => bt.cmp(at).then_with(|| b.cmp(a)),
@@ -245,6 +247,17 @@ pub fn delete_snapshot(p: &std::path::Path) -> bool {
 fn is_auto_backup(p: &std::path::Path) -> bool {
     let Some(name) = p.file_name().and_then(|n| n.to_str()) else { return false };
     name.strip_prefix("layout-").and_then(|r| r.strip_suffix(".json")).map(|d| d.len() == 14 && d.bytes().all(|b| b.is_ascii_digit())).unwrap_or(false)
+}
+
+/// When the newest automatic backup was written, if there is one.
+pub fn last_auto_backup() -> Option<SystemTime> {
+    let last = list_backups().into_iter().rfind(|p| is_auto_backup(p))?;
+    fs::metadata(last).and_then(|m| m.modified()).ok()
+}
+
+/// A running program backs up again once the last backup is a day old (or the clock went back).
+pub fn backup_due(last: Option<SystemTime>, now: SystemTime) -> bool {
+    last.is_none_or(|l| now.duration_since(l).map_or(true, |age| age >= BACKUP_EVERY))
 }
 
 pub fn load_backup(path: &PathBuf) -> Option<Layout> {
@@ -335,7 +348,7 @@ pub fn sync_path() -> Option<PathBuf> {
 
 /// Writes the layout to the sync file if it differs. Returns the file's time after writing (or the
 /// current one if nothing changed).
-pub fn write_sync(layout: &Layout) -> Option<std::time::SystemTime> {
+pub fn write_sync(layout: &Layout) -> Option<SystemTime> {
     let path = sync_path()?;
     // Agenda links (possibly secret calendar addresses) are not copied to OneDrive.
     let text = serde_json::to_string_pretty(&layout.for_sync()).ok()?;
@@ -350,12 +363,12 @@ pub fn write_sync(layout: &Layout) -> Option<std::time::SystemTime> {
 }
 
 /// The sync file's time, if it exists.
-pub fn sync_modified() -> Option<std::time::SystemTime> {
+pub fn sync_modified() -> Option<SystemTime> {
     fs::metadata(sync_path()?).and_then(|m| m.modified()).ok()
 }
 
 /// When this PC's own layout file was last saved, if it exists.
-pub fn layout_modified() -> Option<std::time::SystemTime> {
+pub fn layout_modified() -> Option<SystemTime> {
     fs::metadata(layout_path()).and_then(|m| m.modified()).ok()
 }
 
@@ -392,6 +405,21 @@ mod backup_order_tests {
         ]);
         let want = ["layout-20261220000000.json", "layout-20261201000000.json", "mine.json", "snapshot-work.json", "snapshot-old.json"];
         assert_eq!(got, want.map(PathBuf::from));
+    }
+}
+
+#[cfg(test)]
+mod backup_due_tests {
+    use super::backup_due;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    #[test]
+    fn once_a_day() {
+        let at = |s: u64| UNIX_EPOCH + Duration::from_secs(s);
+        assert!(backup_due(None, at(100)));
+        assert!(!backup_due(Some(at(100)), at(100 + 86_399)));
+        assert!(backup_due(Some(at(100)), at(100 + 86_400)));
+        assert!(backup_due(Some(at(200)), at(100)));
     }
 }
 
