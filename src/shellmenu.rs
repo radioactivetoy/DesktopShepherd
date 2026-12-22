@@ -116,8 +116,8 @@ unsafe extern "system" fn owner_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) ->
 /// Dark menus like the rest of DesktopShepherd (uxtheme's SetPreferredAppMode / FlushMenuThemes,
 /// found by number; silently skipped if this Windows doesn't have them).
 unsafe fn dark_menus() {
-    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-    let Ok(ux) = LoadLibraryW(w!("uxtheme.dll")) else { return };
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
+    let Ok(ux) = LoadLibraryExW(w!("uxtheme.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) else { return };
     if let Some(set_mode) = GetProcAddress(ux, PCSTR(135usize as *const u8)) {
         let set_mode: extern "system" fn(i32) -> i32 = std::mem::transmute(set_mode);
         set_mode(2); // ForceDark
@@ -661,8 +661,8 @@ unsafe extern "system" fn server_proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -
 /// Light or dark menus, per request (uxtheme's SetPreferredAppMode / FlushMenuThemes, found by
 /// number; skipped if this Windows doesn't have them).
 unsafe fn menu_theme(light: bool) {
-    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-    let Ok(ux) = LoadLibraryW(w!("uxtheme.dll")) else { return };
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
+    let Ok(ux) = LoadLibraryExW(w!("uxtheme.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32) else { return };
     if let Some(set_mode) = GetProcAddress(ux, PCSTR(135usize as *const u8)) {
         let set_mode: extern "system" fn(i32) -> i32 = std::mem::transmute(set_mode);
         set_mode(if light { 3 } else { 2 }); // ForceLight / ForceDark

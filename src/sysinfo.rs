@@ -40,13 +40,13 @@ pub fn restart_needed() -> bool {
 pub fn power_mode() -> Option<String> {
     use crate::i18n::t;
     use windows::core::GUID;
-    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
     use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
     // powrprof.dll is loaded and the function looked up once; the pointer stays valid (the library is never unloaded).
     type OverlayFn = extern "system" fn(*mut GUID) -> u32;
     static OVERLAY_FN: std::sync::OnceLock<Option<OverlayFn>> = std::sync::OnceLock::new();
     let f = (*OVERLAY_FN.get_or_init(|| unsafe {
-        let lib = LoadLibraryW(w!("powrprof.dll")).ok()?;
+        let lib = LoadLibraryExW(w!("powrprof.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
         let f = GetProcAddress(lib, windows::core::s!("PowerGetEffectiveOverlayScheme"))?;
         Some(std::mem::transmute::<unsafe extern "system" fn() -> isize, OverlayFn>(f))
     }))?;
