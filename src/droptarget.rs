@@ -160,6 +160,8 @@ struct Dragging {
     from_start: bool,
     /// Carries a web address (or .url files): the Links widget takes it.
     link: bool,
+    /// The formats offered, noted in the log once if a Links widget can't take the drag.
+    formats: Option<String>,
 }
 
 /// The menu shown after a drag with the right mouse button, like File Explorer's: Move here,
@@ -363,6 +365,7 @@ impl IDropTarget_Impl for BoxDropTarget_Impl {
             ids_only: has_ids,
             from_start: files.iter().any(|f| in_start_menu(f)),
             link,
+            formats: data.map(format_names),
         };
         self.DragOver(keys, pt, effect)
     }
@@ -374,6 +377,12 @@ impl IDropTarget_Impl for BoxDropTarget_Impl {
             self.state.borrow_mut().right = true;
         }
         let (op, _) = self.decide(keys.0);
+        if op.is_none() && target_of(self.id) == Target::Links {
+            let mut s = self.state.borrow_mut();
+            if let Some(formats) = s.formats.take() {
+                crate::storage::log_line(&format!("drag over Links not taken: address found {}, allowed {}, formats: {formats}", s.link, s.allowed));
+            }
+        }
         if !effect.is_null() {
             unsafe { *effect = effect_of(op) };
         }
@@ -398,7 +407,9 @@ impl IDropTarget_Impl for BoxDropTarget_Impl {
                 unsafe { *effect = effect_of(if links.is_empty() { None } else { op }) };
             }
             self.leave();
-            if !links.is_empty() {
+            if links.is_empty() {
+                crate::storage::log_line("drop on Links: no address in it");
+            } else {
                 if let Ok(mut l) = LINKS.lock() {
                     *l = Some((self.id, links));
                 }
@@ -451,23 +462,75 @@ impl IDropTarget_Impl for BoxDropTarget_Impl {
 
 // ---- web addresses in a drag (browsers give no files, only these) -----------------------------
 
-/// The bytes of one format of the drag, at most 64 KB.
+/// The most that is read of one format.
+const MAX_BYTES: usize = 64 * 1024;
+
+/// The bytes of one format of the drag, at most 64 KB (as a memory block, else as a stream: some
+/// programs only offer that).
 fn bytes_of(data: &IDataObject, format: u16) -> Option<Vec<u8>> {
+    bytes_at(data, format, -1)
+}
+
+/// The same for item `index` of a format that holds several (-1 = the whole).
+fn bytes_at(data: &IDataObject, format: u16, index: i32) -> Option<Vec<u8>> {
+    use windows::Win32::System::Com::TYMED_ISTREAM;
     use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
-    let format = FORMATETC { cfFormat: format, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
-    if format.cfFormat == 0 {
+    if format == 0 {
         return None;
     }
+    let ask = |tymed: i32| FORMATETC { cfFormat: format, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: index, tymed: tymed as u32 };
     unsafe {
-        let mut medium = data.GetData(&format).ok()?;
-        let mem = medium.u.hGlobal;
-        let base = GlobalLock(mem) as *const u8;
-        let bytes = (!base.is_null()).then(|| std::slice::from_raw_parts(base, GlobalSize(mem).min(64 * 1024)).to_vec());
-        if bytes.is_some() {
-            let _ = GlobalUnlock(mem);
-        }
+        let mut medium = data.GetData(&ask(TYMED_HGLOBAL.0)).or_else(|_| data.GetData(&ask(TYMED_ISTREAM.0))).ok()?;
+        let bytes = if medium.tymed == TYMED_HGLOBAL.0 as u32 {
+            let mem = medium.u.hGlobal;
+            let base = GlobalLock(mem) as *const u8;
+            let bytes = (!base.is_null()).then(|| std::slice::from_raw_parts(base, GlobalSize(mem).min(MAX_BYTES)).to_vec());
+            if bytes.is_some() {
+                let _ = GlobalUnlock(mem);
+            }
+            bytes
+        } else if medium.tymed == TYMED_ISTREAM.0 as u32 {
+            (*medium.u.pstm).as_ref().map(|stream| {
+                let _ = stream.Seek(0, windows::Win32::System::Com::STREAM_SEEK_SET, None);
+                let mut out = Vec::new();
+                let mut part = [0u8; 4096];
+                while out.len() < MAX_BYTES {
+                    let mut got = 0u32;
+                    let done = stream.Read(part.as_mut_ptr() as *mut _, part.len() as u32, Some(&mut got)).is_err();
+                    out.extend_from_slice(&part[..(got as usize).min(part.len())]);
+                    if done || got == 0 {
+                        break;
+                    }
+                }
+                out
+            })
+        } else {
+            None
+        };
         ReleaseStgMedium(&mut medium);
         bytes
+    }
+}
+
+/// The names of the formats a drag offers (never what is in them), for the log.
+fn format_names(data: &IDataObject) -> String {
+    use windows::Win32::System::DataExchange::GetClipboardFormatNameW;
+    let mut list = [FORMATETC::default(); 40];
+    let mut got = 0u32;
+    unsafe {
+        let Ok(all) = data.EnumFormatEtc(windows::Win32::System::Com::DATADIR_GET.0 as u32) else { return "not listed".into() };
+        let _ = all.Next(&mut list, Some(&mut got));
+        let mut names: Vec<String> = Vec::new();
+        for f in list.iter().take(got as usize) {
+            if !f.ptd.is_null() {
+                windows::Win32::System::Com::CoTaskMemFree(Some(f.ptd as *const _));
+            }
+            let mut name = [0u16; 80];
+            let n = GetClipboardFormatNameW(f.cfFormat as u32, &mut name).max(0) as usize;
+            let name = if n > 0 { String::from_utf16_lossy(&name[..n]) } else { format!("#{}", f.cfFormat) };
+            names.push(format!("{name}/{}", f.tymed));
+        }
+        names.join(", ")
     }
 }
 
@@ -481,10 +544,41 @@ fn wide_text(bytes: &[u8]) -> String {
     String::from_utf16_lossy(&units)
 }
 
-/// The web address the drag carries: the address format of browsers, else text that is one.
+/// Text of one byte per character up to its end mark.
+fn narrow_text(bytes: &[u8]) -> String {
+    let end = bytes.iter().position(|b| *b == 0).unwrap_or(bytes.len());
+    String::from_utf8_lossy(&bytes[..end]).into_owned()
+}
+
+/// The first link in a piece of web page ("HTML Format").
+fn link_in_html(html: &str) -> Option<String> {
+    html.match_indices("href=").find_map(|(i, m)| {
+        let rest = &html[i + m.len()..];
+        let quote = rest.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+        let url = rest[1..].split(quote).next()?;
+        crate::widgets::web_address(&url.replace("&amp;", "&"))
+    })
+}
+
+/// The web address the drag carries. Browsers differ in what they offer: the address format (wide or
+/// narrow), Firefox's own (address, then title), text that is an address, a file "Title.url" that
+/// exists only in the drag, a piece of web page.
 fn url_of(data: &IDataObject) -> Option<String> {
+    const CF_TEXT: u16 = 1;
     const CF_UNICODETEXT: u16 = 13;
-    [named_format("UniformResourceLocatorW"), CF_UNICODETEXT].into_iter().find_map(|f| bytes_of(data, f).and_then(|b| crate::widgets::web_address(&wide_text(&b))))
+    let address = |text: String| crate::widgets::web_address(&text);
+    let read = |name: &str| bytes_of(data, named_format(name));
+    bytes_of(data, named_format("UniformResourceLocatorW"))
+        .and_then(|b| address(wide_text(&b)))
+        .or_else(|| read("UniformResourceLocator").and_then(|b| address(narrow_text(&b))))
+        .or_else(|| read("text/x-moz-url").and_then(|b| address(wide_text(&b).lines().next()?.to_string())))
+        .or_else(|| bytes_of(data, CF_UNICODETEXT).and_then(|b| address(wide_text(&b))))
+        .or_else(|| bytes_of(data, CF_TEXT).and_then(|b| address(narrow_text(&b))))
+        .or_else(|| {
+            read("FileGroupDescriptorW").and_then(|b| title_in_descriptor(&b))?;
+            bytes_at(data, named_format("FileContents"), 0).and_then(|b| crate::widgets::url_in_shortcut(&b))
+        })
+        .or_else(|| read("HTML Format").and_then(|b| link_in_html(&narrow_text(&b))))
 }
 
 /// The page title, when the drag offers the link as a file "Title.url" too (FILEGROUPDESCRIPTORW:
@@ -567,6 +661,14 @@ mod tests {
         d.extend("photo.jpg\0".encode_utf16().flat_map(u16::to_le_bytes));
         assert_eq!(super::title_in_descriptor(&d), None);
         assert_eq!(super::title_in_descriptor(&[1, 0]), None);
+    }
+
+    #[test]
+    fn an_address_is_found_in_a_piece_of_web_page() {
+        let html = r#"Version:0.9 <a name="x" href="/local">a</a><A href='https://example.com/a?b=1&amp;c=2'>b</A>"#;
+        assert_eq!(super::link_in_html(html).as_deref(), Some("https://example.com/a?b=1&c=2"));
+        assert_eq!(super::link_in_html("no link, href="), None);
+        assert_eq!(super::narrow_text(b"https://a.example\0junk"), "https://a.example");
     }
 
     #[test]
