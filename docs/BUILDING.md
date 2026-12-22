@@ -48,8 +48,9 @@ System_Threading, Security. Add new ones to `Cargo.toml` when a Win32 call doesn
 
 ## Shaders
 
-The box renderer's two shaders are compiled ahead of time: `src/shaders/egui.hlsl` becomes
-`egui_vs.cso` and `egui_ps.cso` (shader model 4.0 bytecode, the same on every graphics card), which
-`src/d3d.rs` embeds with `include_bytes!`. The build needs no shader compiler. After changing the
-`.hlsl` file run `.\scripts\compile-shaders.ps1` (uses the `d3dcompiler_47.dll` that comes with
-Windows) and commit the two `.cso` files.
+The box renderer's shaders are compiled ahead of time: `src/shaders/egui.hlsl` becomes
+`egui_vs.cso` and `egui_ps.cso`, and `src/shaders/edge.hlsl` (the box's edge) becomes `edge_vs.cso` and
+`edge_ps.cso` (shader model 4.0 bytecode, the same on every graphics card). They are embedded with
+`include_bytes!`, so the build needs no shader compiler. After changing an `.hlsl` file run
+`.\scripts\compile-shaders.ps1` (uses the `d3dcompiler_47.dll` that comes with Windows) and commit the
+`.cso` files. `src/edge.rs` mirrors the edge shader's maths for its tests: change both together.

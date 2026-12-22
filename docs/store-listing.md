@@ -27,21 +27,22 @@ ORGANIZE
 WORKS LIKE THE DESKTOP
 • Windows' own right-click menu, opening instantly.
 • Drag files in from File Explorer, 7-Zip or NanaZip, and out to any program. Hold Ctrl, Shift or Alt to copy, move or make shortcuts, as on the desktop.
-• Ctrl+C / Ctrl+X / Ctrl+V, F2 to rename, Delete, Ctrl+Z to undo, Alt+Enter for Properties.
+• Ctrl+C / Ctrl+X / Ctrl+V, F2 to rename, Delete, Ctrl+Z to undo and Ctrl+Y to redo, Alt+Enter for Properties.
 • The Recycle Bin, This PC and your other Windows desktop icons, in any box.
 • Type to jump to an icon, or press a shortcut for quick search across everything on your desktop.
 
 WIDGETS
-Put widgets in boxes too: clock, calendar, weather, to-do list, sticky note, timer, picture frame, system monitor, now playing (with volume and output), an agenda from your online calendars, and a Computer widget for battery, network, Bluetooth devices and more.
+Pick widgets from a gallery: clock, calendar, weather, to-do list, sticky note, drawing pad, timer, countdown, picture frame, system monitor, now playing (with volume and output), an agenda from your online calendars, stocks and currency, web links, recent files, a search box, and a Computer widget for battery, network, Bluetooth devices and more.
 
 LOOKS
-• Real frosted glass, with colours, borders, rounded corners, shadows and fonts you can change per box. Save your favourite looks as presets.
+• Twenty ready-made looks, shown on your own wallpaper: glass, dark, light and colourful. One click applies one.
+• Colours, borders, rounded corners, glows, shadows and fonts you can change per box. Save your own looks, copy them between boxes or share them as a file.
 • Boxes can take their colour from your wallpaper, and their text turns dark on bright wallpapers so it stays readable.
 • Light and dark menus that follow Windows.
 
 LIGHT AND PRIVATE
 • Uses almost no CPU while you work. It pauses completely during games and full-screen apps.
-• No account, no ads, no tracking: nothing about you or your files is ever sent anywhere. Online features (weather, calendars) only connect when you turn them on.
+• No account, no ads, no tracking: nothing about you or your files is ever sent anywhere. Online features (weather, calendars, stock prices) only connect when you add them or turn them on.
 • Free and open source (GPL).
 
 Available in English, Spanish, Catalan, French, German, Italian and Portuguese.
@@ -50,11 +51,15 @@ Available in English, Spanish, Catalan, French, German, Italian and Portuguese.
 
 *(up to 1,500 characters)*
 
-First release on the Microsoft Store.
-• Computer widget: computer name, uptime, Windows version, battery, network addresses, Bluetooth devices and their batteries, and more — each line can be turned on or off.
-• Boxes can take their colour from your wallpaper.
-• Drag and drop with other programs in both directions, Ctrl+Z undo, and Windows' own desktop icons (Recycle Bin, This PC) in boxes.
-• Nicer timer buttons.
+DesktopShepherd 2.0, the biggest update so far.
+• Twelve new looks, smoother edges, and new effects: inner glow, a border that lights up near the mouse, coloured shadows, icons in one colour.
+• Simpler settings: pages by subject, "Find a setting", and Personalize shows only what matters.
+• Add widget opens a gallery with a picture of each one.
+• Better widgets: edit and reorder tasks, bold text and tick boxes in notes, colours and undo in the drawing pad, names and colours for calendars.
+• Boxes slide open and closed. Copy a look to another box or save it to a file.
+• Ctrl+Y does again what Ctrl+Z undid, and folder boxes show a path you can click.
+• Many fixes in saving, updating and layouts with several monitors.
+Your boxes and settings carry over.
 
 ## Product features
 
@@ -66,8 +71,8 @@ First release on the Microsoft Store.
 4. Windows' own right-click menu, drag and drop, keyboard shortcuts and Ctrl+Z undo
 5. Recycle Bin, This PC and other Windows desktop icons in any box
 6. Quick search across everything on your desktop, and type-to-jump
-7. Widgets: clock, calendar, weather, to-do, notes, timer, picture frame, system monitor, now playing, agenda, computer status
-8. Colours, borders, corners, shadows and fonts per box; looks saved as presets
+7. Seventeen widgets, among them clock, calendar, weather, to-do, notes, timer, pictures, system monitor, now playing, agenda, stocks and links
+8. Twenty ready-made looks, and colours, borders, corners, glows, shadows and fonts per box
 9. Colour from your wallpaper, with text that stays readable on bright wallpapers
 10. Tabs, pages of boxes, roll-up, snapping and an optional grid
 11. Separate layouts for each monitor setup — laptop alone or docked
@@ -112,7 +117,7 @@ Support: https://github.com/radioactivetoy/DesktopShepherd/issues
 ## Screenshots
 
 The Store asks for 1 to 10 screenshots of at least 1366×768 (PNG). None of the README pictures
-in `docs/screenshots/` is big enough (`overview.png` is 1600×654, `widgets.png` 1200×872), so
+in `docs/screenshots/` is big enough (`overview.png` is 1600 pixels wide but cropped), so
 take full-screen captures (2560×1440) of the demo desktop instead: boxes overview first, then
 widgets, quick search, the Personalize window and Settings.
 

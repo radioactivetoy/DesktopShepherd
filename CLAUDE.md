@@ -43,7 +43,8 @@ Start-Process .\target\debug\desktopshepherd.exe
   `.\target\debug\desktopshepherd.exe --screenshot C:\temp\shot.png` (draws the settings view
   off-screen with the D3D renderer, no window at all, ~4 s, exits by itself; uses the default
   layout, not your saved one).
-- README screenshots: run a portable copy (`portable.txt` + its own `data\layout.json`) with
+- README screenshots: `tools\pictures\take-pictures.ps1` takes the box scenes by itself (sample files and layouts beside it);
+  the program's own windows are taken by hand with `ui.ps1`. By hand: run a portable copy (`portable.txt` + its own `data\layout.json`) with
   `DESKTOPSHEPHERD_DEMO_DESKTOP=<folder of sample files>`, so no real desktop shows; capture the main
   screen DPI-aware, with the chat window moved off it, and above the taskbar.
 - Logs: `%APPDATA%\DesktopShepherd\log.txt`. Layout: `%APPDATA%\DesktopShepherd\layout.json` (back it up
