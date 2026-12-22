@@ -281,6 +281,19 @@ fn key_of(vk: u32) -> Option<egui::Key> {
     Some(k)
 }
 
+/// Most times a failed glass look is tried again before waiting for the next change.
+const GLASS_RETRIES: u8 = 3;
+
+/// After trying to set a box's glass look: the retries used up and when to try once more (never, when
+/// it worked or the retries are spent). At least a second apart.
+fn next_glass_try(failed: bool, tries: u8, now: std::time::Instant) -> (u8, Option<std::time::Instant>) {
+    if failed && tries < GLASS_RETRIES {
+        (tries + 1, Some(now + Duration::from_secs(1)))
+    } else {
+        (tries, None)
+    }
+}
+
 /// A letter key pressed with Ctrl+Alt (what AltGr sends).
 fn is_altgr_letter(key: egui::Key, mods: egui::Modifiers) -> bool {
     use egui::Key;
@@ -721,6 +734,9 @@ pub struct Host {
     next: Option<std::time::Instant>,
     /// The look and size last given to the composition layers (set again only on change).
     applied: Option<([u8; 4], [u32; 4], u32, [u32; 2])>,
+    /// Setting that glass look failed: how often it was retried, and when to try next.
+    glass_tries: u8,
+    glass_retry: Option<std::time::Instant>,
     /// The whole box's opacity last asked for (fading when the mouse is away).
     opacity: f32,
     /// Where the box last was while shown normally (pixels), and until when it is being put back
@@ -1012,7 +1028,7 @@ impl HostSystem {
                 size: [rect_px[2].max(1) as u32, rect_px[3].max(1) as u32],
                 glass,
                 next: None,
-                applied: None, opacity: 1.0, last_rect: None, unmin_until: None,
+                applied: None, glass_tries: 0, glass_retry: None, opacity: 1.0, last_rect: None, unmin_until: None,
             })
         }
     }
@@ -1346,7 +1362,8 @@ impl HostSystem {
             let has_input = h.shared.lock().map(|s| s.dirty).unwrap_or(true);
             let due = h.next.map(|t| t <= now).unwrap_or(false);
             let changed = h.applied != Some(applied);
-            if !(force || has_input || due || changed) {
+            let retry = h.glass_retry.is_some_and(|t| t <= now);
+            if !(force || has_input || due || changed || retry) {
                 return false;
             }
             if [w, ht] != h.size {
@@ -1355,10 +1372,15 @@ impl HostSystem {
                 }
             }
             if changed {
+                h.glass_tries = 0; // a new look gets its own tries
+            }
+            if changed || retry {
                 // Each change makes Windows recompose the box: only send what changed.
+                let mut failed = false;
                 if let Some(g) = h.glass.as_mut() {
                     let tint = Color { A: look.tint[3], R: look.tint[0], G: look.tint[1], B: look.tint[2] };
                     if let Err(e) = g.shape(self.compositor.as_ref(), w as f32, ht as f32, look.radii.map(|r| r * ppp), tint, look.blur) {
+                        failed = true;
                         if !self.logged_error {
                             self.logged_error = true;
                             crate::storage::log_line(&format!("box glass shape could not be set: {e:?}"));
@@ -1366,6 +1388,7 @@ impl HostSystem {
                     }
                 }
                 h.applied = Some(applied);
+                (h.glass_tries, h.glass_retry) = next_glass_try(failed, h.glass_tries, now);
             }
 
             let (events, focused, dropped) = match h.shared.lock() {
@@ -1422,7 +1445,8 @@ impl HostSystem {
             let (cmds, next) = viewport_result(&out, vid, now);
             // egui's own "draw me again in …" for this box (tooltips, animations, a clock).
             if let Some(h) = self.hosts.get_mut(&id) {
-                h.next = next;
+                // A glass retry that is waiting wakes the box too.
+                h.next = [next, h.glass_retry].into_iter().flatten().min();
             }
             self.renderer.update_textures(&out.textures_delta);
             let prims = self.ctx.tessellate(out.shapes, out.pixels_per_point);
@@ -1498,6 +1522,19 @@ pub fn move_with_mouse(hwnd: isize, grab: (i32, i32), snap: Option<crate::snap::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_glass_look_is_retried_three_times_a_second_apart() {
+        let now = std::time::Instant::now();
+        let mut tries = 0;
+        for n in 1..=3 {
+            let (t, at) = next_glass_try(true, tries, now);
+            assert_eq!((t, at), (n, Some(now + Duration::from_secs(1))));
+            tries = t;
+        }
+        assert_eq!(next_glass_try(true, tries, now), (3, None));
+        assert_eq!(next_glass_try(false, 1, now).1, None);
+    }
 
     #[test]
     fn altgr_letters_are_not_shortcuts() {
