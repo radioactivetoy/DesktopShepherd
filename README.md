@@ -7,7 +7,7 @@
 [Download the latest release](https://github.com/radioactivetoy/DesktopShepherd/releases/latest)
 (Setup or Portable) - current version: 2.0.0
 
-<img src="docs/screenshots/overview.png" alt="DesktopShepherd boxes on a Windows 11 desktop: apps, documents in tabs by kind, a project box with tabs, and clock, calendar, weather, stocks, to-do and note widgets" width="100%">
+<img src="docs/screenshots/overview.png" alt="DesktopShepherd boxes with different looks on a Windows 11 desktop: apps, documents in tabs by kind, a project box, and clock, calendar, weather, stocks, to-do and note widgets" width="100%">
 
 *Translucent boxes hold your icons and widgets, and sit right on the desktop.*
 
@@ -170,7 +170,10 @@ Widgets stay clean. Their options are in the box's right-click
 menu under **"Widget settings..."**, where the box's look can be changed too.
 
 <p>
-<img src="docs/screenshots/widgets.png" alt="Widgets" width="700">
+<img src="docs/screenshots/gallery.png" alt="Add a widget: a gallery with a picture of each widget" width="700">
+</p>
+<p>
+<img src="docs/screenshots/widgets.png" alt="Clock, weather, calendar, timer, note, stocks and to-do widgets" width="700">
 </p>
 <p>
 <img src="docs/screenshots/weather-settings.png" alt="Weather widget settings" width="700">
@@ -219,10 +222,10 @@ menu under **"Widget settings..."**, where the box's look can be changed too.
   wallpaper. It also works with wallpaper slideshows.
 
 <p>
-<img src="docs/screenshots/looks.png" alt="The Looks page of Personalize: every look drawn as a real box on the wallpaper" width="700">
+<img src="docs/screenshots/looks-boxes.png" alt="Eight of the built-in looks side by side: Midnight, Rose gold, Aurora, Ember, Pearl, Sea glass, Neon edge and Kraft paper" width="100%">
 </p>
 <p>
-<img src="docs/screenshots/look-cards.gif" alt="Clicking through looks changes the box at once" width="700">
+<img src="docs/screenshots/looks.png" alt="The Looks page of Personalize: every look drawn as a real box on the wallpaper" width="700">
 </p>
 <p>
 <img src="docs/screenshots/tab-merge-drag.gif" alt="Dragging a box onto another box's title makes it a tab; pulling the name off the strip takes it out again" width="700">
@@ -268,9 +271,6 @@ menu under **"Widget settings..."**, where the box's look can be changed too.
 </p>
 <p>
 <img src="docs/screenshots/settings-appearance.png" alt="The Appearance page of Settings with theme cards and look cards" width="700">
-</p>
-<p>
-<img src="docs/screenshots/layout.png" alt="Layout page" width="700">
 </p>
 
 ## Install

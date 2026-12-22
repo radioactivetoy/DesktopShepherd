@@ -8,7 +8,8 @@ glass (`frost.rs`, a trial, off by default) over a real picture. Left out by the
 Known limits: the desktop reader thread reads folder boxes on network drives itself; the System monitor shows no
 graphics-card use; Ctrl+Y doesn't cover deleted boxes or tasks. Pull requests are checked by `.github/workflows/checks.yml`
 (clippy, tests, known security notices). `tools/compare_versions.ps1` compares memory and CPU of two versions.
-The README screenshots in `docs/screenshots/` predate 2.0.0.
+Released 2026-12-22; the README pictures were retaken the same day (`tools/pictures/`).
+Known flaw: tabs on the side are at most 70 points long, so a longer name ("Spreadsheets") is cut (`paint_tabs`, `TabPos::Right`).
 
 The notes below were written version by version, oldest facts included.
 
