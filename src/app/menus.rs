@@ -592,6 +592,10 @@ fn fence_menu(ui: &mut egui::Ui, nav: &mut MenuNav, fence: &mut Fence, st: &mut 
                 actions.push(Act::NewSmartBox);
                 close = true;
             }
+            if row(ui, nav, icon::GAME, t("Games box"), None, true).on_hover_text(t("A box that fills itself with the games installed from Steam, Epic, GOG, Ubisoft, the EA app and the Xbox app")).clicked() {
+                actions.push(Act::NewGamesBox);
+                close = true;
+            }
             if row(ui, nav, icon::ADD, t("Draw a new box…"), None, true).on_hover_text(t("Drag a rectangle anywhere on the screen (Ctrl+Alt+B)")).clicked() {
                 st.start_draw = true;
                 close = true;
@@ -649,6 +653,10 @@ fn create_menu(ui: &mut egui::Ui, nav: &mut MenuNav, actions: &mut Vec<Act>) -> 
     }
     if row(ui, nav, icon::SEARCH, t("Smart box…"), None, true).on_hover_text(t("A box that searches a folder and the folders inside it, live")).clicked() {
         actions.push(Act::NewSmartBox);
+        close = true;
+    }
+    if row(ui, nav, icon::GAME, t("Games box"), None, true).on_hover_text(t("A box that fills itself with the games installed from Steam, Epic, GOG, Ubisoft, the EA app and the Xbox app")).clicked() {
+        actions.push(Act::NewGamesBox);
         close = true;
     }
     sep(ui);
@@ -718,6 +726,25 @@ fn item_menu(ui: &mut egui::Ui, nav: &mut MenuNav, from: u64, from_auto: bool, i
                         close = true;
                     }
                 }
+            }
+        }
+        _ if crate::games::is_game_path(&it.path) => {
+            // A game found by a store: play it, look at its folder, or hide it from this box.
+            if row(ui, nav, icon::OPEN, t("Play game"), None, true).clicked() {
+                desktop::open_item(&it.path);
+                actions.push(Act::Opened(it.path.clone()));
+                close = true;
+            }
+            if let Some(folder) = crate::games::folder_of(&it.path) {
+                if row(ui, nav, icon::FOLDER, t("Open game folder"), None, true).clicked() {
+                    desktop::open_item(&folder.to_string_lossy());
+                    close = true;
+                }
+            }
+            sep(ui);
+            if row(ui, nav, icon::REMOVE, t("Hide from this box"), None, true).on_hover_text(t("It can be shown again in this box's settings")).clicked() {
+                actions.push(Act::HideGame { from, path: it.path.clone() });
+                close = true;
             }
         }
         _ => {

@@ -231,6 +231,60 @@ pub(super) enum PTab {
     Kinds,
 }
 
+/// The Games page of a Games box: which stores to read, the store tags, and the games hidden from
+/// this box (each can be shown again). Returns true if something changed.
+fn games_settings(ui: &mut egui::Ui, fence: &mut Fence, actions: &mut Vec<Act>, name_of: impl Fn(&str) -> String) -> bool {
+    let Some(spec) = fence.games.as_mut() else { return false };
+    let mut dirty = false;
+    ui.label(egui::RichText::new(t("Games box: it lists the games your game stores have installed and keeps itself up to date. Nothing is sent anywhere and no sign-in is needed. Drop a program on the box to add a game by hand.")).color(crate::theme::faint()).size(12.0));
+    ui.add_space(4.0);
+    let mut stores_changed = false;
+    for store in crate::games::STORES {
+        let mut on = spec.has_store(store);
+        let tip = match store {
+            crate::games::Store::Xbox => Some(t("Newer Xbox and Game Pass games are found; some older Microsoft Store games may be missed (add them by hand)")),
+            crate::games::Store::Battlenet => Some(t("Battle.net's own list is hard to read, so its games are found through Windows' list of installed programs")),
+            crate::games::Store::Ea => Some(t("Found through the entries the EA app leaves in Windows; some games may be missed (add them by hand)")),
+            _ => None,
+        };
+        let r = ui.checkbox(&mut on, store.label());
+        let r = match tip {
+            Some(tip) => r.on_hover_text(tip),
+            None => r,
+        };
+        if r.changed() {
+            spec.set_store(store, on);
+            stores_changed = true;
+        }
+    }
+    if stores_changed {
+        dirty = true;
+        actions.push(Act::RefreshWatched);
+    }
+    ui.add_space(4.0);
+    if ui.checkbox(&mut spec.labels, t("Show the store's name on each icon")).changed() {
+        dirty = true;
+    }
+    if !spec.hidden.is_empty() {
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new(t("Hidden games")).strong());
+        let mut show: Option<String> = None;
+        for p in &spec.hidden {
+            ui.horizontal(|ui| {
+                ui.label(name_of(p));
+                if ui.small_button(t("Show again")).clicked() {
+                    show = Some(p.clone());
+                }
+            });
+        }
+        if let Some(p) = show {
+            spec.hidden.retain(|h| *h != p);
+            dirty = true;
+        }
+    }
+    dirty
+}
+
 /// The Looks page of the Personalize window: pick a built-in or saved look for this box, save the current one under a
 /// name, delete one of the person's own. Returns true if the box's look changed or presets changed.
 fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::model::LookPreset>, actions: &mut Vec<Act>, settings: &mut crate::model::Settings, ask_all: &mut bool, loaded: &mut Option<String>) -> bool {
@@ -561,7 +615,7 @@ pub(super) const PAGE_FIELDS: &[(PTab, &[&str])] = &[
 /// switches) or no longer used (`wall_blur`).
 #[cfg(test)]
 const NOT_ON_A_PAGE: &[&str] = &[
-    "id", "name", "rect", "expanded", "locked", "auto_sort", "tabs", "sel_tab", "sort", "sort_reverse", "widget", "monitor_role", "monitor_name", "monitor_offset", "folder", "smart", "page",
+    "id", "name", "rect", "expanded", "locked", "auto_sort", "tabs", "sel_tab", "sort", "sort_reverse", "widget", "monitor_role", "monitor_name", "monitor_offset", "folder", "smart", "games", "page",
     "overflow", "hotkey", "categories", "kind_tabs", "open_in_explorer", "hide_when_empty", "wall_blur", "day_look", "before_group",
 ];
 
@@ -1593,7 +1647,8 @@ impl DeskApp {
                 });
                 // The list of categories (only those that apply to this box).
                 let has_widget_settings = widget_kind.map(|k| (k.make)().has_settings()).unwrap_or(false);
-                let kind_tab_ok = fence.rule_tabs() || fence.folder.is_some();
+                let kind_tab_ok = fence.rule_tabs() || fence.folder.is_some() || fence.games.is_some();
+                let kinds_name = if fence.games.is_some() { t("Games") } else { t("Sorting rules") };
                 let applies = |c: PTab| match c {
                     PTab::Icons => fence.widget.is_none(),
                     PTab::Widget => has_widget_settings,
@@ -1618,7 +1673,7 @@ impl DeskApp {
                             (PTab::Icons, t("Icons and layout")),
                             (PTab::Hover, t("When the mouse is over")),
                             (PTab::Evening, t("Evening")),
-                            (PTab::Kinds, t("Sorting rules")),
+                            (PTab::Kinds, kinds_name),
                         ];
                         let items: Vec<Option<(PTab, &str)>> = entries.iter().filter(|(c, _)| applies(*c)).map(|(c, n)| Some((*c, *n))).collect();
                         nav_list(ui, &items, &mut tab);
@@ -1673,6 +1728,10 @@ impl DeskApp {
                                         fence.sel_tab = 0;
                                         dirty = true;
                                     }
+                                }
+                                if fence.games.is_some() {
+                                    let name_of = |p: &str| all_items.get(&p.to_lowercase()).map(|it| it.name.clone()).unwrap_or_else(|| p.rsplit(':').next().unwrap_or(p).to_string());
+                                    dirty |= games_settings(ui, fence, actions, name_of);
                                 }
                                 if let Some(sm) = fence.smart.clone() {
                                     ui.label(egui::RichText::new(t("Smart box: each tab is a search through this folder and the folders inside it. A file shows in every tab whose conditions it meets; files that meet none are not shown.")).color(crate::theme::faint()).size(12.0));

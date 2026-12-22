@@ -43,6 +43,7 @@ pub(super) static ENTRIES: &[Entry] = &[
     entry(Page::Boxes, "Auto-sort box", "Collects every desktop item no other box holds, sorted into tabs by kind", &["New box"]),
     entry(Page::Boxes, "Folder box", "A box that shows what is in a folder, live", &["New box"]),
     entry(Page::Boxes, "Smart box", "A box that searches a folder and the folders inside it, live", &["New box"]),
+    entry(Page::Boxes, "Games box", "A box that fills itself with the games installed from Steam, Epic, GOG, Ubisoft, the EA app and the Xbox app", &["New box"]),
     entry(Page::Boxes, "Add widget…", "", &[]),
     entry(Page::Boxes, "Recently deleted:", "Bring this box back", &[]),
     entry(Page::Boxes, "Rename", "", &[]),
