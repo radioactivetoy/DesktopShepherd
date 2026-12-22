@@ -373,6 +373,8 @@ pub(super) static IT: &[(&str, &str)] = &[
     ("Weather", "Meteo"),
     ("Calendar", "Calendario"),
     ("To-do list", "Elenco attività"),
+    ("Formatting: bold, bullets and tick boxes", "Formattazione: grassetto, elenchi e caselle"),
+    ("Type **bold**, start a line with \"- \" for a bullet, or with \"[ ] \" for a tick box (\"[x] \" is ticked). The marks show while you type.", "Digita **grassetto**, inizia una riga con \"- \" per un punto elenco o con \"[ ] \" per una casella (\"[x] \" è spuntata). I segni si vedono mentre scrivi."),
     ("{} tasks deleted", "{} attività eliminate"),
     ("Picture frame", "Cornice foto"),
     ("Search box", "Casella di ricerca"),

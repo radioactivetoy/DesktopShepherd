@@ -373,6 +373,8 @@ pub(super) static PT: &[(&str, &str)] = &[
     ("Weather", "Meteorologia"),
     ("Calendar", "Calendário"),
     ("To-do list", "Lista de tarefas"),
+    ("Formatting: bold, bullets and tick boxes", "Formatação: negrito, listas e caixas de verificação"),
+    ("Type **bold**, start a line with \"- \" for a bullet, or with \"[ ] \" for a tick box (\"[x] \" is ticked). The marks show while you type.", "Escreva **negrito**, comece uma linha com \"- \" para uma marca de lista ou com \"[ ] \" para uma caixa de verificação (\"[x] \" está assinalada). Os sinais veem-se enquanto escreve."),
     ("{} tasks deleted", "{} tarefas eliminadas"),
     ("Picture frame", "Moldura de fotografias"),
     ("Search box", "Caixa de pesquisa"),
