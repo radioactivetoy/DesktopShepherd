@@ -686,7 +686,7 @@ pub fn run(screenshot: Option<PathBuf>) -> i32 {
     0
 }
 
-/// `--screenshot out.png`: draws the settings view (Layout page) into an off-screen picture
+/// `--screenshot out.png`: draws the settings view (Monitors and layout page) into an off-screen picture
 /// with the DirectX renderer and saves it. No window is created at all, so it never touches
 /// the live desktop.
 fn run_screenshot(path: PathBuf) -> i32 {

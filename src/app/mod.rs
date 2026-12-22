@@ -99,18 +99,15 @@ const SAVE_RETRY: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Page {
-    Boxes,
-    Layout,
     General,
+    Boxes,
+    Behaviour,
+    Icons,
+    Search,
     Appearance,
-    Desktop,
     Monitors,
-    AutoTabs,
-    Computer,
-    Sync,
-    Updates,
-    Backups,
-    Broken,
+    Rules,
+    Backup,
 }
 
 enum Act {
@@ -342,7 +339,7 @@ impl InkCache {
 type MoveTargets = Arc<Vec<(u64, String, Vec<String>)>>;
 /// What the box windows were shown or hidden for: page, all hidden, each box's (id, page, away).
 type ShownFor = (u32, bool, Vec<(u64, u32, bool)>);
-/// A broken shortcut found in Settings > Broken shortcuts: its path and name.
+/// A broken shortcut found in Settings > Desktop icons > Broken shortcuts: its path and name.
 type BrokenShortcut = (String, String);
 
 pub struct DeskApp {
@@ -765,7 +762,7 @@ impl DeskApp {
             dirty_at: None,
             persist,
             manager_open: !persist || first_run || layout.fences.is_empty(),
-            page: if persist { Page::Boxes } else { Page::Layout },
+            page: if persist { Page::Boxes } else { Page::Monitors },
             screenshot: screenshot.is_some(),
             tray_cmds,
             #[cfg(windows)]

@@ -22,6 +22,24 @@ pub(super) fn clock_box(ui: &mut egui::Ui, minutes: &mut u16) -> bool {
     .changed()
 }
 
+/// The pages of the Settings window, in the order of the list at the left.
+const PAGES: [Page; 9] = [Page::General, Page::Boxes, Page::Behaviour, Page::Icons, Page::Search, Page::Appearance, Page::Monitors, Page::Rules, Page::Backup];
+
+/// A page's name (English; shown through `t()`).
+fn page_name(page: Page) -> &'static str {
+    match page {
+        Page::General => "General",
+        Page::Boxes => "Boxes",
+        Page::Behaviour => "Box behaviour",
+        Page::Icons => "Desktop icons",
+        Page::Search => "Search and shortcuts",
+        Page::Appearance => "Appearance",
+        Page::Monitors => "Monitors and layout",
+        Page::Rules => "Sorting rules",
+        Page::Backup => "Backup and sync",
+    }
+}
+
 /// Width of the "Contents" column of the Boxes page.
 const CONTENTS_W: f32 = 190.0;
 
@@ -88,16 +106,7 @@ impl DeskApp {
                 ui.add_space(10.0);
                 ui_kit::search_box(ui);
                 ui.add_space(8.0);
-                let items: [Option<(Page, &str)>; 8] = [
-                    Some((Page::Boxes, t("Boxes"))),
-                    Some((Page::Layout, t("Layout"))),
-                    Some((Page::General, t("General"))),
-                    Some((Page::Appearance, t("Appearance"))),
-                    Some((Page::Monitors, t("Monitors"))),
-                    Some((Page::AutoTabs, t("Sorting rules"))),
-                    Some((Page::Computer, t("Computer and sync"))),
-                    Some((Page::Updates, t("Updates and backups"))),
-                ];
+                let items = PAGES.map(|p| Some((p, t(page_name(p)))));
                 if nav_list(ui, &items, &mut self.page) {
                     // Choosing a page leaves the search.
                     ctx.data_mut(|d| d.insert_temp(egui::Id::new("settings-search"), String::new()));
@@ -112,59 +121,35 @@ impl DeskApp {
                 if searching {
                     ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                         ui_kit::page_title(ui, t("Search results"));
-                        self.page_settings(ui, Page::General);
-                        self.page_settings(ui, Page::Desktop);
-                        self.page_settings(ui, Page::Appearance);
-                        self.page_settings(ui, Page::Monitors);
-                        self.page_settings(ui, Page::Computer);
-                        self.page_settings(ui, Page::Sync);
-                        self.page_settings(ui, Page::Updates);
+                        for page in PAGES {
+                            if !matches!(page, Page::Boxes | Page::Rules) {
+                                self.page_settings(ui, page);
+                            }
+                        }
+                        self.broken_shortcuts_section(ui);
                         ui.add_space(10.0);
                         ui.label(egui::RichText::new(t("The search looks through the settings pages, not the boxes, layout or sorting rules.")).size(12.0).color(crate::theme::faint()));
                     });
                     return;
                 }
-                match self.page {
-                    Page::Boxes => self.page_boxes(ui),
-                    Page::Layout => self.page_layout(ui),
-                    page => {
-                        // Longer than the window: scroll.
-                        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                            match page {
-                                Page::General => {
-                                    ui_kit::page_title(ui, t("General"));
-                                    self.page_settings(ui, Page::General);
-                                    ui_kit::group_heading(ui, t("Desktop"));
-                                    self.page_settings(ui, Page::Desktop);
-                                }
-                                Page::Appearance => {
-                                    ui_kit::page_title(ui, t("Appearance"));
-                                    self.page_settings(ui, Page::Appearance);
-                                }
-                                Page::Computer => {
-                                    ui_kit::page_title(ui, t("Computer and sync"));
-                                    self.page_settings(ui, Page::Computer);
-                                    self.page_settings(ui, Page::Sync);
-                                }
-                                Page::Updates => {
-                                    ui_kit::page_title(ui, t("Updates and backups"));
-                                    self.page_settings(ui, Page::Updates);
-                                    self.page_settings(ui, Page::Backups);
-                                    self.page_settings(ui, Page::Broken);
-                                }
-                                Page::AutoTabs => {
-                                    ui_kit::page_title(ui, t("Sorting rules"));
-                                    self.page_settings(ui, Page::AutoTabs);
-                                }
-                                Page::Monitors => {
-                                    ui_kit::page_title(ui, t("Monitors"));
-                                    self.page_settings(ui, Page::Monitors);
-                                }
-                                other => self.page_settings(ui, other),
-                            }
-                        });
-                    }
+                let page = self.page;
+                if page == Page::Boxes {
+                    // Its list scrolls on its own, under the buttons.
+                    ui_kit::page_title(ui, t(page_name(page)));
+                    self.page_boxes(ui);
+                    return;
                 }
+                // Longer than the window: scroll. Each page remembers its own place.
+                ScrollArea::vertical().id_salt(("settings-page", page_name(page))).auto_shrink([false, false]).show(ui, |ui| {
+                    ui_kit::page_title(ui, t(page_name(page)));
+                    if page == Page::Monitors {
+                        self.layout_map(ui);
+                    }
+                    self.page_settings(ui, page);
+                    if page == Page::Icons {
+                        self.broken_shortcuts_section(ui);
+                    }
+                });
             });
         }
     }
@@ -297,7 +282,7 @@ impl DeskApp {
         }
     }
 
-    /// Settings > Broken shortcuts: finds desktop shortcuts whose program or file is gone (after
+    /// Settings > Desktop icons > Broken shortcuts: finds desktop shortcuts whose program or file is gone (after
     /// uninstalling…) and sends the ticked ones to the Recycle Bin (Ctrl+Z brings them back).
     pub(super) fn broken_shortcuts_section(&mut self, ui: &mut egui::Ui) {
         ui_kit::group_heading(ui, t("Broken shortcuts"));
@@ -370,7 +355,8 @@ impl DeskApp {
         });
     }
 
-    pub(super) fn page_layout(&mut self, ui: &mut egui::Ui) {
+    /// The drawing of the boxes on their monitors, at the top of "Monitors and layout".
+    fn layout_map(&mut self, ui: &mut egui::Ui) {
         // Dots switch between "all monitors" (0) and each monitor on its own (1, 2, ...).
         let monitors = if self.monitors.is_empty() { desktop::monitors() } else { self.monitors.clone() };
         let fixed = self.layout.settings.monitor_mode == crate::model::MonitorMode::Fixed;
@@ -395,7 +381,7 @@ impl DeskApp {
         if view > monitors.len() || monitors.len() < 2 {
             view = 0;
         }
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let title = if view == 0 {
                 if monitors.len() > 1 { tf("All {} monitors", &[&monitors.len()]) } else { t("Your desktop, as the boxes sit on it").to_string() }
             } else {
@@ -403,12 +389,6 @@ impl DeskApp {
             };
             ui.label(egui::RichText::new(title).color(crate::theme::soft()).size(15.0));
             ui.add_space(12.0);
-            if self.persist && ui.button(t("Export layout…")).on_hover_text(t("Save all boxes and settings to a file (it includes your agenda links)")).clicked() {
-                self.actions.push(Act::ExportLayout);
-            }
-            if self.persist && ui.button(t("Import layout…")).on_hover_text(t("Replace the boxes and settings with a saved file (the current ones are backed up first)")).clicked() {
-                self.actions.push(Act::ImportLayout);
-            }
             if self.persist && ui.button(t("Bring every box back on screen")).clicked() {
                 self.bring_lost_boxes_back(&monitors);
             }
@@ -416,9 +396,9 @@ impl DeskApp {
         if monitors.len() > 1 {
             ui.label(
                 egui::RichText::new(if fixed {
-                    t("Boxes stay on their display (Settings > Monitors: fixed).")
+                    t("Boxes stay on their display.")
                 } else {
-                    t("Boxes follow the monitor's role: main, second… (Settings > Monitors: by role).")
+                    t("Boxes follow the monitor's role: main, second…")
                 })
                 .size(12.0)
                 .color(crate::theme::faint()),
@@ -472,7 +452,8 @@ impl DeskApp {
         };
         let dots_h = if monitors.len() > 1 { 22.0 } else { 0.0 };
         let avail = ui.available_rect_before_wrap();
-        let room = Vec2::new(avail.width(), (avail.height() - dots_h).max(50.0));
+        // Part of the window, so the settings below it are in sight.
+        let room = Vec2::new(avail.width(), (ui.clip_rect().height() * 0.55).clamp(140.0, 340.0));
         let scale = (room.x / screen.width()).min(room.y / screen.height()).min(1.0);
         let area = Rect::from_min_size(avail.min, screen.size() * scale);
         ui.allocate_rect(area, Sense::hover());
@@ -541,12 +522,8 @@ impl DeskApp {
         ui.ctx().data_mut(|d| d.insert_temp(vid, view));
     }
 
-    /// One section of the settings (`section` is one of the settings entries of `Page`).
-    pub(super) fn page_settings(&mut self, ui: &mut egui::Ui, section: Page) {
-        if section == Page::Broken {
-            self.broken_shortcuts_section(ui);
-            return;
-        }
+    /// The settings cards of a page.
+    fn page_settings(&mut self, ui: &mut egui::Ui, page: Page) {
         let mut out = SettingsOut::default();
         {
             let s_setups: Vec<String> = { let mut k: Vec<String> = self.layout.setup_positions.keys().cloned().collect(); k.sort(); k };
@@ -559,7 +536,7 @@ impl DeskApp {
                 .map(|f| (f.id, if f.name.trim().is_empty() { t("(no name)").to_string() } else { f.name.clone() }))
                 .collect();
             // Only the tabs page shows the rule counts: no list is built for the other pages.
-            let claimed = if section == Page::AutoTabs { Some(self.claimed_and_targets(layout_fingerprint(&self.layout).0).0) } else { None };
+            let claimed = if page == Page::Rules { Some(self.claimed_and_targets(layout_fingerprint(&self.layout).0).0) } else { None };
             let rule_items: Vec<&DeskItem> = match &claimed {
                 Some(c) => self.items.iter().filter(|(k, it)| it.on_desktop && !c.contains(*k)).map(|(_, it)| it).collect(),
                 None => Vec::new(),
@@ -578,22 +555,20 @@ impl DeskApp {
                 fence_monitors: self.layout.fences.iter().map(|f| (f.monitor_role, f.monitor_name.as_str())).collect(),
                 backups: &self.backups,
                 look_names: crate::model::BUILTIN_LOOK_NAMES.iter().map(|n| n.to_string()).chain(self.layout.look_presets.iter().map(|p| p.name.clone())).collect(),
-                items_len: self.items.len(),
                 rule_items,
-                own_looks: if section == Page::Appearance { self.layout.look_presets.clone() } else { Vec::new() },
+                own_looks: if page == Page::Appearance { self.layout.look_presets.clone() } else { Vec::new() },
             };
             let s = &mut self.layout.settings;
-            match section {
+            match page {
                 Page::General => settings_general(ui, s, &view, &mut out),
-                Page::Desktop => settings_desktop(ui, s, &view, &mut out),
+                Page::Behaviour => settings_behaviour(ui, s, &view, &mut out),
+                Page::Icons => settings_icons(ui, s, &view, &mut out),
+                Page::Search => settings_search(ui, s, &view, &mut out),
                 Page::Appearance => settings_appearance(ui, s, &view, &mut out),
                 Page::Monitors => settings_monitors(ui, s, &view, &mut out),
-                Page::AutoTabs => settings_auto_tabs(ui, s, &view, &mut out),
-                Page::Computer => settings_computer(ui, s, &view, &mut out),
-                Page::Sync => settings_sync(ui, s, &view, &mut out),
-                Page::Updates => settings_updates(ui, s, &view, &mut out),
-                Page::Backups => settings_backups(ui, s, &view, &mut out),
-                Page::Boxes | Page::Layout | Page::Broken => {}
+                Page::Rules => settings_rules(ui, s, &view, &mut out),
+                Page::Backup => settings_backup(ui, s, &view, &mut out),
+                Page::Boxes => {}
             }
         }
         self.apply_settings_outcome(out);
@@ -609,6 +584,12 @@ impl DeskApp {
         }
         if let Some(p) = out.restore {
             self.actions.push(Act::RestoreBackup(p));
+        }
+        if out.export {
+            self.actions.push(Act::ExportLayout);
+        }
+        if out.import {
+            self.actions.push(Act::ImportLayout);
         }
         if let Some(name) = out.save_snapshot {
             if !storage::save_snapshot(&self.layout, &name) {
@@ -679,7 +660,6 @@ struct SettingsView<'a> {
     backups: &'a [PathBuf],
     /// Built-in and saved looks, for the night look.
     look_names: Vec<String>,
-    items_len: usize,
     /// The desktop items an auto-sort box would sort now (on the desktop, in no other box).
     rule_items: Vec<&'a DeskItem>,
     /// The person's own saved looks (for the Appearance page).
@@ -697,6 +677,8 @@ struct SettingsOut {
     reset_sync_seen: bool,
     quit: bool,
     restore: Option<PathBuf>,
+    export: bool,
+    import: bool,
     /// Save the layout now under this name / delete this named snapshot.
     save_snapshot: Option<String>,
     delete_snapshot: Option<PathBuf>,
@@ -705,10 +687,11 @@ struct SettingsOut {
     delete_look: Option<usize>,
 }
 
-/// Language, the look of menus and settings, and what applying a look keeps.
-fn settings_general(ui: &mut egui::Ui, s: &mut crate::model::Settings, _view: &SettingsView, out: &mut SettingsOut) {
+/// "General": the program itself, its updates, and help and closing.
+fn settings_general(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &SettingsView, out: &mut SettingsOut) {
     use ui_kit::*;
     let mut dirty = false;
+    group_heading(ui, t("Program"));
     section(ui, |ui| {
     row(ui, Some('\u{E774}'), t("Language"), None, |ui| {
         // A drop-down list (each language in its own name; "Automatic" translated).
@@ -726,11 +709,199 @@ fn settings_general(ui: &mut egui::Ui, s: &mut crate::model::Settings, _view: &S
             dirty = true;
         }
     });
+    if toggle_row(ui, Some('\u{E7E8}'), t("Start with Windows"), None, &mut s.start_with_windows) {
+        if view.persist {
+            desktop::set_start_with_windows(s.start_with_windows);
+        }
+        dirty = true;
+    }
+    if toggle_row(ui, Some('\u{E713}'), t("Low priority"), Some(t("Never slows other programs")), &mut s.low_priority) {
+        if view.persist {
+            desktop::set_low_priority(s.low_priority);
+        }
+        dirty = true;
+    }
+    dirty |= toggle_row(ui, Some('\u{E769}'), t("Pause while a full-screen app or game is running"), Some(t("No redraws, and the shortcuts are free for the game")), &mut s.pause_fullscreen);
     });
-    group_heading(ui, t("When applying a look, keep each box's own:"));
+    group_heading(ui, t("Updates"));
     section(ui, |ui| {
-        dirty |= toggle_row(ui, Some('\u{E8D2}'), t("Title symbol"), None, &mut s.look_keep_title_icon);
-        dirty |= toggle_row(ui, Some('\u{E8AC}'), t("Title position and visibility"), None, &mut s.look_keep_title_pos);
+        let version = tf("Version {}", &[&env!("CARGO_PKG_VERSION")]);
+        if crate::store::is_packaged() {
+            // The Store edition: the Microsoft Store keeps it up to date.
+            row(ui, Some('\u{E895}'), &version, Some(t("Updates come through the Microsoft Store.")), |_| {});
+        } else {
+            let (newer, err, busy, note_text) = crate::update::status();
+            dirty |= toggle_row(ui, Some('\u{E895}'), t("Look for new versions automatically"), Some(t("Once a day. You decide when to install.")), &mut s.check_updates);
+            let state = (newer.is_none() && err.is_none() && !busy && crate::update::checked()).then(|| t("You have the newest version."));
+            row(ui, Some('\u{E946}'), &version, state, |ui| {
+                if busy {
+                    ui.label(egui::RichText::new(t("Checking…")).color(crate::theme::faint()));
+                } else if ui.button(t("Check now")).clicked() {
+                    crate::update::check(Duration::ZERO, true);
+                }
+            });
+            if let Some(rel) = newer {
+                row(ui, Some('\u{E896}'), &tf("Version {} is available.", &[&rel.version]), None, |ui| {
+                    if ui.button(t("Update now")).clicked() {
+                        crate::update::install(rel.clone());
+                    }
+                });
+            } else if let Some(e) = err {
+                note(ui, &e, true);
+            }
+            if let Some(n) = note_text {
+                note(ui, &n, false);
+            }
+        }
+    });
+    group_heading(ui, t("Help and closing"));
+    section(ui, |ui| {
+        row(ui, Some('\u{E838}'), t("Data folder"), Some(t("Your layout, backups and log")), |ui| {
+            if ui.button(t("Open")).clicked() {
+                desktop::open_folder(&storage::data_dir());
+            }
+        });
+        if view.persist {
+            row(ui, Some('\u{E7E8}'), t("Quit DesktopShepherd"), Some(t("Windows shows its own desktop icons again")), |ui| {
+                if ui.button(t("Quit")).clicked() {
+                    out.quit = true;
+                }
+            });
+        }
+    });
+    out.dirty |= dirty;
+}
+
+/// "Box behaviour": hover, fading and snapping.
+fn settings_behaviour(ui: &mut egui::Ui, s: &mut crate::model::Settings, _view: &SettingsView, out: &mut SettingsOut) {
+    use ui_kit::*;
+    let mut dirty = false;
+    section(ui, |ui| {
+    dirty |= toggle_row(ui, Some('\u{E70D}'), t("Open rolled-up boxes while the mouse is over them"), None, &mut s.expand_on_hover);
+    dirty |= toggle_row(ui, Some('\u{E706}'), t("Fade boxes while the mouse is away"), None, &mut s.fade_idle);
+    if s.fade_idle {
+        detail_row(ui, t("Fade strength and delay"), |ui| {
+            dirty |= ui.add(egui::DragValue::new(&mut s.fade_delay).range(1..=60).suffix(" s")).changed();
+            ui.label(t("after"));
+            dirty |= ui.add(egui::Slider::new(&mut s.fade_opacity, 5..=90).suffix(" %")).changed();
+            ui.label(t("to"));
+        });
+    }
+    dirty |= toggle_row(ui, Some('\u{E7C9}'), t("Snap boxes to each other and to the screen edges"), Some(t("Hold Alt while moving or resizing a box to place it freely.")), &mut s.snap);
+    if s.snap {
+        detail_row(ui, t("Gap between boxes"), |ui| {
+            dirty |= ui.add(egui::DragValue::new(&mut s.snap_gap).range(0.0..=40.0).speed(0.5).suffix(" pt")).changed();
+        });
+    }
+    dirty |= toggle_row(ui, Some('\u{E80A}'), t("Also snap to a grid"), None, &mut s.snap_grid);
+    if s.snap_grid {
+        detail_row(ui, t("Grid size"), |ui| {
+            dirty |= ui.add(egui::DragValue::new(&mut s.grid_size).range(4.0..=200.0).speed(1.0).suffix(" pt")).changed();
+        });
+    }
+    });
+    out.dirty |= dirty;
+}
+
+/// "Desktop icons": Windows' own icons, the right-click menu and where new items go.
+fn settings_icons(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &SettingsView, out: &mut SettingsOut) {
+    use ui_kit::*;
+    let mut dirty = false;
+    let mut icons_changed = false;
+    let mut shortcut_ext_changed = false;
+    let plain_boxes = &view.plain_boxes;
+    let (has_auto, used_box) = (view.has_auto, view.used_box);
+    section(ui, |ui| {
+    if !crate::store::is_packaged() {
+        dirty |= toggle_row(
+            ui,
+            Some('\u{E710}'),
+            t("Add \"DesktopShepherd\" to the desktop's right-click menu (new box or widget where you click)"),
+            Some(t("On Windows 11 it is under \"Show more options\". Or press Ctrl+Alt+B anywhere and drag a rectangle.")),
+            &mut s.desktop_menu,
+        );
+    }
+    if toggle_row(ui, Some('\u{ED1A}'), t("Hide Windows' own desktop icons (the boxes show them)"), Some(t("They always come back when DesktopShepherd closes, even after a crash.")), &mut s.hide_desktop_icons) {
+        dirty = true;
+        icons_changed = true;
+    }
+    if toggle_row(ui, Some('\u{E8A5}'), t("Hide \".lnk\" on shortcuts, even when other file extensions show"), Some(t("File extensions follow File Explorer (View > Show > File name extensions).")), &mut s.hide_shortcut_ext) {
+        dirty = true;
+        shortcut_ext_changed = true;
+    }
+    if toggle_row(
+        ui,
+        Some('\u{E896}'),
+        t("Remember icon pictures between starts (they show at once after a restart)"),
+        Some(t("Pictures of about 1 MB are kept in the program's data folder; icons are still re-checked in the background.")),
+        &mut s.icon_cache,
+    ) {
+        dirty = true;
+        crate::icons::set_disk_cache(s.icon_cache);
+    }
+    if s.hide_desktop_icons && !plain_boxes.is_empty() {
+        let hint = if has_auto {
+            t("Your auto-sort box collects every desktop item that is in no other box.")
+        } else {
+            t("Files that land on the desktop outside any box (downloads, new shortcuts) are put here, so none are hidden.")
+        };
+        row(ui, Some('\u{E838}'), t("New desktop items go to"), Some(hint), |ui| {
+            let name_of = |id: Option<u64>| plain_boxes.iter().find(|(i, _)| Some(*i) == id).map(|(_, n)| n.clone()).unwrap_or_default();
+            let current = if has_auto {
+                t("the auto-sort box").to_string()
+            } else if s.default_box.is_none() {
+                tf("the first box made ({})", &[&name_of(used_box)])
+            } else {
+                name_of(used_box)
+            };
+            ui.add_enabled_ui(!has_auto, |ui| {
+                egui::ComboBox::from_id_salt("default-box").selected_text(current).width(ui_kit::COMBO_W).show_ui(ui, |ui| {
+                    dirty |= ui.selectable_value(&mut s.default_box, None, t("The first box made")).changed();
+                    for (id, name) in plain_boxes {
+                        dirty |= ui.selectable_value(&mut s.default_box, Some(*id), name.as_str()).changed();
+                    }
+                });
+            });
+        });
+    }
+    note(ui, t("New, renamed and removed desktop files show up as soon as Windows reports them."), false);
+    });
+    out.dirty |= dirty;
+    out.icons_changed |= icons_changed;
+    out.shortcut_ext_changed |= shortcut_ext_changed;
+}
+
+/// "Search and shortcuts": what quick search finds, the shortcuts and typing on the desktop.
+fn settings_search(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &SettingsView, out: &mut SettingsOut) {
+    use ui_kit::*;
+    let mut dirty = false;
+    let label = |text: &'static str| t(text).trim_end_matches(':');
+    section(ui, |ui| {
+    dirty |= toggle_row(ui, Some('\u{E721}'), t("Quick search also finds programs (from the Start menu)"), None, &mut s.search_apps);
+    dirty |= toggle_row(ui, Some('\u{E713}'), t("Quick search also finds Windows settings"), None, &mut s.search_settings);
+    #[cfg(windows)]
+    {
+        let names: Vec<&str> = crate::runloop::SEARCH_HOTKEYS.iter().map(|(l, _, _)| t(l)).collect();
+        let warn = t("That shortcut is already used by another program: pick another one.");
+        dirty |= choice_row(ui, Some('\u{E765}'), label("Quick search shortcut:"), None, &names, &mut s.search_hotkey);
+        if !view.hotkey_ok {
+            note(ui, warn, true);
+        }
+        dirty |= choice_row(ui, Some('\u{E765}'), label("Hide / show all boxes:"), None, &names, &mut s.hide_hotkey);
+        if !view.hide_hotkey_ok {
+            note(ui, warn, true);
+        }
+        dirty |= choice_row(ui, Some('\u{E7B3}'), label("Quick reveal (boxes above the windows for a moment):"), None, &names, &mut s.reveal_hotkey);
+        if !view.reveal_hotkey_ok {
+            note(ui, warn, true);
+        }
+        let typing = [t("Does nothing"), t("Jumps to the icon that starts with it"), t("Starts a quick search")];
+        let mut at = (s.desktop_typing as usize).min(2);
+        if choice_row(ui, Some('\u{E765}'), label("Typing on the desktop:"), Some(t("Click an empty part of the desktop, then type: the same letter again goes to the next match, Enter opens it.")), &typing, &mut at) {
+            s.desktop_typing = at as u8;
+            dirty = true;
+        }
+    }
     });
     out.dirty |= dirty;
 }
@@ -808,7 +979,7 @@ fn settings_appearance(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: 
                     }
                 }
                 let sure = confirm == Some((i, false));
-                if ui.button(if sure { t("Really give it to every box?") } else { t("Give to every box") }).on_hover_text(t("Every box gets this look (each keeps its own picture, and title symbol and place as chosen under General)")).clicked() {
+                if ui.button(if sure { t("Really give it to every box?") } else { t("Give to every box") }).on_hover_text(t("Every box gets this look (each keeps its own picture, and title symbol and place as chosen below the looks)")).clicked() {
                     if sure {
                         out.apply_look_all = Some(i);
                         confirm = None;
@@ -840,6 +1011,12 @@ fn settings_appearance(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: 
             }
         });
     }
+    group_heading(ui, t("When applying a look, keep each box's own:"));
+    section(ui, |ui| {
+        dirty |= toggle_row(ui, Some('\u{E8D2}'), t("Title symbol"), None, &mut s.look_keep_title_icon);
+        dirty |= toggle_row(ui, Some('\u{E8AC}'), t("Title position and visibility"), None, &mut s.look_keep_title_pos);
+    });
+    note(ui, t("Frosted glass: set each box's blur in its menu (Personalize > Background)."), false);
     group_heading(ui, t("Colours"));
     section(ui, |ui| {
     dirty |= toggle_row(ui, Some('\u{E790}'), t("Use Windows' accent colour for highlights"), None, &mut s.follow_accent);
@@ -879,151 +1056,10 @@ fn look_label(name: &str) -> String {
     }
 }
 
-/// "Desktop": icons, hotkeys, fade, snapping, look and typing.
-fn settings_desktop(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &SettingsView, out: &mut SettingsOut) {
-    use ui_kit::*;
-    let mut dirty = false;
-    let mut icons_changed = false;
-    let mut shortcut_ext_changed = false;
-    let plain_boxes = &view.plain_boxes;
-    let (has_auto, used_box) = (view.has_auto, view.used_box);
-    let label = |text: &'static str| t(text).trim_end_matches(':');
-    section(ui, |ui| {
-    if !crate::store::is_packaged() {
-        dirty |= toggle_row(
-            ui,
-            Some('\u{E710}'),
-            t("Add \"DesktopShepherd\" to the desktop's right-click menu (new box or widget where you click)"),
-            Some(t("On Windows 11 it is under \"Show more options\". Or press Ctrl+Alt+B anywhere and drag a rectangle.")),
-            &mut s.desktop_menu,
-        );
-    }
-    if toggle_row(ui, Some('\u{ED1A}'), t("Hide Windows' own desktop icons (the boxes show them)"), Some(t("They always come back when DesktopShepherd closes, even after a crash.")), &mut s.hide_desktop_icons) {
-        dirty = true;
-        icons_changed = true;
-    }
-    if toggle_row(ui, Some('\u{E8A5}'), t("Hide \".lnk\" on shortcuts, even when other file extensions show"), Some(t("File extensions follow File Explorer (View > Show > File name extensions).")), &mut s.hide_shortcut_ext) {
-        dirty = true;
-        shortcut_ext_changed = true;
-    }
-    if toggle_row(
-        ui,
-        Some('\u{E896}'),
-        t("Remember icon pictures between starts (they show at once after a restart)"),
-        Some(t("Pictures of about 1 MB are kept in the program's data folder; icons are still re-checked in the background.")),
-        &mut s.icon_cache,
-    ) {
-        dirty = true;
-        crate::icons::set_disk_cache(s.icon_cache);
-    }
-    if s.hide_desktop_icons && !plain_boxes.is_empty() {
-        let hint = if has_auto {
-            t("Your auto-sort box collects every desktop item that is in no other box.")
-        } else {
-            t("Files that land on the desktop outside any box (downloads, new shortcuts) are put here, so none are hidden.")
-        };
-        row(ui, Some('\u{E838}'), t("New desktop items go to"), Some(hint), |ui| {
-            let name_of = |id: Option<u64>| plain_boxes.iter().find(|(i, _)| Some(*i) == id).map(|(_, n)| n.clone()).unwrap_or_default();
-            let current = if has_auto {
-                t("the auto-sort box").to_string()
-            } else if s.default_box.is_none() {
-                tf("the first box made ({})", &[&name_of(used_box)])
-            } else {
-                name_of(used_box)
-            };
-            ui.add_enabled_ui(!has_auto, |ui| {
-                egui::ComboBox::from_id_salt("default-box").selected_text(current).width(ui_kit::COMBO_W).show_ui(ui, |ui| {
-                    dirty |= ui.selectable_value(&mut s.default_box, None, t("The first box made")).changed();
-                    for (id, name) in plain_boxes {
-                        dirty |= ui.selectable_value(&mut s.default_box, Some(*id), name.as_str()).changed();
-                    }
-                });
-            });
-        });
-    }
-    });
-    group_heading(ui, t("Boxes"));
-    section(ui, |ui| {
-    dirty |= toggle_row(ui, Some('\u{E769}'), t("Pause while a full-screen app or game is running (no redraws, shortcuts free for the game)"), None, &mut s.pause_fullscreen);
-    dirty |= toggle_row(ui, Some('\u{E70D}'), t("Open rolled-up boxes while the mouse is over them"), None, &mut s.expand_on_hover);
-    dirty |= toggle_row(ui, Some('\u{E706}'), t("Fade boxes while the mouse is away"), None, &mut s.fade_idle);
-    if s.fade_idle {
-        detail_row(ui, t("Fade strength and delay"), |ui| {
-            dirty |= ui.add(egui::DragValue::new(&mut s.fade_delay).range(1..=60).suffix(" s")).changed();
-            ui.label(t("after"));
-            dirty |= ui.add(egui::Slider::new(&mut s.fade_opacity, 5..=90).suffix(" %")).changed();
-            ui.label(t("to"));
-        });
-    }
-    dirty |= toggle_row(ui, Some('\u{E7C9}'), t("Snap boxes to each other and to the screen edges"), Some(t("Hold Alt while moving or resizing a box to place it freely.")), &mut s.snap);
-    if s.snap {
-        detail_row(ui, t("Gap between boxes"), |ui| {
-            dirty |= ui.add(egui::DragValue::new(&mut s.snap_gap).range(0.0..=40.0).speed(0.5).suffix(" pt")).changed();
-        });
-    }
-    dirty |= toggle_row(ui, Some('\u{E80A}'), t("Also snap to a grid"), None, &mut s.snap_grid);
-    if s.snap_grid {
-        detail_row(ui, t("Grid size"), |ui| {
-            dirty |= ui.add(egui::DragValue::new(&mut s.grid_size).range(4.0..=200.0).speed(1.0).suffix(" pt")).changed();
-        });
-    }
-    note(ui, t("Frosted glass: set each box's blur in its menu (Personalize > Blur)."), false);
-    });
-    group_heading(ui, t("Search and shortcuts"));
-    section(ui, |ui| {
-    dirty |= toggle_row(ui, Some('\u{E721}'), t("Quick search also finds programs (from the Start menu)"), None, &mut s.search_apps);
-    dirty |= toggle_row(ui, Some('\u{E713}'), t("Quick search also finds Windows settings"), None, &mut s.search_settings);
-    #[cfg(windows)]
-    {
-        let names: Vec<&str> = crate::runloop::SEARCH_HOTKEYS.iter().map(|(l, _, _)| t(l)).collect();
-        let warn = t("That shortcut is already used by another program: pick another one.");
-        dirty |= choice_row(ui, Some('\u{E765}'), label("Quick search shortcut:"), None, &names, &mut s.search_hotkey);
-        if !view.hotkey_ok {
-            note(ui, warn, true);
-        }
-        dirty |= choice_row(ui, Some('\u{E765}'), label("Hide / show all boxes:"), None, &names, &mut s.hide_hotkey);
-        if !view.hide_hotkey_ok {
-            note(ui, warn, true);
-        }
-        dirty |= choice_row(ui, Some('\u{E7B3}'), label("Quick reveal (boxes above the windows for a moment):"), None, &names, &mut s.reveal_hotkey);
-        if !view.reveal_hotkey_ok {
-            note(ui, warn, true);
-        }
-        let typing = [t("Does nothing"), t("Jumps to the icon that starts with it"), t("Starts a quick search")];
-        let mut at = (s.desktop_typing as usize).min(2);
-        if choice_row(ui, Some('\u{E765}'), label("Typing on the desktop:"), Some(t("Click an empty part of the desktop, then type: the same letter again goes to the next match, Enter opens it.")), &typing, &mut at) {
-            s.desktop_typing = at as u8;
-            dirty = true;
-        }
-    }
-    });
-    out.dirty |= dirty;
-    out.icons_changed |= icons_changed;
-    out.shortcut_ext_changed |= shortcut_ext_changed;
-}
-
-/// "Monitors": virtual desktops, monitor setups, how boxes bind to monitors.
+/// "Monitors and layout", under the map: how boxes bind to monitors, monitor setups, virtual desktops.
 fn settings_monitors(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &SettingsView, out: &mut SettingsOut) {
     use ui_kit::*;
     let mut dirty = false;
-    section(ui, |ui| {
-    dirty |= toggle_row(ui, Some('\u{E7F4}'), t("Each Windows virtual desktop shows its own page of boxes (desktop 1 = page 1, desktop 2 = page 2…)"), None, &mut s.link_vdesks);
-    dirty |= toggle_row(ui, Some('\u{E7F4}'), t("Remember box positions for each monitor setup (e.g. laptop alone / docked)"), None, &mut s.per_setup);
-    if s.per_setup {
-        let mut forget = None;
-        for key in view.setups.iter() {
-            let here = *key == view.current_setup;
-            row(ui, None, &format!("{}{key}", if here { "● " } else { "" }), None, |ui| {
-                if !here && ui.button(t("Forget")).clicked() {
-                    forget = Some(key.clone());
-                }
-            });
-        }
-        if let Some(k) = forget {
-            out.forget_setup = Some(k);
-        }
-    }
-    });
     let before = s.monitor_mode;
     group_heading(ui, t("Bind each box to:"));
     section(ui, |ui| {
@@ -1033,7 +1069,7 @@ fn settings_monitors(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &S
     if radio_row(ui, Some('\u{E7F4}'), t("The monitor itself: boxes always stay on the monitor where they were created or moved"), None, s.monitor_mode == crate::model::MonitorMode::Fixed) {
         s.monitor_mode = crate::model::MonitorMode::Fixed;
     }
-    note(ui, t("Moving a box to another monitor binds it there. Settings > Layout shows each monitor."), false);
+    note(ui, t("Moving a box to another monitor binds it there. The drawing above shows each monitor."), false);
     for (i, m) in view.monitors.iter().enumerate() {
         let role = match i {
             0 => t("Main monitor").to_string(),
@@ -1051,14 +1087,32 @@ fn settings_monitors(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &S
         note(ui, &tf("{}: {} × {} ({}) — {} box(es)", &[&role, &m.rect.width().round(), &m.rect.height().round(), &m.name.trim_start_matches("\\\\.\\"), &count]), false);
     }
     });
+    section(ui, |ui| {
+    dirty |= toggle_row(ui, Some('\u{E7F4}'), t("Remember box positions for each monitor setup (e.g. laptop alone / docked)"), None, &mut s.per_setup);
+    if s.per_setup {
+        let mut forget = None;
+        for key in view.setups.iter() {
+            let here = *key == view.current_setup;
+            row(ui, None, &format!("{}{key}", if here { "● " } else { "" }), None, |ui| {
+                if !here && ui.button(t("Forget")).clicked() {
+                    forget = Some(key.clone());
+                }
+            });
+        }
+        if let Some(k) = forget {
+            out.forget_setup = Some(k);
+        }
+    }
+    dirty |= toggle_row(ui, Some('\u{E7F4}'), t("Each Windows virtual desktop shows its own page of boxes (desktop 1 = page 1, desktop 2 = page 2…)"), None, &mut s.link_vdesks);
+    });
     let monitors_changed = s.monitor_mode != before;
     dirty |= monitors_changed;
     out.dirty |= dirty;
     out.monitors_changed |= monitors_changed;
 }
 
-/// "Auto-sort tabs": the default tab rules.
-fn settings_auto_tabs(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &SettingsView, out: &mut SettingsOut) {
+/// "Sorting rules": the default tabs of auto-sort boxes.
+fn settings_rules(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &SettingsView, out: &mut SettingsOut) {
     let mut dirty = false;
     ui.label(
         egui::RichText::new(t("These are the default tabs of auto-sort boxes (a box can have its own tabs in Personalize). Each tab collects items by file type, name pattern (* and ?) and/or how recently they changed; the first matching rule wins. Drag the handle to change the order of the tabs. Folders and everything else get their own tabs."))
@@ -1079,95 +1133,11 @@ fn settings_auto_tabs(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &
     out.dirty |= dirty;
 }
 
-/// "Computer": start with Windows, priority.
-fn settings_computer(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &SettingsView, out: &mut SettingsOut) {
+/// "Backup and sync": automatic copies, named snapshots, the layout file and OneDrive.
+fn settings_backup(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &SettingsView, out: &mut SettingsOut) {
     use ui_kit::*;
     let mut dirty = false;
-    section(ui, |ui| {
-    if toggle_row(ui, Some('\u{E7E8}'), t("Start DesktopShepherd when Windows starts"), None, &mut s.start_with_windows) {
-        if view.persist {
-            desktop::set_start_with_windows(s.start_with_windows);
-        }
-        dirty = true;
-    }
-    if toggle_row(ui, Some('\u{E713}'), t("Run at low priority (never slows other programs)"), None, &mut s.low_priority) {
-        if view.persist {
-            desktop::set_low_priority(s.low_priority);
-        }
-        dirty = true;
-    }
-    note(ui, t("New, renamed and removed desktop files show up as soon as Windows reports them."), false);
-    });
-    out.dirty |= dirty;
-}
-
-/// "Sync": OneDrive.
-fn settings_sync(ui: &mut egui::Ui, s: &mut crate::model::Settings, _view: &SettingsView, out: &mut SettingsOut) {
-    use ui_kit::*;
-    let mut dirty = false;
-    group_heading(ui, t("Sync"));
-    search_group(ui, t("Sync"));
-    section(ui, |ui| match storage::sync_path() {
-        Some(p) => {
-            if toggle_row(ui, Some('\u{E753}'), t("Keep my boxes and settings in OneDrive (shared between my PCs)"), None, &mut s.sync_onedrive) {
-                dirty = true;
-                if !s.sync_onedrive {
-                    out.reset_sync_seen = true;
-                }
-            }
-            note(ui, &tf("File: {}. Changes from another PC are loaded within half a minute; your layout is backed up first.", &[&p.display()]), false);
-        }
-        None => {
-            row(ui, Some('\u{E753}'), t("OneDrive isn't set up on this PC."), None, |_| {});
-        }
-    });
-    search_group(ui, "");
-    out.dirty |= dirty;
-}
-
-/// "Updates".
-fn settings_updates(ui: &mut egui::Ui, s: &mut crate::model::Settings, _view: &SettingsView, out: &mut SettingsOut) {
-    use ui_kit::*;
-    let mut dirty = false;
-    group_heading(ui, t("Updates"));
-    section(ui, |ui| {
-        let version = tf("This is version {}.", &[&env!("CARGO_PKG_VERSION")]);
-        if crate::store::is_packaged() {
-            // The Store edition: the Microsoft Store keeps it up to date.
-            row(ui, Some('\u{E895}'), &version, Some(t("Updates come through the Microsoft Store.")), |_| {});
-        } else {
-            let (newer, err, busy, note_text) = crate::update::status();
-            row(ui, Some('\u{E895}'), &version, None, |ui| {
-                if busy {
-                    ui.label(egui::RichText::new(t("Checking…")).color(crate::theme::faint()));
-                } else if ui.button(t("Check now")).clicked() {
-                    crate::update::check(Duration::ZERO, true);
-                }
-            });
-            dirty |= toggle_row(ui, Some('\u{E895}'), t("Look for new versions automatically (once a day)"), None, &mut s.check_updates);
-            if let Some(rel) = newer {
-                row(ui, Some('\u{E896}'), &tf("Version {} is available.", &[&rel.version]), None, |ui| {
-                    if ui.button(t("Update now")).clicked() {
-                        crate::update::install(rel.clone());
-                    }
-                });
-            } else if let Some(e) = err {
-                note(ui, &e, true);
-            } else if !busy && crate::update::checked() {
-                note(ui, t("You have the newest version."), false);
-            }
-            if let Some(n) = note_text {
-                note(ui, &n, false);
-            }
-        }
-    });
-    out.dirty |= dirty;
-}
-
-/// "Saved layouts", data folder, quit.
-fn settings_backups(ui: &mut egui::Ui, _s: &mut crate::model::Settings, view: &SettingsView, out: &mut SettingsOut) {
-    use ui_kit::*;
-    group_heading(ui, t("Saved layouts"));
+    group_heading(ui, t("Automatic copies"));
     let mut restore = None;
     section(ui, |ui| {
         note(ui, t("A copy of your layout is kept each time DesktopShepherd starts (the last 10)."), false);
@@ -1181,7 +1151,7 @@ fn settings_backups(ui: &mut egui::Ui, _s: &mut crate::model::Settings, view: &S
         }
     });
     if view.persist {
-        group_heading(ui, t("Named snapshots"));
+        group_heading(ui, t("Your own snapshots"));
         let mut delete = None;
         section(ui, |ui| {
             note(ui, t("Save the layout under a name (for example \"Work\") and come back to it any time."), false);
@@ -1208,22 +1178,37 @@ fn settings_backups(ui: &mut egui::Ui, _s: &mut crate::model::Settings, view: &S
         });
         out.delete_snapshot = delete;
     }
-    group_heading(ui, t("Program"));
+    group_heading(ui, t("File and OneDrive"));
+    search_group(ui, t("Sync"));
     section(ui, |ui| {
-        row(ui, Some('\u{E838}'), t("Open data folder"), Some(&tf("{} desktop items", &[&view.items_len])), |ui| {
-            if ui.button(t("Open")).clicked() {
-                desktop::open_folder(&storage::data_dir());
-            }
-        });
         if view.persist {
-            row(ui, Some('\u{E7E8}'), t("Quit DesktopShepherd"), None, |ui| {
-                if ui.button(t("Quit")).clicked() {
-                    out.quit = true;
+            row(ui, Some('\u{E8A5}'), t("Layout file"), Some(t("Move your boxes to another PC")), |ui| {
+                if ui.button(t("Import…")).on_hover_text(t("Replace the boxes and settings with a saved file (the current ones are backed up first)")).clicked() {
+                    out.import = true;
+                }
+                if ui.button(t("Export…")).on_hover_text(t("Save all boxes and settings to a file (it includes your agenda links)")).clicked() {
+                    out.export = true;
                 }
             });
         }
+        match storage::sync_path() {
+            Some(p) => {
+                if toggle_row(ui, Some('\u{E753}'), t("Keep my boxes in OneDrive"), Some(t("Shared between my PCs. Each PC keeps its boxes on its own monitors.")), &mut s.sync_onedrive) {
+                    dirty = true;
+                    if !s.sync_onedrive {
+                        out.reset_sync_seen = true;
+                    }
+                }
+                note(ui, &tf("File: {}. Changes from another PC are loaded within half a minute; your layout is backed up first.", &[&p.display()]), false);
+            }
+            None => {
+                row(ui, Some('\u{E753}'), t("OneDrive isn't set up on this PC."), None, |_| {});
+            }
+        }
     });
+    search_group(ui, "");
     out.restore = restore;
+    out.dirty |= dirty;
 }
 
 /// Drag payload of one tab-rule row (which rule, and which editor it belongs to).
