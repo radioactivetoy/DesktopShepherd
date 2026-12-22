@@ -95,9 +95,9 @@ mod imp {
     }
 
     /// Room around the box for the whole soft edge: the wide layer is moved up to 8 and blurred
-    /// 3 times with radius 14, so it reaches about 8 + 3 × 14 = 50 (in points × size), and isn't cut off.
+    /// 3 times with radius 20, so it reaches about 10 + 3 × 20 = 70 (in points × size), and isn't cut off.
     fn margin_for(scale: f32) -> i32 {
-        (50.0 * scale).round().max(1.0) as i32
+        (70.0 * scale).round().max(1.0) as i32
     }
 
     fn create_window() -> Option<isize> {
@@ -260,7 +260,7 @@ mod imp {
         let by = |d: f32| (ux * d * scale / f, uy * d * scale / f);
         let mut ab = layer(lw, lh, lcx, lcy, lhx, lhy, lr, by(2.0), br(3.0), (0.40 * strength).min(1.0));
         {
-            let a2 = layer(lw, lh, lcx, lcy, lhx, lhy, lr, by(8.0), br(14.0), (0.32 * strength).min(1.0));
+            let a2 = layer(lw, lh, lcx, lcy, lhx, lhy, lr, by(10.0), br(20.0), (0.32 * strength).min(1.0));
             for (p, q) in ab.iter_mut().zip(a2.iter()) {
                 *p = 1.0 - (1.0 - *p) * (1.0 - *q);
             }
