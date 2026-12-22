@@ -6,7 +6,7 @@
 //! other with a short pause, at most 10. After a failed round the next try waits longer.
 
 use crate::i18n::{t, tf};
-use crate::widgets::{look_settings, text_scale, DeskWidget, Poller, WidgetOutput};
+use crate::widgets::{look_settings, problem_line, text_scale, DeskWidget, Poller, Trouble, WidgetOutput};
 use egui::{Color32, Pos2, Sense, Ui};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -37,8 +37,8 @@ struct State {
     interval: Duration,
     next_due: Option<Instant>,
     fails: u32,
-    /// The last round got nothing at all.
-    unavailable: bool,
+    /// The last round got nothing at all: since when, and when it is tried again.
+    trouble: Option<Trouble>,
     updated: Option<chrono::DateTime<chrono::Local>>,
 }
 
@@ -116,12 +116,15 @@ fn job() {
         (s.wanted.clone(), s.interval)
     };
     let mut got: Vec<(String, Option<Quote>)> = Vec::new();
+    let mut offline = true; // no symbol reached the server
     for (i, sym) in symbols.iter().enumerate() {
         if i > 0 {
             std::thread::sleep(Duration::from_secs(1));
         }
         let url = format!("https://query1.finance.yahoo.com/v8/finance/chart/{}?range=1d&interval=15m", crate::net::url_encode(sym));
-        let q = crate::net::fetch(&url, 200 * 1024, Duration::from_secs(20), false).ok().and_then(|b| parse_chart(&String::from_utf8_lossy(&b)));
+        let answer = crate::net::fetch(&url, 200 * 1024, Duration::from_secs(20), false);
+        offline &= answer.as_ref().is_err_and(|e| e.offline());
+        let q = answer.ok().and_then(|b| parse_chart(&String::from_utf8_lossy(&b)));
         got.push((sym.clone(), q));
     }
     let any = got.iter().any(|(_, q)| q.is_some());
@@ -135,15 +138,15 @@ fn job() {
             s.fetched_for = symbols;
             if any {
                 s.fails = 0;
-                s.unavailable = false;
+                s.trouble = None;
                 s.updated = Some(chrono::Local::now());
                 s.next_due = Some(Instant::now() + interval);
             } else {
                 // Nothing came: try again after 2, 4, 8 ... minutes (at most the interval or an hour).
                 s.fails = s.fails.saturating_add(1);
-                s.unavailable = true;
-                let wait = Duration::from_secs(120u64.saturating_mul(1 << s.fails.min(5))).min(interval.max(Duration::from_secs(120))).min(Duration::from_secs(3600));
+                                let wait = Duration::from_secs(120u64.saturating_mul(1 << s.fails.min(5))).min(interval.max(Duration::from_secs(120))).min(Duration::from_secs(3600));
                 s.next_due = Some(Instant::now() + wait);
+                s.trouble = Some(Trouble::after(s.trouble, chrono::Local::now(), wait, offline));
             }
         }
     }
@@ -192,7 +195,7 @@ impl DeskWidget for Quotes {
             return out;
         }
         // Tell the helper what to read (it starts reading only now, while the widget shows).
-        let (quotes, unavailable, updated) = {
+        let (quotes, trouble, updated) = {
             let Ok(mut g) = STATE.lock() else { return out };
             let s = g.get_or_insert_with(Default::default);
             let now = Instant::now();
@@ -205,11 +208,11 @@ impl DeskWidget for Quotes {
             wanted.sort();
             s.wanted = wanted;
             s.interval = Duration::from_secs(interval_minutes(data) * 60);
-            (s.quotes.clone(), s.unavailable, s.updated)
+            (s.quotes.clone(), s.trouble, s.updated)
         };
         POLL.ask("quotes", Duration::from_secs(60), job);
         // Still waiting for the first answer: look again soon, so the prices show as soon as they come.
-        if quotes.is_empty() && !unavailable {
+        if quotes.is_empty() && trouble.is_none() {
             out.repaint_after = Some(Duration::from_secs(2));
         }
         let green = crate::ink::adapt(Color32::from_rgb(100, 210, 120));
@@ -243,7 +246,7 @@ impl DeskWidget for Quotes {
             let row = egui::Rect::from_min_size(Pos2::new(rect.min.x, y), egui::vec2(rect.width(), row_h));
             y += row_h;
             let q = quotes.get(sym);
-            let dim = unavailable;
+            let dim = trouble.is_some();
             let text_col = if dim { crate::ink::faint() } else { crate::ink::text() };
             let cy = row.center().y;
             let mut name_right = right_price - w_price - 10.0;
@@ -288,14 +291,15 @@ impl DeskWidget for Quotes {
             let g = p.layout_job(job);
             p.galley(Pos2::new(row.min.x + 6.0, cy - g.size().y / 2.0), g, text_col);
         }
-        let footer = if unavailable {
-            t("prices unavailable right now").to_string()
-        } else if let Some(u) = updated {
-            tf("updated {}", &[&crate::regional::time(&u)])
+        let foot = Pos2::new(rect.min.x + 6.0, (y + 4.0).min(rect.max.y - footer_h / 2.0));
+        if let Some(tr) = &trouble {
+            let strip = egui::Rect::from_min_max(foot - egui::vec2(0.0, 2.0), Pos2::new(rect.max.x - 6.0, foot.y + footer_h));
+            let what = if tr.offline { t("No connection") } else { t("Prices not updated") };
+            problem_line(&mut ui.new_child(egui::UiBuilder::new().max_rect(strip)), what, tr, sc, "");
         } else {
-            t("Loading prices…").to_string()
-        };
-        p.text(Pos2::new(rect.min.x + 6.0, (y + 4.0).min(rect.max.y - footer_h / 2.0)), egui::Align2::LEFT_TOP, footer, egui::FontId::proportional(11.0 * sc), crate::ink::faint());
+            let footer = if let Some(u) = updated { tf("updated {}", &[&crate::regional::time(&u)]) } else { t("Loading prices…").to_string() };
+            p.text(foot, egui::Align2::LEFT_TOP, footer, egui::FontId::proportional(11.0 * sc), crate::ink::faint());
+        }
         ui.allocate_rect(rect, Sense::hover());
         out
     }

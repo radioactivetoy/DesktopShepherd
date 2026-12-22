@@ -35,6 +35,10 @@ impl DeskWidget for Agenda {
             // Look again soon for the download's result (it also wakes the app when done).
             out.repaint_after = Some(Duration::from_secs(2));
         }
+        // A failing link: draw again when its next try is due.
+        if let Some(due) = failing(&cals).and_then(|(_, tr)| tr.until_retry(chrono::Local::now())) {
+            out.repaint_after = out.repaint_after.map(|r| r.min(due));
+        }
         if urls.is_empty() {
             ui.add_space(6.0);
             ui.label(egui::RichText::new(t("Right-click here and choose \"Widget settings…\" to add a calendar link (iCal / .ics).")).size( 13.0 * sc).color(crate::ink::gray(220)));
@@ -69,10 +73,10 @@ impl DeskWidget for Agenda {
                     1 => agenda_week(&mut child, &cals, &mut open, sc, acc),
                     _ => agenda_list(&mut child, &cals, days, &mut open, sc),
                 }
-                let failed = cals.iter().filter(|c| c.error.is_some()).count();
-                if failed > 0 {
-                    let first = cals.iter().find_map(|c| c.error.clone()).unwrap_or_default();
-                    child.label(egui::RichText::new(tf("⚠ {} calendar(s) not updated: {}", &[&failed, &first])).size(11.0 * sc).color(crate::ink::adapt(Color32::from_rgb(255, 190, 130)))).on_hover_text(first);
+                if let Some((failed, tr)) = failing(&cals) {
+                    let first = cals.iter().find_map(|c| c.error.as_deref()).unwrap_or_default();
+                    let what = if tr.offline { t("No connection").to_string() } else { tf("{} calendar(s) not updated", &[&failed]) };
+                    super::problem_line(&mut child, &what, &tr, sc, first);
                 } else if cals.iter().any(|c| c.loading && c.events.is_empty()) {
                     child.label(egui::RichText::new(t("Loading…")).size(11.5 * sc).color(crate::ink::gray(170)));
                 }
@@ -111,6 +115,13 @@ impl DeskWidget for Agenda {
         let changed = look_settings(ui, data, true);
         agenda_edit(ui, data, &urls, &cals, days) | changed
     }
+}
+
+/// The links that are failing, together: how many, since the first of them, until the next try.
+fn failing(cals: &[crate::agenda::CalView]) -> Option<(usize, super::Trouble)> {
+    let mut all = cals.iter().filter_map(|c| c.trouble);
+    let first = all.next()?;
+    Some(all.fold((1, first), |(n, a), b| (n + 1, super::Trouble { since: a.since.min(b.since), retry: a.retry.min(b.retry), offline: a.offline && b.offline })))
 }
 
 /// The agenda's settings (in the settings window): calendar links and options. Returns true if
@@ -505,7 +516,7 @@ fn agenda_list(ui: &mut Ui, cals: &[crate::agenda::CalView], days: i64, open: &m
         }
     }
     rows.sort_by(|a, b| a.0.cmp(&b.0).then(b.2.all_day.cmp(&a.2.all_day)).then(a.2.start.cmp(&b.2.start)));
-    let status_h = if cals.iter().any(|c| c.error.is_some() || c.truncated || (c.loading && c.events.is_empty())) { 20.0 } else { 0.0 };
+    let status_h = if cals.iter().any(|c| c.error.is_some() || c.truncated || (c.loading && c.events.is_empty())) { 20.0 * sc.max(1.0) } else { 0.0 };
     egui::ScrollArea::vertical().max_height((ui.available_height() - status_h).max(30.0)).auto_shrink([false, true]).show(ui, |ui| {
         if rows.is_empty() && cals.iter().all(|c| !c.loading) {
             ui.label(egui::RichText::new(tf("Nothing in the next {} days.", &[&days])).size(13.0 * sc).color(crate::ink::gray(190)));

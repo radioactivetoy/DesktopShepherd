@@ -300,6 +300,65 @@ pub fn look_settings(ui: &mut Ui, data: &mut Value, with_accent: bool) -> bool {
 }
 
 
+// ---- Problems (one style for every online widget) ------------------------------------------------
+
+/// Something online that keeps failing: since when, when it is tried again, and whether the server
+/// was never reached. Kept by the downloader; drawn with `problem_line`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Trouble {
+    pub since: chrono::DateTime<chrono::Local>,
+    pub retry: chrono::DateTime<chrono::Local>,
+    pub offline: bool,
+}
+
+impl Trouble {
+    /// After a failed try at `now`, the next one `wait` later; "since" stays that of the first failure.
+    pub fn after(before: Option<Trouble>, now: chrono::DateTime<chrono::Local>, wait: Duration, offline: bool) -> Trouble {
+        let retry = now + chrono::Duration::from_std(wait).unwrap_or_else(|_| chrono::Duration::hours(1));
+        Trouble { since: before.map(|t| t.since).unwrap_or(now), retry, offline }
+    }
+
+    /// How long a widget can wait to be drawn so the next try starts on time (None: it is due).
+    pub fn until_retry(&self, now: chrono::DateTime<chrono::Local>) -> Option<Duration> {
+        (self.retry - now).to_std().ok().map(|d| d + Duration::from_secs(1))
+    }
+}
+
+fn problem_text(what: &str, trouble: &Trouble, now: chrono::NaiveDateTime) -> String {
+    let at = |t: chrono::DateTime<chrono::Local>| crate::regional::stamp(t.naive_local(), now);
+    tf("{} since {}, trying again at {}", &[&what, &at(trouble.since), &at(trouble.retry)])
+}
+
+/// One small line: what is wrong, since when, and when it is tried again (clock times, so nothing
+/// has to tick). Cut with "…" in a narrow box (whole on hover); `detail` shows on hover too.
+pub fn problem_line(ui: &mut Ui, what: &str, trouble: &Trouble, sc: f32, detail: &str) {
+    let text = problem_text(what, trouble, chrono::Local::now().naive_local());
+    let line = egui::RichText::new(format!("⚠ {text}")).size(11.0 * sc).color(crate::ink::adapt(Color32::from_rgb(255, 190, 130)));
+    // (A cut line shows itself whole on hover.)
+    let line = ui.add(egui::Label::new(line).truncate());
+    if !detail.is_empty() {
+        line.on_hover_text(detail);
+    }
+}
+
+#[cfg(test)]
+mod trouble_tests {
+    use super::*;
+    use chrono::TimeZone;
+
+    #[test]
+    fn since_stays_and_retry_moves() {
+        let at = |h, m| chrono::Local.with_ymd_and_hms(2026, 12, 22, h, m, 0).single().unwrap();
+        let five = Duration::from_secs(300);
+        let first = Trouble::after(None, at(14, 5), five, true);
+        let second = Trouble::after(Some(first), at(14, 10), five, false);
+        assert_eq!((second.since, second.retry, second.offline), (at(14, 5), at(14, 15), false));
+        assert_eq!(second.until_retry(at(14, 14)), Some(Duration::from_secs(61)));
+        assert_eq!(second.until_retry(at(14, 16)), None);
+        assert_eq!(problem_text("No connection", &first, at(15, 0).naive_local()), "No connection since 14:05, trying again at 14:10");
+    }
+}
+
 // ---- (search box placeholder) -------------------------------------------------------------
 
 struct Nothing;

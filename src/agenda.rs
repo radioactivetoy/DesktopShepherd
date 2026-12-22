@@ -17,6 +17,7 @@
 use chrono::{Datelike, Duration as CDuration, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Weekday};
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
+use crate::widgets::Trouble;
 use std::time::{Duration, Instant};
 
 /// One event on one day, ready to show.
@@ -37,6 +38,8 @@ struct CalState {
     events: std::sync::Arc<Vec<Occurrence>>,
     fetched_at: Option<Instant>,
     error: Option<String>,
+    /// Set with `error`: since when, and when it is tried again.
+    trouble: Option<Trouble>,
     loading: bool,
     /// The calendar had more events than are read (see `MAX_EVENTS`).
     truncated: bool,
@@ -75,6 +78,7 @@ pub struct CalView {
     pub name: Option<String>,
     pub events: std::sync::Arc<Vec<Occurrence>>,
     pub error: Option<String>,
+    pub trouble: Option<Trouble>,
     pub loading: bool,
     /// Too many events: only the first ones are shown.
     pub truncated: bool,
@@ -95,7 +99,7 @@ pub fn view(urls: &[String], force: bool) -> Vec<CalView> {
             st.loading = true;
             start_download(url.clone());
         }
-        out.push(CalView { name: st.name.clone(), events: st.events.clone(), error: st.error.clone(), loading: st.loading, truncated: st.truncated });
+        out.push(CalView { name: st.name.clone(), events: st.events.clone(), error: st.error.clone(), trouble: st.trouble, loading: st.loading, truncated: st.truncated });
     }
     // Forget links that were removed from every widget.
     let keep: HashSet<&String> = urls.iter().collect();
@@ -111,13 +115,13 @@ fn start_download(url: String) {
         let result = std::panic::catch_unwind(|| {
             download(&url).and_then(|text| {
                 if !text.contains("BEGIN:VCALENDAR") {
-                    return Err(crate::i18n::t("that link isn't an iCal calendar (.ics)").to_string());
+                    return Err((crate::i18n::t("that link isn't an iCal calendar (.ics)").to_string(), false));
                 }
                 let today = chrono::Local::now().date_naive();
                 Ok(parse_capped(&text, today - CDuration::days(BACK_DAYS), today + CDuration::days(AHEAD_DAYS)))
             })
         })
-        .unwrap_or_else(|_| Err(crate::i18n::t("that calendar has something DesktopShepherd can't read").to_string()));
+        .unwrap_or_else(|_| Err((crate::i18n::t("that calendar has something DesktopShepherd can't read").to_string(), false)));
         if let Ok(mut g) = STATE.lock() {
             let st = g.get_or_insert_with(HashMap::new).entry(url.clone()).or_default();
             st.loading = false;
@@ -128,8 +132,10 @@ fn start_download(url: String) {
                     st.truncated = truncated;
                     st.events = std::sync::Arc::new(events);
                     st.error = None;
+                    st.trouble = None;
                 }
-                Err(e) => {
+                Err((e, offline)) => {
+                    st.trouble = Some(Trouble::after(st.trouble, chrono::Local::now(), RETRY, offline));
                     crate::storage::log_line(&format!("agenda: download failed: {e}"));
                     st.error = Some(e); // the last good events stay
                 }
@@ -151,19 +157,22 @@ fn start_download(url: String) {
 
 /// Downloads a link with WinHTTP through `net` (follows redirects, uses the system proxy
 /// settings, 20 s timeouts, at most 8 MB, https only).
-fn download(url: &str) -> Result<String, String> {
+/// An error is (what to tell the person, whether the server was never reached).
+fn download(url: &str) -> Result<String, (String, bool)> {
     use crate::net::NetError;
     let url = url.trim();
     let Some((scheme, _)) = url.split_once("://") else {
-        return Err(crate::i18n::t("the link must start with https://, http:// or webcal://").into());
+        return Err((crate::i18n::t("the link must start with https://, http:// or webcal://").into(), false));
     };
     match scheme.to_ascii_lowercase().as_str() {
         "https" | "webcal" | "webcals" => {}
         // Plain http would send the secret calendar address unencrypted.
-        "http" => return Err(crate::i18n::t("Calendar links must start with https://").into()),
-        _ => return Err(crate::i18n::t("the link must start with https://, http:// or webcal://").into()),
+        "http" => return Err((crate::i18n::t("Calendar links must start with https://").into(), false)),
+        _ => return Err((crate::i18n::t("the link must start with https://, http:// or webcal://").into(), false)),
     }
-    let body = crate::net::fetch(url, 8 * 1024 * 1024, Duration::from_secs(60), false).map_err(|e| match e {
+    let body = crate::net::fetch(url, 8 * 1024 * 1024, Duration::from_secs(60), false).map_err(|e| {
+        let offline = e.offline();
+        let text = match e {
         NetError::NotWeb => crate::i18n::t("the link must start with https://, http:// or webcal://").to_string(),
         NetError::NoHost => crate::i18n::t("the link has no server name").to_string(),
         NetError::NoSession => crate::i18n::t("Windows' web access could not start").to_string(),
@@ -181,6 +190,8 @@ fn download(url: &str) -> Result<String, String> {
         NetError::TooLong | NetError::Interrupted => crate::i18n::t("the download was interrupted").to_string(),
         NetError::TooBig => crate::i18n::t("that calendar is too big (over 8 MB)").to_string(),
         NetError::Unavailable => crate::i18n::t("not available on this system").to_string(),
+        };
+        (text, offline)
     })?;
     Ok(String::from_utf8_lossy(&body).into_owned())
 }

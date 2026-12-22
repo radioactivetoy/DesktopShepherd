@@ -106,6 +106,15 @@ pub fn time(t: &impl Timelike) -> String {
     time_of_day(t.hour(), t.minute(), get().h24)
 }
 
+/// A clock time, with the date in front when it isn't today: "14:05", "22 Nov 14:05".
+pub fn stamp(at: chrono::NaiveDateTime, now: chrono::NaiveDateTime) -> String {
+    if at.date() == now.date() {
+        time(&at)
+    } else {
+        format!("{} {}", crate::i18n::short_date(at.date()), time(&at))
+    }
+}
+
 /// The column (0..7) of `date` in a week that starts on `first_day` (0 = Monday).
 pub fn week_column(date: NaiveDate, first_day: u32) -> u32 {
     (date.weekday().num_days_from_monday() + 7 - first_day % 7) % 7

@@ -3,7 +3,7 @@
 //! weather widget is shown.
 
 use crate::i18n::t;
-use crate::widgets::{DeskWidget, WidgetOutput};
+use crate::widgets::{problem_line, DeskWidget, Trouble, WidgetOutput};
 use egui::{Color32, Pos2, Ui};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -46,10 +46,13 @@ pub struct Day {
 struct Slot {
     at: Option<Instant>,
     data: Option<std::sync::Arc<Forecast>>,
-    error: Option<String>,
+    /// The last try failed: why, and since when.
+    error: Option<(String, Trouble)>,
     busy: bool,
 }
 
+/// How long after a failed download the next one is tried.
+const RETRY: Duration = Duration::from_secs(300);
 /// Forecasts by "lat,lon,unit".
 static CACHE: Mutex<Option<HashMap<String, Slot>>> = Mutex::new(None);
 /// Places found for the name typed in the settings: (query, results or error).
@@ -114,7 +117,8 @@ pub fn describe(code: i64, day: bool) -> (&'static str, &'static str) {
     }
 }
 
-fn fetch(lat: f64, lon: f64, fahrenheit: bool) -> Result<Forecast, String> {
+/// An error is (what happened, whether the service was never reached).
+fn fetch(lat: f64, lon: f64, fahrenheit: bool) -> Result<Forecast, (String, bool)> {
     let unit = if fahrenheit { "&temperature_unit=fahrenheit&wind_speed_unit=mph" } else { "" };
     let url = format!(
         "https://api.open-meteo.com/v1/forecast?latitude={lat:.4}&longitude={lon:.4}\
@@ -123,7 +127,8 @@ fn fetch(lat: f64, lon: f64, fahrenheit: bool) -> Result<Forecast, String> {
          &daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,uv_index_max,sunrise,sunset\
          &timezone=auto&forecast_days=7&forecast_hours=30{unit}"
     );
-    let v: Value = serde_json::from_str(&crate::net::get_text(&url)?).map_err(|_| "the weather service answered strangely".to_string())?;
+    let body = crate::net::fetch(&url, 4 * 1024 * 1024, Duration::from_secs(60), true).map_err(|e| (e.to_string(), e.offline()))?;
+    let v: Value = serde_json::from_slice(&body).map_err(|_| ("the weather service answered strangely".to_string(), false))?;
     let c = &v["current"];
     let time = |x: &Value| x.as_str().and_then(|s| chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M").ok());
     let num = |a: &Value, i: usize| a.get(i).and_then(|x| x.as_f64()).unwrap_or(0.0);
@@ -159,7 +164,7 @@ fn fetch(lat: f64, lon: f64, fahrenheit: bool) -> Result<Forecast, String> {
         }
     }
     Ok(Forecast {
-        temp: c["temperature_2m"].as_f64().ok_or("no temperature in the answer")?,
+        temp: c["temperature_2m"].as_f64().ok_or_else(|| ("no temperature in the answer".to_string(), false))?,
         feels: c["apparent_temperature"].as_f64().unwrap_or(f64::NAN),
         code: c["weather_code"].as_i64().unwrap_or(-1),
         wind: c["wind_speed_10m"].as_f64().unwrap_or(0.0),
@@ -174,16 +179,16 @@ fn fetch(lat: f64, lon: f64, fahrenheit: bool) -> Result<Forecast, String> {
 }
 
 /// The forecast known now for a place; starts a download when there is none or it is 30 min old.
-fn forecast(lat: f64, lon: f64, fahrenheit: bool) -> (Option<std::sync::Arc<Forecast>>, Option<String>) {
+fn forecast(lat: f64, lon: f64, fahrenheit: bool) -> (Option<std::sync::Arc<Forecast>>, Option<(String, Trouble)>) {
     let key = format!("{lat:.3},{lon:.3},{fahrenheit}");
     let Ok(mut g) = CACHE.lock() else { return (None, None) };
     let map = g.get_or_insert_with(HashMap::new);
     let slot = map.entry(key.clone()).or_insert(Slot { at: None, data: None, error: None, busy: false });
-    let wait = if slot.error.is_some() { Duration::from_secs(300) } else if crate::leak_test("weather") { Duration::from_secs(60) } else { Duration::from_secs(1800) };
+    let wait = if slot.error.is_some() { RETRY } else if crate::leak_test("weather") { Duration::from_secs(60) } else { Duration::from_secs(1800) };
     if !slot.busy && slot.at.map(|t| t.elapsed() >= wait).unwrap_or(true) {
         slot.busy = true;
         let _ = std::thread::Builder::new().name("weather".into()).spawn(move || {
-            let r = std::panic::catch_unwind(|| fetch(lat, lon, fahrenheit)).unwrap_or_else(|_| Err("weather data could not be read".into()));
+            let r = std::panic::catch_unwind(|| fetch(lat, lon, fahrenheit)).unwrap_or_else(|_| Err(("weather data could not be read".into(), false)));
             if let Ok(mut g) = CACHE.lock() {
                 if let Some(s) = g.get_or_insert_with(HashMap::new).get_mut(&key) {
                     s.busy = false;
@@ -193,7 +198,7 @@ fn forecast(lat: f64, lon: f64, fahrenheit: bool) -> (Option<std::sync::Arc<Fore
                             s.data = Some(std::sync::Arc::new(f));
                             s.error = None;
                         }
-                        Err(e) => s.error = Some(e),
+                        Err((e, offline)) => s.error = Some((e, Trouble::after(s.error.as_ref().map(|x| x.1), chrono::Local::now(), RETRY, offline))),
                     }
                 }
             }
@@ -212,12 +217,7 @@ fn staleness(age: chrono::Duration) -> (bool, bool) {
 
 /// "14:05", with the date in front when that isn't today.
 fn read_at(at: chrono::NaiveDateTime, now: chrono::NaiveDateTime) -> String {
-    let time = crate::regional::time(&at);
-    if at.date() == now.date() {
-        time
-    } else {
-        format!("{} {time}", crate::i18n::short_date(at.date()))
-    }
+    crate::regional::stamp(at, now)
 }
 
 /// The days of a forecast that aren't over yet at the place (an old forecast starts in the past).
@@ -320,19 +320,26 @@ impl DeskWidget for Weather {
         // The look chosen in the settings ("" = adapts to the box size).
         let view = data["view"].as_str().unwrap_or("").to_string();
         let (f, err) = forecast(lat, lon, fahrenheit);
+        let wrong = |offline: bool| if offline { t("No connection") } else { t("Weather not updated") };
+        // While a download is failing, draw again when the next try is due.
+        let retry_in = err.as_ref().map(|(_, tr)| tr.until_retry(chrono::Local::now()));
         let Some(f) = f else {
-            // Loading the first time: look again soon. After an error the data is retried every
-            // 5 minutes, so there is no need to redraw more often than that.
-            let (text, tip, wait) = match err {
-                Some(e) => (t("Weather: no connection, trying again in a few minutes.").to_string(), Some(e), Duration::from_secs(300)),
-                None => (t("Loading…").to_string(), None, Duration::from_secs(2)),
+            // Loading the first time: look again soon.
+            let wait = match &err {
+                Some((e, tr)) => {
+                    problem_line(ui, wrong(tr.offline), tr, sc, e);
+                    retry_in.flatten().unwrap_or(Duration::from_secs(2))
+                }
+                None => {
+                    ui.label(egui::RichText::new(t("Loading…")).size(12.0 * sc).color(crate::ink::gray(170)));
+                    Duration::from_secs(2)
+                }
             };
-            let r = ui.label(egui::RichText::new(text).size(12.0 * sc).color(crate::ink::gray(170)));
-            if let Some(tip) = tip {
-                r.on_hover_text(tip);
-            }
             return WidgetOutput { changed: false, repaint_after: Some(wait) };
         };
+        if let Some(due) = retry_in {
+            out.repaint_after = out.repaint_after.map(|r| r.min(due.unwrap_or(Duration::from_secs(5))));
+        }
         let unit = if fahrenheit { "F" } else { "C" };
         let (icon_name, what) = describe(f.code, f.is_day);
         // Updates that keep failing leave the old forecast here: say when it is from, and by the
@@ -341,15 +348,29 @@ impl DeskWidget for Weather {
         let (stale, very_stale) = staleness(now_utc - f.fetched);
         let now_there = (now_utc + chrono::Duration::seconds(f.utc_offset)).naive_utc();
         let today_there = now_there.date();
+        // A failing download says so in a line of its own, above the old forecast's dots. A box too
+        // low for that says it in the place of "Feels like".
+        let mut bottom = ui.max_rect().max.y - if list.len() > 1 { 12.0 } else { 0.0 };
+        let mut problem_on_top = false;
+        if let Some((e, tr)) = &err {
+            let line_h = 16.0 * sc;
+            let area = ui.max_rect();
+            let strip = if bottom - area.min.y - line_h >= 76.0 {
+                bottom -= line_h;
+                egui::Rect::from_min_max(Pos2::new(area.min.x + 4.0, bottom), Pos2::new(area.max.x - 4.0, bottom + line_h))
+            } else {
+                problem_on_top = true;
+                egui::Rect::from_min_size(Pos2::new(area.min.x + 74.0, area.min.y + 54.0), egui::vec2((area.width() * 0.5).max(60.0), line_h))
+            };
+            problem_line(&mut ui.new_child(egui::UiBuilder::new().max_rect(strip)), wrong(tr.offline), tr, sc, e);
+        }
         // The "Updated" line keeps its full strength.
         let clear = ui.painter().clone();
         if very_stale {
             ui.multiply_opacity(0.5);
         }
         let mut full = ui.max_rect();
-        if list.len() > 1 {
-            full.max.y -= 12.0; // room for the dots
-        }
+        full.max.y = bottom; // room for the dots and the problem line
         let p = ui.painter().clone();
         let white = crate::ink::adapt(Color32::from_rgb(250, 250, 252));
         let soft = crate::ink::soft();
@@ -377,7 +398,9 @@ impl DeskWidget for Weather {
         p.galley_with_override_text_color(Pos2::new(x0 + 73.0, y0 + 5.0), temp.clone(), crate::ink::halo());
         p.galley(Pos2::new(x0 + 72.0, y0 + 4.0), temp, white);
         p.text(Pos2::new(x0 + 74.0 + temp_w, y0 + 14.0), egui::Align2::LEFT_TOP, unit, font(15.0), soft);
-        if stale {
+        if problem_on_top {
+            // The problem line has this place.
+        } else if stale {
             // In the place of "Feels like" (which is as old as the rest), shrunk if need be so it
             // stays clear of today's range on the right.
             let at = f.fetched.with_timezone(&chrono::Local).naive_local();
