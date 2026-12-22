@@ -611,7 +611,7 @@ fn paint_box_background(painter: &egui::Painter, fence: &Fence, st: &UiState, re
         if fence.uses_wall_blur() {
             let px = [current.min.x * ppp, current.min.y * ppp, current.max.x * ppp, current.max.y * ppp];
             if crate::backdrop::paint_wall_blur(painter, fence, rect, px, &st.wall_blur, 1.0) {
-                // "Less colour": a veil of the wallpaper's own average grey takes some colour out of the
+                // "Greyer background": a veil of the wallpaper's own average grey takes some colour out of the
                 // blurred picture (a light wallpaper gets a light veil, a dark one a dark veil).
                 if fence.blur_gray > 0 {
                     let g = crate::backdrop::brightness([px[0] as i32, px[1] as i32, px[2] as i32, px[3] as i32]).unwrap_or(0.4).clamp(0.0, 1.0);

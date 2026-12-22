@@ -84,7 +84,6 @@ use nav::nav_list;
 /// The saved looks, the default look and its name (what Personalize's Cancel puts back).
 type LookSnapshot = (Vec<crate::model::LookPreset>, Option<Box<Fence>>, Option<String>);
 
-use menus::{check_row, color_row, corner_toggles, effect_options, header_options, heading, hint, icon_options, pick_row, LABEL_W, sep, slider_row};
 pub(crate) use panel_ids::*;
 pub use style::{accent, TrayCmd};
 use style::{icon, make_tray, refresh_accent, setup_style};
@@ -786,7 +785,7 @@ impl DeskApp {
             focus_settings: false,
             personalize: None,
             focus_personalize: false,
-            personalize_tab: personalize::PTab::Colour,
+            personalize_tab: personalize::PTab::Looks,
             personalize_before: None,
             personalize_before_looks: None,
             personalize_touched: HashSet::new(),
@@ -1043,8 +1042,11 @@ impl DeskApp {
                 Act::NewSmartBox => self.act_new_folder_box(true),
                 Act::RefreshWatched => self.refresh_watched_paths(),
                 Act::Personalize(id) => {
+                    // A window already open (for another box) keeps its page.
+                    if self.personalize.is_none() {
+                        self.personalize_tab = personalize::PTab::Looks;
+                    }
                     self.personalize = Some(id);
-                    self.personalize_tab = personalize::PTab::Colour;
                     self.focus_personalize = true;
                 }
                 Act::SetBoxHotkey(id, n) => self.act_set_box_hotkey(id, n),
