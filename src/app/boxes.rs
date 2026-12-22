@@ -9,7 +9,7 @@ impl DeskApp {
         // What the boxes hold: a cheap fingerprint tells whether the lists below are still right.
         let (layout_fp, has_age_rule) = layout_fingerprint(&self.layout);
         let (claimed, targets) = self.claimed_and_targets(layout_fp);
-        let expand_on_hover = self.layout.settings.expand_on_hover;
+        let hover = super::roll::HoverOpen::from_settings(self.layout.settings.expand_on_hover, self.layout.settings.hover_opens);
         let mut dirty = false;
         let mut wake_scan = false;
         let desk_rev = desk_revision(
@@ -259,7 +259,7 @@ impl DeskApp {
                 // Rolled up or opened from a menu, a shortcut or Settings: draw it so it starts to move.
                 let turning = ui_state.rolls.get(&id).is_some_and(|r| r.open != (fence.expanded || ui_state.hover_open.contains(&id)));
                 let drew = hosts.frame(id, rect, &look, force_all || ink_force || was_occluded || pic_changed || wall_blur_changed || turning, |ctx| {
-                    let r = fence_window(ctx, fence, &desk, icons, ui_state, actions, expand_on_hover);
+                    let r = fence_window(ctx, fence, &desk, icons, ui_state, actions, hover);
                     dirty |= r.0;
                     wake_scan |= r.1;
                     ui_state.drawn_height.take()

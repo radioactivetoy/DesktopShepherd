@@ -12,23 +12,12 @@ pub(super) fn fence_window(
     icons: &mut IconCache,
     st: &mut UiState,
     actions: &mut Vec<Act>,
-    expand_on_hover: bool,
+    hover: roll::HoverOpen,
 ) -> (bool, bool) {
     let mut dirty = false;
     let mut wake = false;
 
     log_frame_debug(ctx, fence, st);
-    let (pointer_inside, any_down, open) = update_hover_open(ctx, fence, st, expand_on_hover);
-    let roll = roll_box(ctx, fence, st, open);
-    // While it rolls up it is still drawn as an open box, cut off at the height reached.
-    let showing_full = open || roll.moving;
-    track_focus_and_size(ctx, fence, st);
-    if remember_box_rect(ctx, fence, st, any_down, roll.unsettled) {
-        dirty = true;
-    }
-    if take_ole_drops(ctx, fence, actions) {
-        wake = true;
-    }
     // Files from another program are being dragged over this box: where in it (box points).
     #[cfg(windows)]
     let ole_hover = crate::droptarget::hover_in(fence.id);
@@ -39,6 +28,18 @@ pub(super) fn fence_window(
     #[cfg(not(windows))]
     let link_for_widget = false;
     let hovering_files = ole_hover.is_some() && (fence.widget.is_none() || link_for_widget);
+    let files_over = hovering_files || icons_dragged_over(ctx, fence, st);
+    let (pointer_inside, any_down, open) = update_hover_open(ctx, fence, st, hover, files_over);
+    let roll = roll_box(ctx, fence, st, open);
+    // While it rolls up it is still drawn as an open box, cut off at the height reached.
+    let showing_full = open || roll.moving;
+    track_focus_and_size(ctx, fence, st);
+    if remember_box_rect(ctx, fence, st, any_down, roll.unsettled) {
+        dirty = true;
+    }
+    if take_ole_drops(ctx, fence, actions) {
+        wake = true;
+    }
     // The folder icon under those files (filled in by the icon grid below).
     let mut drop_folder: Option<Spot> = None;
 
@@ -76,7 +77,7 @@ pub(super) fn fence_window(
             a.tabs = if fv::tabs_in_title_row(fence, tab_count) { Some(a.title) } else { open_areas.tabs };
         }
 
-        if title_bar(ctx, ui, &painter, fence, st, a.title, tabs, showing_full, pointer_inside, current, ppp, actions) {
+        if title_bar(ctx, ui, &painter, fence, st, a.title, tabs, showing_full, pointer_inside, current, ppp, hover, actions) {
             dirty = true;
         }
         if rename_box_or_tab(ui, fence, st, seen) {
@@ -492,19 +493,43 @@ fn log_frame_debug(ctx: &egui::Context, fence: &Fence, st: &UiState) {
     }
 }
 
+/// Icons carried from another box are over this one (that box holds the mouse, so this one gets
+/// no mouse messages).
+fn icons_dragged_over(ctx: &egui::Context, fence: &Fence, st: &UiState) -> bool {
+    if fence.widget.is_some() || !st.item_drag.as_ref().is_some_and(|d| d.0 != fence.id) {
+        return false;
+    }
+    let ppp = ctx.pixels_per_point();
+    let current = current_box_rect(ctx, fence, st, ctx.screen_rect(), ppp);
+    desktop::cursor_points(ppp).is_some_and(|c| current.contains(c))
+}
+
 /// Hover-to-open for rolled-up boxes. Returns (the mouse is over this box, a mouse button is down,
 /// the box is to be open, or opened by hovering).
-fn update_hover_open(ctx: &egui::Context, fence: &Fence, st: &mut UiState, expand_on_hover: bool) -> (bool, bool, bool) {
+fn update_hover_open(ctx: &egui::Context, fence: &Fence, st: &mut UiState, how: roll::HoverOpen, files_over: bool) -> (bool, bool, bool) {
     let pointer_inside = ctx.input(|i| i.pointer.has_pointer() && i.pointer.latest_pos().is_none_or(|p| roll::pointer_counts(p.y, st.rolls.get(&fence.id))));
     let any_down = ctx.input(|i| i.pointer.any_down());
-    if !fence.expanded && expand_on_hover {
-        if pointer_inside {
+    let step = if fence.expanded {
+        roll::HoverStep::Close
+    } else {
+        let waited = st.hover_since.get(&fence.id).map(|t| t.elapsed());
+        roll::hover_step(how, st.hover_open.contains(&fence.id), pointer_inside, any_down, files_over, waited)
+    };
+    if let roll::HoverStep::Wait(left) = step {
+        // One wake at the end of the pause; leaving before that drops it.
+        st.hover_since.entry(fence.id).or_insert_with(Instant::now);
+        ctx.request_repaint_after(left);
+    } else {
+        st.hover_since.remove(&fence.id);
+    }
+    match step {
+        roll::HoverStep::Open => {
             st.hover_open.insert(fence.id);
-        } else if !any_down {
+        }
+        roll::HoverStep::Close => {
             st.hover_open.remove(&fence.id);
         }
-    } else {
-        st.hover_open.remove(&fence.id);
+        _ => {}
     }
     let open = fence.expanded || st.hover_open.contains(&fence.id);
     // The mouse over this box (the box redraws when it enters and leaves).
@@ -868,6 +893,7 @@ fn title_bar(
     pointer_inside: bool,
     current: Rect,
     ppp: f32,
+    hover: roll::HoverOpen,
     actions: &mut Vec<Act>,
 ) -> bool {
     let mut dirty = false;
@@ -904,6 +930,10 @@ fn title_bar(
         st.hover_open.remove(&fence.id);
         ctx.request_repaint();
         dirty = true;
+    } else if title.clicked() && hover == roll::HoverOpen::Click && !fence.expanded {
+        // "Only on click": one click opens it until the mouse leaves.
+        st.hover_open.insert(fence.id);
+        ctx.request_repaint();
     }
     if title.secondary_clicked() {
         open_menu(ctx, st, MenuTarget::Fence(fence.id));

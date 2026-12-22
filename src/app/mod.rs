@@ -237,6 +237,8 @@ struct UiState {
     icon_rename: Option<IconRename>,
     confirm_delete: Option<u64>,
     hover_open: HashSet<u64>,
+    /// Rolled-up boxes waiting out the short pause before they open: since when.
+    hover_since: HashMap<u64, Instant>,
     /// Each box's roll-up / opening: where it is heading and how far it is.
     rolls: HashMap<u64, roll::Roll>,
     /// The "Animate boxes when they open and roll up" setting.
