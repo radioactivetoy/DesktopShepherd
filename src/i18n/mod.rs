@@ -335,6 +335,25 @@ mod tests {
             }
         }
     }
+    /// Names kept in lists in the code and drawn through `t()`: the tables can't be checked against
+    /// the code's `t("…")` calls for these, so every list is checked here.
+    #[test]
+    fn listed_names_are_translated() {
+        let mut names: Vec<&str> = crate::widgets::REGISTRY.iter().map(|k| k.label).collect();
+        names.extend(crate::app::colour_names());
+        names.extend(crate::model::BUILTIN_LOOK_NAMES);
+        names.extend(crate::widgets::computer_line_labels());
+        names.extend(crate::settings_links::LINKS.iter().map(|l| l.0));
+        // Key combinations are shown as they are.
+        names.extend(crate::runloop::SEARCH_HOTKEYS.iter().map(|h| h.0).filter(|n| !n.contains('+')));
+        names.extend(["Apps", "Files", "Archives", "Pictures", "Folders", "Other", "Desktop", "Widget"]);
+        for (lang, table) in [("ES", ES), ("CA", CA), ("FR", FR), ("DE", DE), ("IT", IT), ("PT", PT)] {
+            for n in &names {
+                assert!(table.iter().any(|(k, _)| k == n), "missing in {lang}: {n:?}");
+            }
+        }
+    }
+
     #[test]
     fn placeholders_and_dates() {
         LANG.store(1, Ordering::Relaxed);

@@ -24,6 +24,10 @@ pub struct Forecast {
     pub days: Vec<Day>,
     /// The coming hours: (local time, code, temperature, is day, chance of rain %).
     pub hours: Vec<(chrono::NaiveDateTime, i64, f64, bool, f64)>,
+    /// When it was read.
+    pub fetched: chrono::DateTime<chrono::Utc>,
+    /// The place's clock minus UTC, in seconds (the days and hours above are in the place's time).
+    pub utc_offset: i64,
 }
 
 #[derive(Clone)]
@@ -164,6 +168,8 @@ fn fetch(lat: f64, lon: f64, fahrenheit: bool) -> Result<Forecast, String> {
         is_day: c["is_day"].as_i64().unwrap_or(1) == 1,
         days,
         hours,
+        fetched: chrono::Utc::now(),
+        utc_offset: v["utc_offset_seconds"].as_i64().unwrap_or_else(|| i64::from(chrono::Local::now().offset().local_minus_utc())),
     })
 }
 
@@ -196,6 +202,27 @@ fn forecast(lat: f64, lon: f64, fahrenheit: bool) -> (Option<std::sync::Arc<Fore
         });
     }
     (slot.data.clone(), slot.error.clone())
+}
+
+/// What a forecast read `age` ago needs: (say when it was read, draw it dimmed). Updates come
+/// every 30 minutes, so after an hour they are failing, and after three it is history.
+fn staleness(age: chrono::Duration) -> (bool, bool) {
+    (age > chrono::Duration::hours(1), age > chrono::Duration::hours(3))
+}
+
+/// "14:05", with the date in front when that isn't today.
+fn read_at(at: chrono::NaiveDateTime, now: chrono::NaiveDateTime) -> String {
+    let time = at.format("%H:%M").to_string();
+    if at.date() == now.date() {
+        time
+    } else {
+        format!("{} {time}", crate::i18n::short_date(at.date()))
+    }
+}
+
+/// The days of a forecast that aren't over yet at the place (an old forecast starts in the past).
+fn coming_days(days: &[Day], today: chrono::NaiveDate) -> Vec<&Day> {
+    days.iter().filter(|d| d.date >= today).collect()
 }
 
 /// Looks up places by name on a helper thread (results in FOUND).
@@ -297,6 +324,17 @@ impl DeskWidget for Weather {
         };
         let unit = if fahrenheit { "F" } else { "C" };
         let (icon_name, what) = describe(f.code, f.is_day);
+        // Updates that keep failing leave the old forecast here: say when it is from, and by the
+        // place's clock drop what has passed since.
+        let now_utc = chrono::Utc::now();
+        let (stale, very_stale) = staleness(now_utc - f.fetched);
+        let now_there = (now_utc + chrono::Duration::seconds(f.utc_offset)).naive_utc();
+        let today_there = now_there.date();
+        // The "Updated" line keeps its full strength.
+        let clear = ui.painter().clone();
+        if very_stale {
+            ui.multiply_opacity(0.5);
+        }
         let mut full = ui.max_rect();
         if list.len() > 1 {
             full.max.y -= 12.0; // room for the dots
@@ -310,10 +348,11 @@ impl DeskWidget for Weather {
         let font = |s: f32| egui::FontId::proportional(s * sc);
         let x0 = full.min.x;
         let y0 = full.min.y;
-        let today = f.days.first();
-        let day_name = |i: usize, d: &Day| {
+        let days = coming_days(&f.days, today_there);
+        let today = days.first().copied().filter(|d| d.date == today_there);
+        let day_name = |d: &Day| {
             use chrono::Datelike;
-            if i == 0 {
+            if d.date == today_there {
                 t("Today").to_string()
             } else {
                 crate::i18n::weekday_short(d.date.weekday().num_days_from_monday()).to_string()
@@ -327,7 +366,17 @@ impl DeskWidget for Weather {
         p.galley_with_override_text_color(Pos2::new(x0 + 73.0, y0 + 5.0), temp.clone(), crate::ink::halo());
         p.galley(Pos2::new(x0 + 72.0, y0 + 4.0), temp, white);
         p.text(Pos2::new(x0 + 74.0 + temp_w, y0 + 14.0), egui::Align2::LEFT_TOP, unit, font(15.0), soft);
-        if f.feels.is_finite() {
+        if stale {
+            // In the place of "Feels like" (which is as old as the rest), shrunk if need be so it
+            // stays clear of today's range on the right.
+            let at = f.fetched.with_timezone(&chrono::Local).naive_local();
+            let text = crate::i18n::tf("Updated {}", &[&read_at(at, now_utc.with_timezone(&chrono::Local).naive_local())]);
+            let range = today.map(|d| p.layout_no_wrap(format!("↑ {:.0}°   ↓ {:.0}°", d.max, d.min), font(12.0), faint).size().x + 8.0).unwrap_or(0.0);
+            let room = (full.max.x - 4.0 - range - (x0 + 74.0)).max(1.0);
+            let wide = p.layout_no_wrap(text.clone(), font(12.0), faint).size().x;
+            let size = (12.0 * room / wide.max(1.0)).clamp(8.0, 12.0);
+            clear.text(Pos2::new(x0 + 74.0, y0 + 54.0), egui::Align2::LEFT_TOP, text, font(size), soft);
+        } else if f.feels.is_finite() {
             p.text(Pos2::new(x0 + 74.0, y0 + 54.0), egui::Align2::LEFT_TOP, crate::i18n::tf("Feels like {}°", &[&format!("{:.0}", f.feels)]), font(12.0), faint);
         }
         let rx = full.max.x - 4.0;
@@ -352,11 +401,10 @@ impl DeskWidget for Weather {
             items.push(("wind", wind, t("Wind")));
             if let Some(d) = today {
                 items.push(("umbrella", format!("{:.0}%", d.rain), t("Rain")));
-                let now = chrono::Local::now().naive_local();
                 let next_sun = match (d.sunrise, d.sunset) {
-                    (Some(r), _) if now < r => Some(("sunrise", r, t("Sunrise"))),
-                    (_, Some(s)) if now < s => Some(("sunset", s, t("Sunset"))),
-                    _ => f.days.get(1).and_then(|n| n.sunrise).map(|r| ("sunrise", r, t("Sunrise"))),
+                    (Some(r), _) if now_there < r => Some(("sunrise", r, t("Sunrise"))),
+                    (_, Some(s)) if now_there < s => Some(("sunset", s, t("Sunset"))),
+                    _ => days.get(1).and_then(|n| n.sunrise).map(|r| ("sunrise", r, t("Sunrise"))),
                 };
                 if let Some((ic, at, label)) = next_sun {
                     items.push((ic, at.format("%H:%M").to_string(), label));
@@ -392,18 +440,20 @@ impl DeskWidget for Weather {
 
         // The coming hours (when the box is tall enough).
         let show_hours = if auto { full.max.y - y >= 170.0 } else { view == "detailed" && full.max.y - y >= 90.0 };
-        if show_hours && !f.hours.is_empty() {
+        // (An old forecast's first hours are over.)
+        let hours: Vec<_> = f.hours.iter().filter(|h| h.0 + chrono::Duration::hours(1) > now_there).collect();
+        if show_hours && !hours.is_empty() {
             line(y);
             let n = ((full.width() / 52.0).floor() as usize).clamp(3, 8);
-            let step = if f.hours.len() >= n * 3 { 3 } else if f.hours.len() >= n * 2 { 2 } else { 1 };
+            let step = if hours.len() >= n * 3 { 3 } else if hours.len() >= n * 2 { 2 } else { 1 };
             let cw = full.width() / n as f32;
-            for (i, (at, code, temp, day, rain)) in f.hours.iter().step_by(step).take(n).enumerate() {
+            for (i, &&(at, code, temp, day, rain)) in hours.iter().step_by(step).take(n).enumerate() {
                 let cx = x0 + cw * (i as f32 + 0.5);
-                let label = if i == 0 { t("Now").to_string() } else { at.format("%H:%M").to_string() };
+                let label = if i == 0 && at <= now_there { t("Now").to_string() } else { at.format("%H:%M").to_string() };
                 p.text(Pos2::new(cx, y + 8.0), egui::Align2::CENTER_TOP, label, font(11.0), faint);
-                draw_icon(ui, describe(*code, *day).0, Pos2::new(cx, y + 38.0), 38.0);
+                draw_icon(ui, describe(code, day).0, Pos2::new(cx, y + 38.0), 38.0);
                 p.text(Pos2::new(cx, y + 56.0), egui::Align2::CENTER_TOP, format!("{temp:.0}°"), font(13.0), white);
-                if *rain >= 20.0 {
+                if rain >= 20.0 {
                     p.text(Pos2::new(cx, y + 73.0), egui::Align2::CENTER_TOP, format!("{rain:.0}%"), font(10.0), blue);
                 }
             }
@@ -411,7 +461,6 @@ impl DeskWidget for Weather {
         }
 
         // The coming days.
-        let days: Vec<&Day> = f.days.iter().collect();
         if !days.is_empty() && view != "compact" && full.max.y - y >= 60.0 {
             line(y);
             let room = full.max.y - y;
@@ -426,7 +475,7 @@ impl DeskWidget for Weather {
                 let bar_r = full.max.x - 42.0;
                 for (i, d) in days.iter().take(rows).enumerate() {
                     let cy = y + 17.0 + i as f32 * 26.0;
-                    p.text(Pos2::new(x0 + 6.0, cy), egui::Align2::LEFT_CENTER, day_name(i, d), font(12.5), soft);
+                    p.text(Pos2::new(x0 + 6.0, cy), egui::Align2::LEFT_CENTER, day_name(d), font(12.5), soft);
                     draw_icon(ui, describe(d.code, true).0, Pos2::new(icon_x, cy), 30.0);
                     if d.rain >= 20.0 {
                         p.text(Pos2::new(icon_x + 16.0, cy), egui::Align2::LEFT_CENTER, format!("{:.0}%", d.rain), font(10.0), blue);
@@ -446,7 +495,7 @@ impl DeskWidget for Weather {
                 let cw = full.width() / n as f32;
                 for (i, d) in days.iter().take(n).enumerate() {
                     let cx = x0 + cw * (i as f32 + 0.5);
-                    p.text(Pos2::new(cx, y + 6.0), egui::Align2::CENTER_TOP, day_name(i, d), font(11.5), faint);
+                    p.text(Pos2::new(cx, y + 6.0), egui::Align2::CENTER_TOP, day_name(d), font(11.5), faint);
                     draw_icon(ui, describe(d.code, true).0, Pos2::new(cx, y + 32.0), 34.0);
                     let mx = p.layout_no_wrap(format!("{:.0}°", d.max), font(12.0), white);
                     let mn = p.layout_no_wrap(format!(" {:.0}°", d.min), font(12.0), faint);
@@ -561,5 +610,31 @@ impl DeskWidget for Weather {
         data["fahrenheit"] = json!(fahrenheit);
         ui.label(egui::RichText::new(t("Weather data by Open-Meteo.com, updated every 30 minutes while the widget is shown.")).size(11.0).color(crate::theme::faint()));
         changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Duration as Span;
+
+    #[test]
+    fn a_forecast_is_marked_after_an_hour_and_dimmed_after_three() {
+        assert_eq!(staleness(Span::minutes(-5)), (false, false));
+        assert_eq!(staleness(Span::minutes(60)), (false, false));
+        assert_eq!(staleness(Span::minutes(61)), (true, false));
+        assert_eq!(staleness(Span::minutes(180)), (true, false));
+        assert_eq!(staleness(Span::minutes(181)), (true, true));
+    }
+
+    #[test]
+    fn past_days_are_left_out_and_the_date_shows_when_not_today() {
+        let date = |d| chrono::NaiveDate::from_ymd_opt(2026, 12, d).unwrap_or_default();
+        let day = |d| Day { date: date(d), code: 0, max: 1.0, min: 0.0, rain: 0.0, uv: 0.0, sunrise: None, sunset: None };
+        let days = [day(20), day(21), day(22)];
+        assert_eq!(coming_days(&days, date(21)).iter().map(|d| d.date).collect::<Vec<_>>(), [date(21), date(22)]);
+        let at = |d, h| date(d).and_hms_opt(h, 5, 0).unwrap_or_default();
+        assert_eq!(read_at(at(22, 9), at(22, 14)), "09:05");
+        assert!(read_at(at(21, 9), at(22, 14)).starts_with("21"));
     }
 }

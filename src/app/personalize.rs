@@ -11,6 +11,12 @@ const COLORS: &[(&str, [u8; 3], u8)] = &[
     ("Glass (clear)", [0, 0, 0], 30),
 ];
 
+/// The colour dots' names (for the translation test).
+#[cfg(test)]
+pub(super) fn colour_names() -> Vec<&'static str> {
+    COLORS.iter().map(|c| c.0).collect()
+}
+
 /// Gives `fence` the look of entry `i` (the built-in looks first, then the person's saved ones).
 /// A built-in look has no picture of its own, so the box keeps the picture it has. `keep_icon` /
 /// `keep_pos`: the box keeps its own title symbol / title placement (the "keep" options).
@@ -92,6 +98,46 @@ fn make_text_readable(f: &mut Fence) {
     if f.text_mode == 2 && pick_light {
         f.text_mode = 1;
     }
+}
+
+/// The box as Cancel leaves it: as it was when the window opened (`before`), except what isn't
+/// edited there (its icons, tabs, place, page, and whether it is rolled up). A widget keeps what
+/// it holds now; only the settings changed in the window (`touched`) go back.
+fn cancelled_box(now: &Fence, before: &Fence, touched: &HashSet<String>) -> Fence {
+    let mut f = before.clone();
+    f.tabs = now.tabs.clone();
+    f.sel_tab = now.sel_tab;
+    f.expanded = now.expanded;
+    f.page = now.page;
+    f.rect[0] = now.rect[0];
+    f.rect[1] = now.rect[1];
+    // A size off by a rounding step is the same size.
+    for i in 2..4 {
+        if (before.rect[i] - now.rect[i]).abs() <= 0.5 {
+            f.rect[i] = now.rect[i];
+        }
+    }
+    if let (Some(w), Some(mut data)) = (f.widget.as_mut(), now.widget.as_ref().map(|w| w.data.clone())) {
+        if let (Some(o), Some(old)) = (data.as_object_mut(), w.data.as_object()) {
+            for k in touched {
+                match old.get(k) {
+                    Some(v) => {
+                        o.insert(k.clone(), v.clone());
+                    }
+                    None => {
+                        o.remove(k);
+                    }
+                }
+            }
+            w.data = data;
+        }
+    }
+    f
+}
+
+/// Whether Cancel would undo anything in this box.
+fn cancel_would_change(now: &Fence, before: &Fence, touched: &HashSet<String>) -> bool {
+    serde_json::to_value(cancelled_box(now, before, touched)).ok() != serde_json::to_value(now).ok()
 }
 
 /// How long (seconds) the first Esc, after changes, waits for a second one.
@@ -833,8 +879,10 @@ impl DeskApp {
             let (claimed, _) = self.claimed_and_targets(layout_fingerprint(&self.layout).0);
             let all_items = &self.items;
             let fences = &mut self.layout.fences;
-            // The look as it was when the window opened, to tell whether Esc would throw changes away.
-            let before_look: Option<serde_json::Value> = self.personalize_before.as_ref().and_then(|f| serde_json::to_value(crate::model::LookPreset::from_fence("", f).look).ok());
+            // The box and the saved looks as they were when the window opened, to tell whether Esc would
+            // throw changes away.
+            let before_box = self.personalize_before.as_ref();
+            let before_looks = self.personalize_before_looks.as_ref().and_then(|b| serde_json::to_value(b).ok());
             let presets = &mut self.layout.look_presets;
             let settings = &mut self.layout.settings;
             let actions = &mut self.actions;
@@ -853,7 +901,8 @@ impl DeskApp {
                 let now = pctx.input(|i| i.time);
                 let armed = pctx.data(|d| d.get_temp::<f64>(armed_id)).is_some_and(|t| now - t < ESC_ASK_SECS);
                 if pctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-                    let changed = fences.iter().find(|f| f.id == id).and_then(|f| serde_json::to_value(crate::model::LookPreset::from_fence("", f).look).ok()) != before_look;
+                    let changed = fences.iter().find(|f| f.id == id).zip(before_box).is_some_and(|(f, b)| cancel_would_change(f, b, touched))
+                        || serde_json::to_value((&*presets, &settings.default_look, &settings.default_look_name)).ok() != before_looks;
                     if changed && !armed {
                         pctx.data_mut(|d| d.insert_temp(armed_id, now));
                         pctx.request_repaint_after(std::time::Duration::from_secs_f64(ESC_ASK_SECS + 0.2));
@@ -922,8 +971,10 @@ impl DeskApp {
                                 ui.spacing_mut().item_spacing.y = 8.0;
                                 let was = wc.data.clone();
                                 crate::widgets::set_current_box(ui.ctx(), fence.id);
-                                dirty |= (kind.make)().settings(ui, &mut wc.data);
-                                if wc.data != was {
+                                let edited = (kind.make)().settings(ui, &mut wc.data);
+                                dirty |= edited;
+                                // (Only what the person changed: some settings also write their defaults.)
+                                if edited && wc.data != was {
                                     if let (Some(a), Some(b)) = (was.as_object(), wc.data.as_object()) {
                                         touched.extend(a.keys().chain(b.keys()).filter(|k| a.get(*k) != b.get(*k)).cloned());
                                     }
@@ -1042,38 +1093,12 @@ impl DeskApp {
                 hosts.apply(PERSONALIZE_PANEL, &ViewportCommand::Focus);
             }
             if cancel {
-                // Put the box back as it was, keeping what isn't edited here (its icons, tabs,
-                // place, and whether it is rolled up).
-                if let (Some(before), Some(f)) = (self.personalize_before.clone(), self.layout.fences.iter_mut().find(|f| f.id == id)) {
-                    let (tabs, sel_tab, expanded, rect, page) = (std::mem::take(&mut f.tabs), f.sel_tab, f.expanded, f.rect, f.page);
-                    let data_now = f.widget.as_ref().map(|w| w.data.clone());
-                    let size_changed = (before.rect[2] - rect[2]).abs() > 0.5 || (before.rect[3] - rect[3]).abs() > 0.5;
-                    *f = before;
-                    f.tabs = tabs;
-                    f.sel_tab = sel_tab;
-                    f.expanded = expanded;
-                    f.page = page;
-                    // A widget keeps what was typed or ticked in it meanwhile; only the settings
-                    // changed in this window go back.
-                    if let (Some(w), Some(mut now)) = (f.widget.as_mut(), data_now) {
-                        if let (Some(o), Some(old)) = (now.as_object_mut(), w.data.as_object()) {
-                            for k in &self.personalize_touched {
-                                match old.get(k) {
-                                    Some(v) => {
-                                        o.insert(k.clone(), v.clone());
-                                    }
-                                    None => {
-                                        o.remove(k);
-                                    }
-                                }
-                            }
-                            w.data = now;
-                        }
-                    }
-                    // Keep where the box is, but undo a size a widget look asked for.
-                    f.rect[0] = rect[0];
-                    f.rect[1] = rect[1];
-                    resize |= size_changed;
+                // Put the box back as it was (see `cancelled_box`).
+                if let (Some(before), Some(f)) = (self.personalize_before.as_ref(), self.layout.fences.iter_mut().find(|f| f.id == id)) {
+                    let back = cancelled_box(f, before, &self.personalize_touched);
+                    // Undo a size a widget look asked for.
+                    resize |= back.rect != f.rect;
+                    *f = back;
                     dirty = true;
                 }
                 // The saved looks and the default look go back too (a look saved, deleted, renamed or made
@@ -1107,6 +1132,37 @@ impl DeskApp {
 /// Height of a normal button in this ui, so a text field next to buttons can match it.
 fn button_height(ui: &egui::Ui) -> f32 {
     (ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y).max(ui.spacing().interact_size.y)
+}
+
+#[cfg(test)]
+mod cancel_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn widget_box() -> Fence {
+        Fence { widget: Some(WidgetConfig { kind: "timer".into(), data: json!({ "len": 5, "end": 0 }) }), ..Fence::default() }
+    }
+
+    #[test]
+    fn what_cancel_would_undo_counts_as_a_change() {
+        let before = widget_box();
+        let none = HashSet::new();
+        assert!(!cancel_would_change(&before, &before, &none));
+        // The box moved, rolled up, and its timer started by itself: Cancel keeps all that.
+        let mut now = before.clone();
+        now.rect[0] += 40.0;
+        now.expanded = !now.expanded;
+        now.widget.as_mut().unwrap().data["end"] = json!(12345);
+        assert!(!cancel_would_change(&now, &before, &none));
+        // A setting changed in the window.
+        now.widget.as_mut().unwrap().data["len"] = json!(10);
+        let touched: HashSet<String> = ["len".to_string()].into();
+        assert!(cancel_would_change(&now, &before, &touched));
+        assert_eq!(cancelled_box(&now, &before, &touched).widget.unwrap().data, json!({ "len": 5, "end": 12345 }));
+        // The look, or the size.
+        assert!(cancel_would_change(&Fence { alpha: before.alpha.wrapping_add(1), ..before.clone() }, &before, &none));
+        assert!(cancel_would_change(&Fence { rect: [0.0, 0.0, 999.0, 999.0], ..before.clone() }, &before, &none));
+    }
 }
 
 #[cfg(test)]

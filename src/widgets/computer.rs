@@ -6,6 +6,8 @@ use super::sysmon::level_color_base;
 
 #[derive(Clone, Default)]
 struct LaptopInfo {
+    /// The first reading of the slower values has arrived (until then they are only blanks).
+    read: bool,
     /// Battery: percent, charging (plugged in), minutes left (if Windows knows). None = no battery.
     battery: Option<(u8, bool, Option<u32>)>,
     /// Connection: Some((wired, link speed in bit/s)) when a network adapter is connected, None = not connected.
@@ -214,7 +216,9 @@ fn laptop_now() -> LaptopInfo {
             *g = Some((std::time::Instant::now(), info));
         }
     });
+    let read = current.is_some();
     let mut info = current.map(|(_, i)| i).unwrap_or_default();
+    info.read = read;
     info.battery = read_battery();
     info
 }
@@ -233,10 +237,15 @@ fn status_line(ui: &mut Ui, icon: char, text: &str, detail: &str, color: Color32
     });
 }
 
+/// The room of a line not read yet, so the lines below don't move when it arrives.
+fn blank_line(ui: &mut Ui, sc: f32) {
+    ui.horizontal(|ui| ui.allocate_exact_size(egui::vec2(24.0 * sc, 22.0 * sc), Sense::hover()));
+}
+
 pub(super) struct Laptop;
 
 /// The Computer widget's lines that can be turned on or off: data key, label, shown by default.
-const COMPUTER_LINES: [(&str, &str, bool); 15] = [
+pub(super) const COMPUTER_LINES: [(&str, &str, bool); 15] = [
     ("show_name", "Computer name", true),
     ("show_user", "Signed-in user", false),
     ("show_uptime", "Time since Windows started", true),
@@ -382,7 +391,9 @@ impl DeskWidget for Laptop {
             let color = if h < 60 { Color32::from_rgb(255, 180, 80) } else { blue };
             status_line(ui, '\u{E83F}', t("Battery health"), &format!("{h} %"), color, sc);
         }
-        if on("show_network") {
+        if on("show_network") && !info.read {
+            blank_line(ui, sc);
+        } else if on("show_network") {
             match info.connection {
                 Some((true, speed)) => status_line(ui, '\u{E839}', t("Wired network"), &link_speed_text(speed), blue, sc),
                 Some((false, speed)) => status_line(ui, '\u{E701}', t("Wi-Fi"), &link_speed_text(speed), blue, sc),
@@ -406,7 +417,9 @@ impl DeskWidget for Laptop {
         // Each device once: one that reports its battery shows with it (below), the others as
         // "connected" here.
         let batteries_shown = on("show_bt_batteries") && !info.bt_batteries.is_empty();
-        if on("show_bluetooth") {
+        if on("show_bluetooth") && !info.read {
+            blank_line(ui, sc);
+        } else if on("show_bluetooth") {
             let without_battery: Vec<&String> = match &info.bluetooth {
                 Some((true, names)) => names.iter().filter(|n| !on("show_bt_batteries") || !info.bt_batteries.iter().any(|(b, _)| b == *n)).collect(),
                 _ => Vec::new(),
@@ -429,8 +442,9 @@ impl DeskWidget for Laptop {
                 status_line(ui, bt_device_icon(name), name, &format!("{pct} %"), color, sc);
             }
         }
-        // (The time since start changes by the minute; the rest is read every 30 s.)
-        WidgetOutput { changed: false, repaint_after: Some(Duration::from_secs(5)) }
+        // (The time since start changes by the minute; the rest is read every 30 s. The first
+        // reading is looked for sooner.)
+        WidgetOutput { changed: false, repaint_after: Some(Duration::from_secs(if info.read { 5 } else { 1 })) }
     }
 
     fn has_settings(&self) -> bool {

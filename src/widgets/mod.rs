@@ -310,6 +310,12 @@ fn arrow_button(ui: &mut Ui, glyph: &str, sc: f32) -> bool {
     ui.add(egui::Button::new(egui::RichText::new(glyph).size(20.0 * sc).color(crate::ink::strong())).frame(false)).clicked()
 }
 
+/// The Computer widget's line labels (for the translation test).
+#[cfg(test)]
+pub(crate) fn computer_line_labels() -> Vec<&'static str> {
+    computer::COMPUTER_LINES.iter().map(|l| l.1).collect()
+}
+
 #[cfg(test)]
 mod netinfo_probe {
     /// Prints this PC's connection as the widgets would show it. Run by hand.

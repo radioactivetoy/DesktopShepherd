@@ -40,6 +40,10 @@ mod settings_pages;
 mod style;
 mod toasts;
 mod ui_kit;
+#[cfg(test)]
+pub(crate) fn colour_names() -> Vec<&'static str> {
+    personalize::colour_names()
+}
 
 /// Ids of the program's own panel windows (box ids are small numbers, so these count down from the top).
 #[allow(dead_code)]
@@ -1239,6 +1243,8 @@ pub enum MenuPage {
     MoveToTabs(u64),
     Pages,
     Shortcut,
+    /// The widgets to create (under "New").
+    Widgets,
     /// Sound output devices (media boxes).
     Output,
 }
@@ -1252,6 +1258,10 @@ pub struct OpenMenu {
     frames: u32,
     was_focused: bool,
     rounded: bool,
+    /// Its contents don't fit on the screen: it scrolls.
+    tall: bool,
+    /// The page drawn last, to start a new one at its top.
+    shown_page: MenuPage,
 }
 
 impl OpenMenu {
@@ -1260,7 +1270,7 @@ impl OpenMenu {
 
     /// A menu for `target` on its main page, opened at `at` (screen points) with a first `size`.
     fn new(target: MenuTarget, at: Pos2, size: Vec2) -> Self {
-        OpenMenu { target, page: MenuPage::Main, at, size, frames: 0, was_focused: false, rounded: false }
+        OpenMenu { target, page: MenuPage::Main, at, size, frames: 0, was_focused: false, rounded: false, tall: false, shown_page: MenuPage::Main }
     }
 }
 

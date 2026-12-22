@@ -231,7 +231,88 @@ pub(super) fn bind_to_monitor(f: &mut Fence, monitors: &[desktop::Monitor]) {
     f.monitor_offset = [f.rect[0] - m.rect.min.x, f.rect[1] - m.rect.min.y];
 }
 
+/// Where to put a box nobody can get hold of: None when enough of its title bar (the whole box
+/// when rolled up) shows inside one of the `work` areas, else its rectangle moved, and shrunk if
+/// need be, into `main`. "Enough" is 40 x 20 points along and across the bar, or all of the bar
+/// where it is thinner than that.
+fn lost_box_place(f: &Fence, work: &[Rect], main: Rect) -> Option<[f32; 4]> {
+    let [x, y, w, h] = f.rect;
+    let shown_h = if f.expanded { h } else { ROLLED_HEIGHT };
+    let bar = fv::areas(f, Rect::from_min_size(Pos2::new(x, y), Vec2::new(w, shown_h)), 1, 1.0).title;
+    let (need_w, need_h) = if bar.width() >= bar.height() { (40.0, 20.0) } else { (20.0, 40.0) };
+    let (need_w, need_h) = (f32::min(need_w, bar.width()), f32::min(need_h, bar.height()));
+    let reachable = work.iter().any(|a| {
+        let seen = a.intersect(bar);
+        seen.width() >= need_w && seen.height() >= need_h
+    });
+    if reachable {
+        return None;
+    }
+    let (w, h) = (w.min(main.width()), h.min(main.height()));
+    let shown_h = if f.expanded { h } else { ROLLED_HEIGHT };
+    Some([x.clamp(main.min.x, (main.max.x - w).max(main.min.x)), y.clamp(main.min.y, (main.max.y - shown_h).max(main.min.y)), w, h])
+}
+
+#[cfg(test)]
+mod lost_box_tests {
+    use super::*;
+
+    /// Main screen 1000 x 600 (40 of it taskbar), a second one to its left and higher up.
+    fn work() -> [Rect; 2] {
+        [Rect::from_min_max(Pos2::ZERO, Pos2::new(1000.0, 560.0)), Rect::from_min_max(Pos2::new(-800.0, -200.0), Pos2::new(0.0, 300.0))]
+    }
+
+    fn place(x: f32, y: f32, title_pos: TitlePos) -> Option<[f32; 4]> {
+        let f = Fence { rect: [x, y, 300.0, 200.0], title_pos, ..Fence::default() };
+        lost_box_place(&f, &work(), work()[0])
+    }
+
+    #[test]
+    fn a_box_on_the_second_monitor_stays() {
+        assert_eq!(place(-700.0, -150.0, TitlePos::Top), None);
+    }
+
+    #[test]
+    fn a_box_half_off_but_still_reachable_stays() {
+        assert_eq!(place(850.0, 100.0, TitlePos::Top), None);
+        assert_eq!(place(100.0, 500.0, TitlePos::Left), None);
+    }
+
+    #[test]
+    fn a_lost_box_comes_to_the_main_screen() {
+        assert_eq!(place(3000.0, 100.0, TitlePos::Top), Some([700.0, 100.0, 300.0, 200.0]));
+        // The box shows, but its title bar is above the screen.
+        assert_eq!(place(100.0, -30.0, TitlePos::Top), Some([100.0, 0.0, 300.0, 200.0]));
+        // A title bar on the left that is off the screen.
+        assert_eq!(place(-1100.0, 0.0, TitlePos::Left), Some([0.0, 0.0, 300.0, 200.0]));
+    }
+}
+
 impl DeskApp {
+    /// "Bring every box back on screen": moves only the boxes that can't be reached on any
+    /// connected monitor, on every page. A box hidden because its monitor isn't connected waits
+    /// for it where it is.
+    pub(super) fn bring_lost_boxes_back(&mut self, monitors: &[desktop::Monitor]) {
+        let scale = desktop::system_scale();
+        let work: Vec<Rect> = monitors.iter().map(|m| desktop::work_area_at(m.rect.center(), scale)).collect();
+        let Some(main) = monitors.iter().position(|m| m.primary).and_then(|i| work.get(i)).or(work.first()).copied() else { return };
+        let mut moved = Vec::new();
+        for f in self.layout.fences.iter_mut().filter(|f| !self.monitor_away.contains(&f.id)) {
+            if let Some(rect) = lost_box_place(f, &work, main) {
+                f.rect = rect;
+                // Its new monitor and place there, or the next display change would undo the move.
+                bind_to_monitor(f, monitors);
+                moved.push(f.id);
+            }
+        }
+        if !moved.is_empty() {
+            for id in moved {
+                self.place_box(id);
+            }
+            self.mark_dirty();
+        }
+    }
+
     pub(super) fn bind_unassigned(&mut self) {
         let mut changed = false;
         for f in self.layout.fences.iter_mut().filter(|f| f.monitor_name.is_empty()) {

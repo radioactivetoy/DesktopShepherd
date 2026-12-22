@@ -50,7 +50,8 @@ fn check(ui: &mut egui::Ui, on: bool, text: &str) -> bool {
 
 fn back(ui: &mut egui::Ui, page: &mut MenuPage, title: &str) {
     if row(ui, icon::BACK, title, None, true).clicked() {
-        *page = MenuPage::Main;
+        // Every page hangs from the main one, except the widget list, which is under "New".
+        *page = if *page == MenuPage::Widgets { MenuPage::New } else { MenuPage::Main };
     }
     sep(ui);
 }
@@ -704,15 +705,22 @@ fn fence_menu(ui: &mut egui::Ui, fence: &mut Fence, st: &mut UiState, page: &mut
                 close = true;
             }
             sep(ui);
-            for k in widgets::REGISTRY {
-                if row(ui, k.icon, &tf("{} widget", &[&t(k.label)]), None, true).clicked() {
-                    actions.push(Act::NewWidget(k.id));
-                    close = true;
-                }
+            if sub(ui, '\u{E71D}', t("Widgets")) {
+                *page = MenuPage::Widgets;
             }
             // Created next to where the menu was opened.
             if actions.len() > before {
                 st.new_place = Some((NewPlace::At(st.menu_at), Instant::now()));
+            }
+        }
+        MenuPage::Widgets => {
+            back(ui, page, t("Widgets"));
+            for k in widgets::REGISTRY {
+                if row(ui, k.icon, t(k.label), None, true).clicked() {
+                    actions.push(Act::NewWidget(k.id));
+                    st.new_place = Some((NewPlace::At(st.menu_at), Instant::now()));
+                    close = true;
+                }
             }
         }
         MenuPage::MoveTo | MenuPage::MoveToTabs(_) => *page = MenuPage::Main,
@@ -841,6 +849,9 @@ impl DeskApp {
         // Keep the menu inside the screen: open upward/leftward near the edges. (Menu points
         // are box points: pixels / the display scale.)
         let work = desktop::work_area_at(m.at, desktop::system_scale());
+        // Never taller than the screen it opens on: the rest scrolls.
+        let max_h = work.height() - 8.0;
+        m.size.y = m.size.y.min(max_h);
         let mut pos = m.at + Vec2::new(2.0, 2.0);
         if pos.x + m.size.x > work.max.x {
             pos.x = (m.at.x - m.size.x).max(work.min.x);
@@ -859,7 +870,7 @@ impl DeskApp {
             let rect_px = [(pos.x * s).round() as i32, (pos.y * s).round() as i32, (m.size.x * s).round() as i32, (m.size.y * s).round() as i32];
             let force = self.panel_force;
             hosts.panel(MENU_PANEL, crate::host::PanelKind::Menu, "DesktopShepherd menu", rect_px, true, force, |pctx| {
-                self.menu_body(pctx, &mut m, targets, &root_ctx, &mut close, &mut dirty, &mut measured);
+                self.menu_body(pctx, &mut m, targets, &root_ctx, max_h, &mut close, &mut dirty, &mut measured);
             });
             if !m.rounded && m.frames >= 2 {
                 m.rounded = hosts.panel_hwnd(MENU_PANEL).map(|h| desktop::round_window(h, 8.0)).unwrap_or(false) || m.frames > 30;
@@ -889,6 +900,7 @@ impl DeskApp {
         m: &mut OpenMenu,
         targets: &[(u64, String, Vec<String>)],
         root_ctx: &egui::Context,
+        max_h: f32,
         close: &mut bool,
         dirty: &mut bool,
         measured: &mut Vec2,
@@ -912,44 +924,84 @@ impl DeskApp {
                 .inner_margin(egui::Margin::same(5));
             egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                ui.set_width(m.size.x - 12.0);
-                let top = ui.cursor().min.y;
-                self.ui.menu_at = m.at;
-                match m.target.clone() {
-                    MenuTarget::Create => {
-                        *close |= create_menu(ui, &mut self.actions);
-                    }
-                    MenuTarget::Fence(id) => {
-                        let Layout { fences, .. } = &mut self.layout;
-                        if let Some(f) = fences.iter_mut().find(|f| f.id == id) {
-                            let (d, c) = fence_menu(ui, f, &mut self.ui, &mut m.page, &mut self.actions, root_ctx);
-                            *dirty |= d;
-                            *close |= c;
-                        } else {
-                            *close = true;
-                        }
-                    }
-                    MenuTarget::Tab(id, t) => {
-                        if let Some(f) = self.layout.fences.iter_mut().find(|f| f.id == id) {
-                            let (d, c) = tab_menu(ui, f, t, &mut self.ui);
-                            *dirty |= d;
-                            *close |= c;
-                        } else {
-                            *close = true;
-                        }
-                    }
-                    MenuTarget::Item(id, path) => {
-                        let from_auto = self.layout.fences.iter().find(|f| f.id == id).map(|f| f.auto_sort).unwrap_or(false);
-                        if let Some(it) = self.items.get(&path.to_lowercase()).cloned() {
-                            *close |= item_menu(ui, id, from_auto, &it, targets, &mut m.page, &mut self.actions);
-                        } else {
-                            *close = true;
-                        }
-                    }
+                // A menu that fits looks as ever; one that doesn't gets a scroll bar that stays
+                // in sight, so it's clear there is more below.
+                let tall = m.tall;
+                if tall {
+                    ui.spacing_mut().scroll = egui::style::ScrollStyle::thin();
                 }
-                let h = ui.cursor().min.y - top + 12.0;
-                *measured = Vec2::new(m.size.x, h.max(40.0));
+                let bar = if tall { egui::scroll_area::ScrollBarVisibility::AlwaysVisible } else { egui::scroll_area::ScrollBarVisibility::AlwaysHidden };
+                let mut area = ScrollArea::vertical().auto_shrink([false, false]).drag_to_scroll(false).scroll_bar_visibility(bar);
+                // A new page starts at its top.
+                if m.shown_page != m.page {
+                    area = area.vertical_scroll_offset(0.0);
+                    m.shown_page = m.page;
+                }
+                let h = area.show(ui, |ui| {
+                    ui.set_width(m.size.x - 12.0 - if tall { ui.spacing().scroll.allocated_width() } else { 0.0 });
+                    let top = ui.cursor().min.y;
+                    self.ui.menu_at = m.at;
+                    match m.target.clone() {
+                        MenuTarget::Create => {
+                            *close |= create_menu(ui, &mut self.actions);
+                        }
+                        MenuTarget::Fence(id) => {
+                            let Layout { fences, .. } = &mut self.layout;
+                            if let Some(f) = fences.iter_mut().find(|f| f.id == id) {
+                                let (d, c) = fence_menu(ui, f, &mut self.ui, &mut m.page, &mut self.actions, root_ctx);
+                                *dirty |= d;
+                                *close |= c;
+                            } else {
+                                *close = true;
+                            }
+                        }
+                        MenuTarget::Tab(id, t) => {
+                            if let Some(f) = self.layout.fences.iter_mut().find(|f| f.id == id) {
+                                let (d, c) = tab_menu(ui, f, t, &mut self.ui);
+                                *dirty |= d;
+                                *close |= c;
+                            } else {
+                                *close = true;
+                            }
+                        }
+                        MenuTarget::Item(id, path) => {
+                            let from_auto = self.layout.fences.iter().find(|f| f.id == id).map(|f| f.auto_sort).unwrap_or(false);
+                            if let Some(it) = self.items.get(&path.to_lowercase()).cloned() {
+                                *close |= item_menu(ui, id, from_auto, &it, targets, &mut m.page, &mut self.actions);
+                            } else {
+                                *close = true;
+                            }
+                        }
+                    }
+                    ui.cursor().min.y - top + 12.0
+                }).inner;
+                let (height, tall_now) = menu_height(h, max_h);
+                if tall_now != m.tall {
+                    m.tall = tall_now;
+                    ctx.request_repaint();
+                }
+                *measured = Vec2::new(m.size.x, height);
             });
         }
+    }
+}
+
+/// The menu window's height for contents `content` points tall on a screen with room for
+/// `max`, and whether the contents have to scroll.
+fn menu_height(content: f32, max: f32) -> (f32, bool) {
+    let want = content.max(40.0);
+    (want.min(max), want > max)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn menu_scrolls_only_when_taller_than_the_screen() {
+        assert_eq!(menu_height(300.0, 700.0), (300.0, false));
+        assert_eq!(menu_height(700.0, 700.0), (700.0, false));
+        assert_eq!(menu_height(930.0, 700.0), (700.0, true));
+        assert_eq!(menu_height(10.0, 700.0), (40.0, false));
     }
 }
