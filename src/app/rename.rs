@@ -160,6 +160,11 @@ impl DeskApp {
             self.repoint_item(&now, &back, same);
             self.mark_dirty();
         }
+        #[cfg(windows)]
+        if crate::fileops::take_redo_refused() {
+            self.note = Some((t("Couldn't redo: the files have changed since.").to_string(), Instant::now()));
+            self.redraw_all = true;
+        }
     }
 
     /// Renames the file, keeping a hidden extension, and updates every box that holds it.

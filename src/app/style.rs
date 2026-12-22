@@ -146,6 +146,7 @@ pub(super) mod icon {
     pub const COPY: char = '\u{E8C8}';
     pub const PASTE: char = '\u{E77F}';
     pub const UNDO: char = '\u{E7A7}';
+    pub const REDO: char = '\u{E7A6}';
     pub const MOVE: char = '\u{E8DE}';
     pub const REMOVE: char = '\u{E711}';
     pub const TAB: char = '\u{E8A9}';

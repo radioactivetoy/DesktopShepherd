@@ -136,6 +136,7 @@ impl DeskApp {
                     TypedCmd::Paste => self.paste_files(None, false),
                     // Ctrl+Z: undo the last file operation done in the boxes, like on the desktop.
                     TypedCmd::Undo => self.undo_last(),
+                    TypedCmd::Redo => self.redo_last(),
                     // Letters typed before the search window has the keyboard still count.
                     TypedCmd::Search(c) => match self.search.as_mut() {
                         Some(s) => s.query.push(c),

@@ -67,6 +67,7 @@ pub(super) enum TypedCmd {
     Cut,
     Paste,
     Undo,
+    Redo,
     /// A letter or digit typed with no modifier, in "open search" mode.
     Search(char),
     /// A letter or digit typed with no modifier, in "type to jump" mode.
@@ -94,6 +95,7 @@ pub(super) fn typed_command(mods: u32, vk: u32, mode: u8) -> TypedCmd {
         (2, 0x58) => TypedCmd::Cut,
         (2, 0x56) => TypedCmd::Paste,
         (2, 0x5A) => TypedCmd::Undo,
+        (2, 0x59) => TypedCmd::Redo,
         (0, _) => {
             if let Some(c) = char::from_u32(vk).map(|c| c.to_ascii_lowercase()).filter(|c| c.is_ascii_alphanumeric()) {
                 if mode == 2 {
@@ -469,6 +471,7 @@ mod tests {
         assert_eq!(t(2, 0x58), Cut);
         assert_eq!(t(2, 0x56), Paste);
         assert_eq!(t(2, 0x5A), Undo);
+        assert_eq!(t(2, 0x59), Redo);
         // Bits above Alt/Ctrl/Shift are ignored.
         assert_eq!(t(0x8 | 2, 0x56), Paste);
         // Other modified keys do nothing.

@@ -153,6 +153,8 @@ enum Act {
     Browse { id: u64, to: Option<String> },
     /// Undo the last file operation (Ctrl+Z, box menu > Undo).
     Undo,
+    /// Do again what Undo reversed (Ctrl+Y, box menu > Redo).
+    Redo,
     MoveToNewFence { path: String },
     NewFence { auto: bool },
     NewWidget(&'static str),
@@ -1075,6 +1077,7 @@ impl DeskApp {
                 Act::PasteHere { into, shortcut } => self.paste_files(Some(into), shortcut),
                 Act::Browse { id, to } => self.act_browse(id, to),
                 Act::Undo => self.undo_last(),
+                Act::Redo => self.redo_last(),
                 Act::RecycleFiles(paths) => self.act_recycle(paths),
                 Act::OpenWith { program, paths } => self.act_open_with(program, paths),
                 Act::PrepareMenu { from, path } => self.act_prepare_menu(from, path),

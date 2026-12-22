@@ -359,6 +359,11 @@ fn fence_menu(ui: &mut egui::Ui, nav: &mut MenuNav, fence: &mut Fence, st: &mut 
                         actions.push(Act::Undo);
                         close = true;
                     }
+                    // Only right after an Undo: the everyday menu stays short.
+                    if crate::fileops::can_redo() && row_detail(ui, nav, icon::REDO, t("Redo"), None, t("Ctrl+Y"), true).on_hover_text(t("Ctrl+Y on the desktop")).clicked() {
+                        actions.push(Act::Redo);
+                        close = true;
+                    }
                 }
             } else if fence.widget.as_ref().is_some_and(|w| w.kind == "media") {
                 sep(ui);

@@ -140,6 +140,18 @@ impl DeskApp {
         }
     }
 
+    /// Does again what the last Undo reversed (Ctrl+Y), if nothing has changed since.
+    pub(super) fn redo_last(&mut self) {
+        #[cfg(windows)]
+        {
+            let wake = self.scan_wake.clone();
+            crate::fileops::redo_last(move || {
+                let _ = wake.send(());
+                crate::runloop::wake_after(Duration::ZERO);
+            });
+        }
+    }
+
     /// New folder / text document in box `in_box` (0 = the box under the mouse, else the box of
     /// the selected icon, else the default box): made on the desktop (or in a folder box's folder) with a free name, put in
     /// the box, and its name edited straight away, like "New" on the desktop.
