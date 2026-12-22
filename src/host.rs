@@ -275,6 +275,7 @@ fn key_of(vk: u32) -> Option<egui::Key> {
         0x43 => Key::C,
         0x56 => Key::V,
         0x58 => Key::X,
+        0x59 => Key::Y,
         0x5A => Key::Z,
         _ => return None,
     };
@@ -297,7 +298,7 @@ fn next_glass_try(failed: bool, tries: u8, now: std::time::Instant) -> (u8, Opti
 /// A letter key pressed with Ctrl+Alt (what AltGr sends).
 fn is_altgr_letter(key: egui::Key, mods: egui::Modifiers) -> bool {
     use egui::Key;
-    mods.ctrl && mods.alt && matches!(key, Key::A | Key::C | Key::V | Key::X | Key::Z)
+    mods.ctrl && mods.alt && matches!(key, Key::A | Key::C | Key::V | Key::X | Key::Y | Key::Z)
 }
 
 fn ppp_of(h: HWND) -> f32 {
@@ -1644,7 +1645,7 @@ mod tests {
     #[test]
     fn altgr_letters_are_not_shortcuts() {
         let mods = |ctrl, alt| egui::Modifiers { ctrl, alt, command: ctrl, ..Default::default() };
-        for key in [egui::Key::A, egui::Key::C, egui::Key::V, egui::Key::X, egui::Key::Z] {
+        for key in [egui::Key::A, egui::Key::C, egui::Key::V, egui::Key::X, egui::Key::Y, egui::Key::Z] {
             assert!(is_altgr_letter(key, mods(true, true)));
             assert!(!is_altgr_letter(key, mods(true, false)));
         }

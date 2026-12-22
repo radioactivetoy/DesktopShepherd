@@ -233,7 +233,7 @@ pub(super) enum PTab {
 
 /// The Looks page of the Personalize window: pick a built-in or saved look for this box, save the current one under a
 /// name, delete one of the person's own. Returns true if the box's look changed or presets changed.
-fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::model::LookPreset>, actions: &mut Vec<Act>, settings: &mut crate::model::Settings, ask_all: &mut bool) -> bool {
+fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::model::LookPreset>, actions: &mut Vec<Act>, settings: &mut crate::model::Settings, ask_all: &mut bool, loaded: &mut Option<String>) -> bool {
     use crate::model::{builtin_look_presets, LookPreset, MAX_LOOK_PRESETS};
     let mut dirty = false;
     let builtin = builtin_look_presets();
@@ -258,6 +258,12 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
     }
     if sel.map(|s| s >= builtin.len() + presets.len()).unwrap_or(false) {
         sel = None;
+    }
+    // A look just loaded from a file is the one picked.
+    if let Some(k) = loaded.take().and_then(|n| presets.iter().position(|p| p.name == n)) {
+        sel = Some(builtin.len() + k);
+        base = sel;
+        ui.data_mut(|d| d.insert_temp(custom_id, false));
     }
     fn entry_name(presets: &[crate::model::LookPreset], i: usize) -> String {
         match crate::model::BUILTIN_LOOK_NAMES.get(i) {
@@ -434,6 +440,15 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
             *ask_all = !*ask_all;
         }
     });
+    ui.horizontal_wrapped(|ui| {
+        let free = !super::lookfile::picking();
+        if ui.add_enabled(free, egui::Button::new(t("Save look to a file…"))).clicked() {
+            super::lookfile::start_save(fence);
+        }
+        if ui.add_enabled(free, egui::Button::new(t("Load a look from a file…"))).clicked() {
+            super::lookfile::start_load(fence.id);
+        }
+    });
     }
     if saving {
         ui.horizontal_wrapped(|ui| {
@@ -582,7 +597,7 @@ fn more_card(ui: &mut egui::Ui, listed: &str, more: &mut More, add: impl FnOnce(
 /// The options of each page that has a "Reset this page", by their names in the saved layout: the
 /// ones always shown, and the ones under "More options". Every option of a look is on exactly one
 /// page or in `NOT_ON_A_PAGE` (a test checks it).
-const PAGE_FIELDS: &[(PTab, &[&str], &[&str])] = &[
+pub(super) const PAGE_FIELDS: &[(PTab, &[&str], &[&str])] = &[
     (PTab::Colour, &["color", "alpha", "wallpaper_tint", "blur", "frost", "frost_blur", "frost_colour", "bg_image", "bg_dim", "bg_blur"], &["blur_bright", "blur_gray", "gradient", "texture", "texture_strength"]),
     (
         PTab::Shape,
@@ -1522,6 +1537,7 @@ impl DeskApp {
             let touched = &mut self.personalize_touched;
             let before_all = &self.personalize_before_all;
             let ask_all = &mut self.personalize_ask_all;
+            let loaded_look = &mut self.loaded_look;
             let more_open = &mut self.personalize_more;
             hosts.panel(PERSONALIZE_PANEL, crate::host::PanelKind::Settings, "Personalize", rect_px, false, force, |pctx| {
                 // The window's close button keeps the changes (like Done); Esc cancels them.
@@ -1631,7 +1647,7 @@ impl DeskApp {
                             (PTab::Looks, _, _) => {
                                 page_head(ui, t("Looks"), Some(t("Click a look to try it on this box.")));
                                 ui.spacing_mut().item_spacing.y = 8.0;
-                                dirty |= presets_row(ui, fence, presets, actions, settings, ask_all);
+                                dirty |= presets_row(ui, fence, presets, actions, settings, ask_all, loaded_look);
                             }
                             (PTab::Kinds, _, _) if kind_tab_ok => {
                                 ui.spacing_mut().item_spacing.y = 8.0;
@@ -1781,6 +1797,7 @@ impl DeskApp {
             if close {
                 hosts.close_panel(PERSONALIZE_PANEL);
                 self.personalize = None;
+                self.loaded_look = None;
                 self.personalize_before = None;
                 self.personalize_before_looks = None;
                 self.personalize_before_all.clear();

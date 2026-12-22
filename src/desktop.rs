@@ -2325,9 +2325,14 @@ pub fn set_desktop_menu(on: bool) {
 /// Windows' file picker for a layout file: Save (`save` = true, suggesting `name`) or Open.
 /// Call from a helper thread: it waits for the person.
 pub fn pick_file(save: bool, title: &str, name: &str) -> Option<String> {
+    pick_file_of(save, title, name, crate::i18n::t("DesktopShepherd layout (*.json)"), "*.json", "json")
+}
+
+/// `pick_file` for another kind of file: what it is called, its pattern ("*.json") and extension.
+pub fn pick_file_of(save: bool, title: &str, name: &str, kind: &str, pattern: &str, extension: &str) -> Option<String> {
     #[cfg(windows)]
     unsafe {
-        use windows::core::{w, HSTRING};
+        use windows::core::HSTRING;
         use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
         use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
         use windows::Win32::UI::Shell::{FileOpenDialog, FileSaveDialog, IFileDialog, IFileOpenDialog, IFileSaveDialog, SIGDN_FILESYSPATH};
@@ -2339,10 +2344,10 @@ pub fn pick_file(save: bool, title: &str, name: &str) -> Option<String> {
             CoCreateInstance::<_, IFileOpenDialog>(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?.cast().ok()?
         };
         let _ = dlg.SetTitle(&HSTRING::from(title));
-        let type_name = HSTRING::from(crate::i18n::t("DesktopShepherd layout (*.json)"));
-        let types = [COMDLG_FILTERSPEC { pszName: windows::core::PCWSTR(type_name.as_ptr()), pszSpec: w!("*.json") }];
+        let (type_name, spec) = (HSTRING::from(kind), HSTRING::from(pattern));
+        let types = [COMDLG_FILTERSPEC { pszName: windows::core::PCWSTR(type_name.as_ptr()), pszSpec: windows::core::PCWSTR(spec.as_ptr()) }];
         let _ = dlg.SetFileTypes(&types);
-        let _ = dlg.SetDefaultExtension(w!("json"));
+        let _ = dlg.SetDefaultExtension(&HSTRING::from(extension));
         if !name.is_empty() {
             let _ = dlg.SetFileName(&HSTRING::from(name));
         }
@@ -2355,7 +2360,7 @@ pub fn pick_file(save: bool, title: &str, name: &str) -> Option<String> {
     }
     #[cfg(not(windows))]
     {
-        let _ = (save, title, name);
+        let _ = (save, title, name, kind, pattern, extension);
         None
     }
 }

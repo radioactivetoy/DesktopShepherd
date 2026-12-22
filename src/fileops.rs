@@ -17,6 +17,9 @@ const FO_COPY: u32 = 2;
 const FO_DELETE: u32 = 3;
 const FOF_ALLOWUNDO: u16 = 0x40;
 const FOF_RENAMEONCOLLISION: u16 = 0x08;
+/// Ask before deleting for good what can't go to the Recycle Bin.
+const FOF_WANTNUKEWARNING: u16 = 0x4000;
+const FOF_MULTIDESTFILES: u16 = 0x1;
 
 /// Paths as one double-zero-terminated wide string (what Windows' file operation expects).
 fn multi_sz(paths: &[String]) -> Vec<u16> {
@@ -452,20 +455,99 @@ pub fn take_undone() -> Vec<(String, String)> {
     UNDONE.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default()
 }
 
-/// The operations Ctrl+Z can still reverse, newest last (at most 30).
-static UNDO: std::sync::Mutex<Vec<Undo>> = std::sync::Mutex::new(Vec::new());
+/// What a file or folder looked like (folder or not, size, last change), to tell that nothing has
+/// touched it since.
+type Stamp = (bool, u64, Option<std::time::SystemTime>);
+
+/// What is at `p` now (None = nothing).
+fn stamp(p: &str) -> Option<Stamp> {
+    std::fs::symlink_metadata(p).ok().map(|m| (m.is_dir(), m.len(), m.modified().ok()))
+}
+
+/// What one Ctrl+Z did, so Ctrl+Y can do it again: only what really happened.
+#[derive(Clone, Debug, Default)]
+struct Redo {
+    /// (where Undo put it, where it goes again, what it looked like there)
+    moved: Vec<(String, String, Stamp)>,
+    /// (the old name it has again, the new name, what it looked like)
+    renamed: Option<(String, String, Stamp)>,
+    /// New items Undo sent to the Recycle Bin (path, entries for it in the bin then): Redo brings them back.
+    recycled: Vec<(String, usize)>,
+    /// Items Undo brought back from the Recycle Bin: Redo deletes them again.
+    restored: Vec<(String, Stamp)>,
+}
+
+impl Redo {
+    fn is_empty(&self) -> bool {
+        self.moved.is_empty() && self.renamed.is_none() && self.recycled.is_empty() && self.restored.is_empty()
+    }
+}
+
+/// Whether everything is still as Undo left it, so Redo can't lose or overwrite anything: each file
+/// is where Undo put it and unchanged, each place it goes to is free (and its folder there), and the
+/// Recycle Bin holds what it held. `now` says what is at a path, `in_bin` how many entries the bin
+/// has for it.
+fn may_redo(r: &Redo, now: impl Fn(&str) -> Option<Stamp>, in_bin: impl Fn(&str) -> usize) -> bool {
+    let folder_there = |p: &str| std::path::Path::new(p).parent().and_then(|d| now(&d.to_string_lossy())).is_some_and(|s| s.0);
+    r.moved.iter().chain(&r.renamed).all(|(at, to, was)| now(at.as_str()).as_ref() == Some(was) && now(to.as_str()).is_none() && folder_there(to.as_str()))
+        && r.restored.iter().all(|(p, was)| now(p.as_str()).as_ref() == Some(was))
+        && r.recycled.iter().all(|(p, n)| now(p.as_str()).is_none() && in_bin(p.as_str()) == *n && *n > 0)
+}
+
+/// The operations Ctrl+Z can still reverse and Ctrl+Y can still do again, newest last (at most 30).
+struct History {
+    undo: Vec<Undo>,
+    redo: Vec<Redo>,
+    /// Counts new operations: after one, what was undone before it can't be done again.
+    changes: u64,
+}
+
+impl History {
+    const fn new() -> Self {
+        History { undo: Vec::new(), redo: Vec::new(), changes: 0 }
+    }
+
+    /// A new operation: nothing undone before it can be redone.
+    fn push(&mut self, u: Undo) {
+        if u.is_empty() {
+            return;
+        }
+        self.changes += 1;
+        self.redo.clear();
+        self.redone(u);
+    }
+
+    /// An operation that was redone: it can be undone again, and the rest can still be redone.
+    fn redone(&mut self, u: Undo) {
+        if u.is_empty() {
+            return;
+        }
+        self.undo.push(u);
+        let n = self.undo.len();
+        if n > 30 {
+            self.undo.drain(..n - 30);
+        }
+    }
+
+    /// The operation to reverse, and `changes` as it is now (for `undone`).
+    fn take_undo(&mut self) -> Option<(Undo, u64)> {
+        self.undo.pop().map(|u| (u, self.changes))
+    }
+
+    /// What an Undo started at `since` did. Dropped if something new happened while it ran.
+    fn undone(&mut self, r: Redo, since: u64) {
+        if since == self.changes && !r.is_empty() {
+            self.redo.push(r);
+        }
+    }
+}
+
+static HISTORY: std::sync::Mutex<History> = std::sync::Mutex::new(History::new());
 
 /// Remembers a file operation for Ctrl+Z.
 pub fn push_undo(u: Undo) {
-    if u.is_empty() {
-        return;
-    }
-    if let Ok(mut s) = UNDO.lock() {
-        s.push(u);
-        let n = s.len();
-        if n > 30 {
-            s.drain(..n - 30);
-        }
+    if let Ok(mut h) = HISTORY.lock() {
+        h.push(u);
     }
 }
 
@@ -473,14 +555,14 @@ pub fn push_undo(u: Undo) {
 /// the Recycle Bin, renames back, restores from the Recycle Bin). Then calls `done`. False if
 /// there was nothing to undo.
 pub fn undo_last(done: impl FnOnce() + Send + 'static) -> bool {
-    let Some(u) = UNDO.lock().ok().and_then(|mut s| s.pop()) else { return false };
+    let Some((u, since)) = HISTORY.lock().ok().and_then(|mut h| h.take_undo()) else { return false };
     // Counts as busy until done, so the boxes don't take a file put back for a new desktop item
     // (`adopt_loose_items` waits) before they've followed it (`take_undone`).
     let busy = Busy::start();
     let _ = std::thread::Builder::new().name("undo".into()).spawn(move || {
         let _busy = busy;
         let _com = ComGuard::new();
-        const FOF_MULTIDESTFILES: u16 = 0x1;
+        let mut redo = Redo::default();
         for (from, to) in &u.moved {
             // Back to where it was, unless something with that name is there now.
             if std::path::Path::new(to).exists() && !std::path::Path::new(from).exists() {
@@ -488,12 +570,24 @@ pub fn undo_last(done: impl FnOnce() + Send + 'static) -> bool {
                     if let Ok(mut v) = UNDONE.lock() {
                         v.push((to.clone(), from.clone()));
                     }
+                    if let Some(s) = stamp(from) {
+                        redo.moved.push((from.clone(), to.clone(), s));
+                    }
                 }
             }
         }
         let created: Vec<String> = u.created.iter().filter(|p| std::path::Path::new(p).exists()).cloned().collect();
         if !created.is_empty() {
+            let before = bin_counts(&created);
             let _ = file_op(FO_DELETE, &created, None, FOF_ALLOWUNDO);
+            // Only what is surely in the bin can be brought back by Redo.
+            if let (Some(before), Some(after)) = (before, bin_counts(&created)) {
+                for (i, p) in created.iter().enumerate() {
+                    if stamp(p).is_none() && after.get(i) > before.get(i) {
+                        redo.recycled.push((p.clone(), after[i]));
+                    }
+                }
+            }
         }
         if let Some((old, new)) = &u.renamed {
             if std::path::Path::new(new).exists() && !std::path::Path::new(old).exists() {
@@ -501,14 +595,89 @@ pub fn undo_last(done: impl FnOnce() + Send + 'static) -> bool {
                     if let Ok(mut v) = UNDONE.lock() {
                         v.push((new.clone(), old.clone()));
                     }
+                    redo.renamed = stamp(old).map(|s| (old.clone(), new.clone(), s));
                 }
             }
         }
         if !u.recycled.is_empty() {
+            let missing: Vec<&String> = u.recycled.iter().filter(|p| stamp(p).is_none()).collect();
             let n = restore_from_recycle_bin(&u.recycled);
+            redo.restored = missing.into_iter().filter_map(|p| stamp(p).map(|s| (p.clone(), s))).collect();
             crate::storage::log_line(&format!("undo: restored {n} of {} item(s) from the Recycle Bin", u.recycled.len()));
         }
+        if let Ok(mut h) = HISTORY.lock() {
+            h.undone(redo, since);
+        }
         crate::storage::log_line("undo: done");
+        done();
+    });
+    true
+}
+
+/// A Ctrl+Y was refused: something had changed since the Ctrl+Z.
+static REDO_REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// True once after a refused Ctrl+Y.
+pub fn take_redo_refused() -> bool {
+    REDO_REFUSED.swap(false, std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Ctrl+Y: does again what the newest Ctrl+Z reversed. If anything has changed since, nothing is
+/// touched and nothing more can be redone (`take_redo_refused`). Then calls `done`. False if there
+/// was nothing to redo.
+pub fn redo_last(done: impl FnOnce() + Send + 'static) -> bool {
+    let Some(r) = HISTORY.lock().ok().and_then(|mut h| h.redo.pop()) else { return false };
+    let busy = Busy::start();
+    let _ = std::thread::Builder::new().name("redo".into()).spawn(move || {
+        let _busy = busy;
+        let _com = ComGuard::new();
+        let back: Vec<String> = r.recycled.iter().map(|x| x.0.clone()).collect();
+        let bin = if back.is_empty() { None } else { bin_counts(&back) };
+        let in_bin = |p: &str| back.iter().position(|b| b == p).and_then(|i| bin.as_ref().and_then(|c| c.get(i).copied())).unwrap_or(0);
+        let mut u = Undo::default();
+        if may_redo(&r, stamp, in_bin) {
+            for (at, to, _) in &r.moved {
+                if stamp(to).is_none() && file_op(FO_MOVE, std::slice::from_ref(at), Some(to), FOF_MULTIDESTFILES | FOF_ALLOWUNDO) && stamp(to).is_some() {
+                    if let Ok(mut v) = UNDONE.lock() {
+                        v.push((at.clone(), to.clone()));
+                    }
+                    u.moved.push((at.clone(), to.clone()));
+                }
+            }
+            if let Some((at, to, _)) = &r.renamed {
+                // (A rename would replace a file that is there: looked at again just before.)
+                if stamp(to).is_none() && std::fs::rename(at, to).is_ok() {
+                    if let Ok(mut v) = UNDONE.lock() {
+                        v.push((at.clone(), to.clone()));
+                    }
+                    u.renamed = Some((at.clone(), to.clone()));
+                }
+            }
+            if !r.restored.is_empty() {
+                let paths: Vec<String> = r.restored.iter().map(|x| x.0.clone()).collect();
+                let before = bin_counts(&paths);
+                let _ = file_op(FO_DELETE, &paths, None, FOF_ALLOWUNDO | FOF_WANTNUKEWARNING);
+                let gone: Vec<bool> = paths.iter().map(|p| stamp(p).is_none()).collect();
+                if gone.contains(&true) {
+                    let after = bin_counts(&paths);
+                    u.recycled = went_to_bin(paths, &gone, before.as_deref(), after.as_deref());
+                }
+            }
+            if !back.is_empty() {
+                restore_from_recycle_bin(&back);
+                u.created = back.iter().filter(|p| stamp(p).is_some()).cloned().collect();
+            }
+            if let Ok(mut h) = HISTORY.lock() {
+                h.redone(u);
+            }
+            crate::storage::log_line("redo: done");
+        } else {
+            if let Ok(mut h) = HISTORY.lock() {
+                h.redo.clear();
+            }
+            REDO_REFUSED.store(true, std::sync::atomic::Ordering::SeqCst);
+            crate::storage::log_line("redo: something changed since the undo, nothing done");
+        }
         done();
     });
     true
@@ -706,6 +875,76 @@ pub fn make_shortcut_file(target: &str, dir: &str) -> Option<std::path::PathBuf>
         let file = link.cast::<IPersistFile>().ok()?;
         file.Save(&HSTRING::from(lnk.as_os_str()), true).ok()?;
         Some(lnk)
+    }
+}
+
+#[cfg(test)]
+mod redo_tests {
+    use super::{may_redo, History, Redo, Stamp, Undo};
+
+    const FILE: Stamp = (false, 3, None);
+    const DIR: Stamp = (true, 0, None);
+
+    /// A pretend disk: the folders "d" and "e" and the files given.
+    fn disk<'a>(files: &'a [(&'a str, Stamp)]) -> impl Fn(&str) -> Option<Stamp> + 'a {
+        move |p| if p == "d" || p == "e" { Some(DIR) } else { files.iter().find(|f| f.0 == p).map(|f| f.1) }
+    }
+
+    #[test]
+    fn redo_needs_the_file_untouched_and_the_target_free() {
+        let r = Redo { moved: vec![("d/a".into(), "e/a".into(), FILE)], ..Default::default() };
+        let none = |_: &str| 0;
+        assert!(may_redo(&r, disk(&[("d/a", FILE)]), none));
+        // Something is at the target: never overwritten.
+        assert!(!may_redo(&r, disk(&[("d/a", FILE), ("e/a", FILE)]), none));
+        // Changed or gone since the undo.
+        assert!(!may_redo(&r, disk(&[("d/a", (false, 4, None))]), none));
+        assert!(!may_redo(&r, disk(&[]), none));
+        // The target's folder is gone.
+        let lost = Redo { moved: vec![("d/a".into(), "gone/a".into(), FILE)], ..Default::default() };
+        assert!(!may_redo(&lost, disk(&[("d/a", FILE)]), none));
+        let renamed = Redo { renamed: Some(("d/a".into(), "d/b".into(), FILE)), ..Default::default() };
+        assert!(may_redo(&renamed, disk(&[("d/a", FILE)]), none));
+        assert!(!may_redo(&renamed, disk(&[("d/a", FILE), ("d/b", FILE)]), none));
+    }
+
+    #[test]
+    fn redo_of_deletes_and_new_items_checks_the_bin_and_the_file() {
+        let again = Redo { restored: vec![("d/a".into(), FILE)], ..Default::default() };
+        assert!(may_redo(&again, disk(&[("d/a", FILE)]), |_| 0));
+        // Edited since it came back: not deleted again.
+        assert!(!may_redo(&again, disk(&[("d/a", (false, 9, None))]), |_| 0));
+        let back = Redo { recycled: vec![("d/n".into(), 2)], ..Default::default() };
+        assert!(may_redo(&back, disk(&[]), |_| 2));
+        assert!(!may_redo(&back, disk(&[("d/n", FILE)]), |_| 2));
+        // The bin was emptied, or got another one of that name.
+        assert!(!may_redo(&back, disk(&[]), |_| 0));
+        assert!(!may_redo(&back, disk(&[]), |_| 3));
+    }
+
+    #[test]
+    fn a_new_operation_ends_what_could_be_redone() {
+        let op = || Undo { created: vec!["x".into()], ..Default::default() };
+        let done = || Redo { restored: vec![("x".into(), FILE)], ..Default::default() };
+        let mut h = History::new();
+        h.push(op());
+        let (_, since) = h.take_undo().expect("one to undo");
+        h.undone(done(), since);
+        assert_eq!(h.redo.len(), 1);
+        // Redone ones can be undone again without losing the rest.
+        h.redone(op());
+        assert_eq!((h.undo.len(), h.redo.len()), (1, 1));
+        h.push(op());
+        assert!(h.redo.is_empty());
+        // Something new while the undo ran: nothing to redo.
+        let (_, since) = h.take_undo().expect("one to undo");
+        h.push(op());
+        h.undone(done(), since);
+        assert!(h.redo.is_empty());
+        // An empty operation changes nothing.
+        let n = h.changes;
+        h.push(Undo::default());
+        assert_eq!(h.changes, n);
     }
 }
 
@@ -1053,7 +1292,12 @@ pub fn clipboard_has_files() -> bool {
 
 /// Whether Ctrl+Z has something to undo.
 pub fn can_undo() -> bool {
-    UNDO.lock().map(|s| !s.is_empty()).unwrap_or(false)
+    HISTORY.lock().map(|h| !h.undo.is_empty()).unwrap_or(false)
+}
+
+/// Whether Ctrl+Y has something to redo.
+pub fn can_redo() -> bool {
+    HISTORY.lock().map(|h| !h.redo.is_empty()).unwrap_or(false)
 }
 
 /// Desktop shortcuts whose target is gone: (shortcut path, the target it named). Only targets on
