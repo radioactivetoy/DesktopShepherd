@@ -163,7 +163,7 @@ fn read_laptop() -> LaptopInfo {
     info.bt_batteries = devices.into_iter().filter_map(|(n, b)| b.map(|b| (n, b))).collect();
     info.addresses = read_addresses();
     // The Computer widget's optional lines, only those switched on.
-    let want = COMPUTER_WANT.load(std::sync::atomic::Ordering::Relaxed);
+    let want = COMPUTER_WANT.lock().map(|w| w.bits(std::time::Instant::now())).unwrap_or(0);
     if want & 1 != 0 {
         info.restart = crate::sysinfo::restart_needed();
     }
@@ -263,9 +263,33 @@ pub(super) const COMPUTER_LINES: [(&str, &str, bool); 15] = [
     ("show_bt_batteries", "Bluetooth devices' batteries", true),
 ];
 
-/// Which slower readings a shown Computer widget wants (bits: 1 restart, 2 power, 4 screens,
-/// 8 sound, 16 battery health), so lines that are off cost nothing.
-static COMPUTER_WANT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// Which slower readings the shown Computer widgets want (bits: 1 restart, 2 power, 4 screens,
+/// 8 sound, 16 battery health), so lines that are off cost nothing. There can be several widgets
+/// with different lines on, so each bit remembers when any of them last asked for it.
+static COMPUTER_WANT: std::sync::Mutex<Wanted> = std::sync::Mutex::new(Wanted([None; 5]));
+
+/// A wish lasts this long after the last widget drew with it (a shown one draws every 5 s).
+const WANT_FOR: Duration = Duration::from_secs(20);
+
+struct Wanted([Option<std::time::Instant>; 5]);
+
+impl Wanted {
+    /// A widget drawn at `now` wants `bits`. True if one of them was not wanted until now.
+    fn ask(&mut self, bits: u32, now: std::time::Instant) -> bool {
+        let new = bits & !self.bits(now) != 0;
+        for (i, at) in self.0.iter_mut().enumerate() {
+            if bits & (1 << i) != 0 {
+                *at = Some(now);
+            }
+        }
+        new
+    }
+
+    /// Everything some widget wanted lately.
+    fn bits(&self, now: std::time::Instant) -> u32 {
+        self.0.iter().enumerate().filter(|(_, at)| at.is_some_and(|at| now.saturating_duration_since(at) < WANT_FOR)).fold(0, |a, (i, _)| a | (1 << i))
+    }
+}
 
 /// This computer's name (as on the network).
 #[cfg(windows)]
@@ -336,7 +360,9 @@ impl DeskWidget for Laptop {
         let on = |key: &str| COMPUTER_LINES.iter().find(|l| l.0 == key).map(|l| data_bool(data, key, l.2)).unwrap_or(true);
         // Tell the reader which optional lines are wanted (bits as in COMPUTER_WANT).
         let want = [("show_restart", 1u32), ("show_power", 2), ("show_screens", 4), ("show_sound", 8), ("show_battery_health", 16)].iter().filter(|(k, _)| on(k)).fold(0, |a, (_, b)| a | b);
-        COMPUTER_WANT.store(want, std::sync::atomic::Ordering::Relaxed);
+        if let Ok(mut w) = COMPUTER_WANT.lock() {
+            w.ask(want, std::time::Instant::now());
+        }
         let info = laptop_now();
         let sc = text_scale(data);
         let base = has_accent(data).then(|| widget_accent(data, Color32::WHITE));
@@ -585,3 +611,24 @@ pub(super) fn read_bt_devices() -> Vec<(String, Option<u8>)> {
 }
 
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_widgets_add_up_and_old_wishes_fade() {
+        let start = std::time::Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+        let mut w = Wanted([None; 5]);
+        assert!(w.ask(1 | 4, at(0)));
+        assert!(w.ask(2, at(1)));
+        assert_eq!(w.bits(at(1)), 1 | 2 | 4);
+        assert!(!w.ask(1 | 4, at(5)));
+        assert!(!w.ask(2, at(6)));
+        // The second widget is gone: its line is no longer read, the first one's still are.
+        w.ask(1 | 4, at(30));
+        assert_eq!(w.bits(at(30)), 1 | 4);
+        assert_eq!(w.bits(at(60)), 0);
+    }
+}
