@@ -48,11 +48,20 @@ struct Slot {
     data: Option<std::sync::Arc<Forecast>>,
     /// The last try failed: why, and since when.
     error: Option<(String, Trouble)>,
+    /// Failed tries in a row.
+    fails: u32,
     busy: bool,
 }
 
-/// How long after a failed download the next one is tried.
-const RETRY: Duration = Duration::from_secs(300);
+/// How long after the `fails`th failed download in a row the next one is tried. The first tries come
+/// soon: a PC that has just started often gets its Wi-Fi a few seconds later.
+fn retry_after(fails: u32) -> Duration {
+    Duration::from_secs(match fails {
+        0 | 1 => 30,
+        2 => 60,
+        _ => 300,
+    })
+}
 /// Forecasts by "lat,lon,unit".
 static CACHE: Mutex<Option<HashMap<String, Slot>>> = Mutex::new(None);
 /// Places found for the name typed in the settings: (query, results or error).
@@ -183,8 +192,8 @@ fn forecast(lat: f64, lon: f64, fahrenheit: bool) -> (Option<std::sync::Arc<Fore
     let key = format!("{lat:.3},{lon:.3},{fahrenheit}");
     let Ok(mut g) = CACHE.lock() else { return (None, None) };
     let map = g.get_or_insert_with(HashMap::new);
-    let slot = map.entry(key.clone()).or_insert(Slot { at: None, data: None, error: None, busy: false });
-    let wait = if slot.error.is_some() { RETRY } else if crate::leak_test("weather") { Duration::from_secs(60) } else { Duration::from_secs(1800) };
+    let slot = map.entry(key.clone()).or_insert(Slot { at: None, data: None, error: None, fails: 0, busy: false });
+    let wait = if slot.error.is_some() { retry_after(slot.fails) } else if crate::leak_test("weather") { Duration::from_secs(60) } else { Duration::from_secs(1800) };
     if !slot.busy && slot.at.map(|t| t.elapsed() >= wait).unwrap_or(true) {
         slot.busy = true;
         let _ = std::thread::Builder::new().name("weather".into()).spawn(move || {
@@ -197,8 +206,12 @@ fn forecast(lat: f64, lon: f64, fahrenheit: bool) -> (Option<std::sync::Arc<Fore
                         Ok(f) => {
                             s.data = Some(std::sync::Arc::new(f));
                             s.error = None;
+                            s.fails = 0;
                         }
-                        Err((e, offline)) => s.error = Some((e, Trouble::after(s.error.as_ref().map(|x| x.1), chrono::Local::now(), RETRY, offline))),
+                        Err((e, offline)) => {
+                            s.fails = s.fails.saturating_add(1);
+                            s.error = Some((e, Trouble::after(s.error.as_ref().map(|x| x.1), chrono::Local::now(), retry_after(s.fails), offline)));
+                        }
                     }
                 }
             }
@@ -278,6 +291,13 @@ fn places(data: &mut Value) -> Vec<(String, f64, f64)> {
         .unwrap_or_default()
 }
 
+/// Which of the places is on show. It is remembered by where it is, not by its number, so it stays
+/// when the list is reordered.
+fn shown_place(data: &Value, list: &[(String, f64, f64)]) -> usize {
+    let shown = data["shown"][0].as_f64().zip(data["shown"][1].as_f64());
+    shown.and_then(|s| list.iter().position(|p| (p.1, p.2) == s)).unwrap_or(0)
+}
+
 /// °F (and mph) instead of °C: the person's saved choice, else what Windows says.
 fn fahrenheit_of(data: &Value) -> bool {
     data["fahrenheit"].as_bool().unwrap_or_else(|| crate::regional::get().fahrenheit)
@@ -302,17 +322,17 @@ impl DeskWidget for Weather {
             return out;
         }
         // Several places: dots at the bottom switch between them.
-        let sid = ui.make_persistent_id("weather-place");
-        // (Remembered by where it is, not by its number, so it stays when the list is reordered.)
-        let shown: Option<(f64, f64)> = ui.ctx().data(|d| d.get_temp(sid));
-        let mut idx = shown.and_then(|s| list.iter().position(|p| (p.1, p.2) == s)).unwrap_or(0);
+        let mut idx = shown_place(data, &list);
         if list.len() > 1 {
             let full = ui.max_rect();
             let names: Vec<String> = list.iter().map(|(n, _, _)| n.clone()).collect();
             if let Some(i) = crate::widgets::page_dots(ui, full.center().x, full.max.y - 6.0, idx, &names, ui.id().with("weather-dot")) {
-                idx = i;
-                ui.ctx().data_mut(|d| d.insert_temp(sid, (list[i].1, list[i].2)));
-                ui.ctx().request_repaint();
+                if i != idx {
+                    idx = i;
+                    data["shown"] = json!([list[i].1, list[i].2]);
+                    out.changed = true;
+                    ui.ctx().request_repaint();
+                }
             }
         }
         let (place, lat, lon) = list[idx].clone();
@@ -335,7 +355,7 @@ impl DeskWidget for Weather {
                     Duration::from_secs(2)
                 }
             };
-            return WidgetOutput { changed: false, repaint_after: Some(wait) };
+            return WidgetOutput { changed: out.changed, repaint_after: Some(wait) };
         };
         if let Some(due) = retry_in {
             out.repaint_after = out.repaint_after.map(|r| r.min(due.unwrap_or(Duration::from_secs(5))));
@@ -664,6 +684,19 @@ mod tests {
         assert_eq!(staleness(Span::minutes(61)), (true, false));
         assert_eq!(staleness(Span::minutes(180)), (true, false));
         assert_eq!(staleness(Span::minutes(181)), (true, true));
+    }
+
+    #[test]
+    fn the_first_retries_come_soon() {
+        assert_eq!([1, 2, 3, 9].map(|n| retry_after(n).as_secs()), [30, 60, 300, 300]);
+    }
+
+    #[test]
+    fn the_place_shown_is_found_again() {
+        let list = [("A".to_string(), 1.0, 2.0), ("B".to_string(), 3.5, -4.25)];
+        assert_eq!(shown_place(&json!({ "shown": [3.5, -4.25] }), &list), 1);
+        assert_eq!(shown_place(&json!({}), &list), 0);
+        assert_eq!(shown_place(&json!({ "shown": [9.0, 9.0] }), &list), 0);
     }
 
     #[test]
