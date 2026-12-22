@@ -72,6 +72,8 @@ smaller, so the debug build, which is opt-level 3, is fine for daily use.)
 
 - Over hours: `tools\profile_over_time.ps1` records memory, CPU, handles, GDI/USER objects and
   threads every N seconds to `profile\*.csv` (run it hidden for hours).
+- Two versions side by side: `tools\compare_versions.ps1 -Old <exe> -New <exe>` (portable copies with a copy of the saved
+  layout, desktop showing, also with every edge effect and with frosted glass on; ~20 min).
 - Leaks: `tools\leak_test.ps1` runs the app with `DESKTOPSHEPHERD_LEAKTEST=<mode>` so one periodic
   job repeats much faster and samples private memory. Modes: `agenda`, `weather`, `backdrop`
   (1/min), `media` (0.1 s), `poller` (x100). Pass a single mode per `-Modes` argument, e.g.

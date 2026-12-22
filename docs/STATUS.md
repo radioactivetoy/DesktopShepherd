@@ -1,6 +1,18 @@
-# Status (1.0.21, 2026-12-13)
+# Status (2.0.0, 2026-12-22)
 
-Current version: **1.0.21**, released and signed (1.0.0 was the first stable release; tags
+Current version: **2.0.0** (what changed: `docs/release-notes/v2.0.0.md`). It collects a full review of 1.0.32: fixes in
+saving, setup, drawing and sync; Settings, Personalize and menus reorganized; every widget reworked; the box edge drawn by
+its own shader (`edge.rs`) with inner glow and mouse light; copy / paste / save a look, redo, clickable folder paths. Tried by the
+owner on a laptop, build by build. Not tried live: sync between two PCs, the picture frame's new formats, and real frosted
+glass (`frost.rs`, a trial, off by default) over a real picture. Left out by the owner's choice: the review's CPU and memory ideas.
+Known limits: the desktop reader thread reads folder boxes on network drives itself; the System monitor shows no
+graphics-card use; Ctrl+Y doesn't cover deleted boxes or tasks. Pull requests are checked by `.github/workflows/checks.yml`
+(clippy, tests, known security notices). `tools/compare_versions.ps1` compares memory and CPU of two versions.
+The README screenshots in `docs/screenshots/` predate 2.0.0.
+
+The notes below were written version by version, oldest facts included.
+
+1.0.21 was released and signed (1.0.0 was the first stable release; tags
 v0.2.0-beta.1..5, v1.0.0-rc.1..3 before it).
 
 1.0.21 (2026-12-13), details in `docs/release-notes/v1.0.21.md`: Acrylic look (`Fence.blur_wallpaper`, wallpaper blurred

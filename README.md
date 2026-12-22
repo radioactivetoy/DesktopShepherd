@@ -5,7 +5,7 @@
 **Tidy, frosted-glass boxes for your Windows 11 desktop icons. Light on resources, safe by design.**
 
 [Download the latest release](https://github.com/radioactivetoy/DesktopShepherd/releases/latest)
-(Setup or Portable) - current version: 1.0.32
+(Setup or Portable) - current version: 2.0.0
 
 <img src="docs/screenshots/overview.png" alt="DesktopShepherd boxes on a Windows 11 desktop: apps, documents in tabs by kind, a project box with tabs, and clock, calendar, weather, stocks, to-do and note widgets" width="100%">
 
@@ -51,11 +51,13 @@ These rules decide what goes in and what stays out.
 ### Boxes
 
 - Title on the left, top, bottom, or off; tabs inside a box; lock; rename; delete.
-- Roll up a box to its title bar, and open it again just by hovering.
+- Roll up a box to its title bar. Hovering opens it again: at once, after a short pause, or only on a click
+  (Settings > Box behaviour). Boxes slide open and closed; that can be turned off.
 - Pages of boxes (dots show the page; Ctrl+Alt+PageDown / PageUp or the tray icon switch pages).
 - When icons do not fit: scroll, or "pages with dots".
 - **Folder boxes** show the live contents of a folder, for example Downloads, and can split it
-  into tabs by kind (Apps, Files, Pictures…).
+  into tabs by kind (Apps, Files, Pictures…). Inside a subfolder, each part of the path is a click
+  away. "Open folders in File Explorer" opens subfolders there instead.
 - **Auto-sort box** with your own category rules: by file type, name pattern (`*invoice*`) or age.
   The rules in Settings are the default; any auto-sort or folder box can have its own
   (Personalize > Sorting rules).
@@ -71,15 +73,16 @@ These rules decide what goes in and what stays out.
 - **Snapping** to other boxes and screen edges, with an adjustable gap, and an optional grid.
   Hold Alt to place a box freely.
 - **Draw a box anywhere:** press Ctrl+Alt+B, drag a rectangle, choose Box, Folder box or a widget.
-  Or use "New" in the desktop right-click menu: the box appears where you clicked.
+  Or use "New" in the desktop right-click menu: the box appears where you clicked. Widgets are picked
+  from a gallery with a small picture of each.
 - A keyboard shortcut per box (Ctrl+Alt+F2 to F10) brings it into view; press again to roll it
   up or down.
 - Hide or show all boxes with one shortcut (default Ctrl+Alt+D) or from the tray menu.
 - Multi-monitor: a box follows a monitor's role (main, second...) or stays on one fixed
   monitor. Positions are remembered separately for each monitor setup (for example laptop alone
   or docked). When a box's monitor is unplugged, the box is hidden (never piled onto another
-  screen) and comes back in its place when that monitor returns. Need one meanwhile? The Layout
-  page lists them with "Show here for now", which puts the box on the main screen until monitors
+  screen) and comes back in its place when that monitor returns. Need one meanwhile? Settings > Monitors and layout
+  lists them with "Show here for now", which puts the box on the main screen until monitors
   change (it still belongs to its own monitor).
 - Optional: boxes fade while the mouse is away.
 - Optional: each Windows virtual desktop shows its own page of boxes.
@@ -98,9 +101,9 @@ These rules decide what goes in and what stays out.
   first), Enter opens, Alt+Enter shows Properties, Shift+F10 or the menu key opens the right-click
   menu, Ctrl+Shift+N makes a new folder, arrow keys move the selection.
 - Ctrl+Z undoes the last move, copy, rename, new item or delete done in the boxes (deleted files
-  come back from the Recycle Bin), like on the desktop. Also in the box menu, with Paste and Paste
-  shortcut.
-- Right-click a box > New > Folder or Text document: made on the desktop (or in a folder box's
+  come back from the Recycle Bin), like on the desktop, and Ctrl+Y does it again. Both are also in the
+  box menu, with Paste and Paste shortcut.
+- Right-click a box > New > Folder, Text document or Shortcut: made on the desktop (or in a folder box's
   folder), placed in the box and ready to name.
 - Rest the mouse on an icon to see its type, size and date modified (a shortcut: where it points);
   Ctrl + mouse wheel makes a box's icons bigger or smaller. Files dropped on a program's icon open
@@ -114,14 +117,14 @@ These rules decide what goes in and what stays out.
 - Hidden files show (faded) only when File Explorer shows hidden items. Apps dragged from the Start
   menu (Store apps too) become shortcuts, as on the desktop. In a folder box, double-click a subfolder
   to open it inside the box; the Back row or the mouse's back button returns.
-- Settings > Broken shortcuts finds desktop shortcuts whose program or file is gone and sends the
+- Settings > Desktop icons > "Look for broken shortcuts" finds desktop shortcuts whose program or file is gone and sends the
   ticked ones to the Recycle Bin (never shortcuts to network folders or unplugged drives).
 - A box's colour, and its border, can come from the wallpaper's main colour (Personalize).
 - No file is ever hidden: with Windows' icons hidden and no auto-sort box, anything that lands on
   the desktop outside a box (a download, an installer's shortcut) goes to a box you pick in
   Settings (default: the first box you made), with a short note.
-- Windows' own right-click menu ("More options" shows the full one with 7-Zip, Send to, Open
-  with...). It runs in a separate helper process (never inside Explorer) that keeps it ready, so it
+- Windows' own right-click menu on every icon, with 7-Zip, Send to, Open with... Shift + right-click
+  shows its longer version, as in File Explorer. It runs in a separate helper process (never inside Explorer) that keeps it ready, so it
   opens at once.
 - Type to jump: with the desktop in front, type a letter to jump to the next icon starting with
   it. Alternatively typing starts a quick search, or does nothing (Settings).
@@ -129,9 +132,9 @@ These rules decide what goes in and what stays out.
 
 ### Quick search
 
-Press **Ctrl+Shift+Space** (changeable, or off). A search box appears at the top of the main
+Press **Ctrl+Shift+Space** (press your own keys in Settings to change it, or turn it off). A search box appears at the top of the main
 monitor and finds desktop items by name, file type, or letters in order ("vsc" finds Visual
-Studio Code). Optionally it also lists Start menu programs. Each result shows which box the item is
+Studio Code). Optionally it also lists Start menu programs and the pages of Windows' settings. Each result shows which box the item is
 in. **Enter** opens it, **Ctrl+Enter** opens its folder, **Esc** closes.
 
 <p>
@@ -159,10 +162,11 @@ Create a widget from a box's "New" menu, or draw one anywhere.
 | Recent files | The files and folders you opened lately (Windows' own recent list), newest first, with how long ago; click to open, Ctrl + click to open its folder; can show one type only. Read locally, nothing leaves the PC |
 | Countdown | Up to five dates with a title ("12 days", "Tomorrow", "Today"); optional hours, dates that repeat every year. Set in the widget settings |
 | Stocks & currency | Prices and the change since yesterday for the stocks, currencies and indexes you type in (for example MSFT, EURUSD=X, ^GSPC), from Yahoo Finance every 15, 30 or 60 minutes. Off until you add the widget and symbols; only the symbols are sent. Unofficial source, for information only |
+| Links | Web links you choose; click one to open it, or drop an address from your browser to add it. Site icons are optional and off by default |
 | Search box | A quick search of your desktop, right in a box; rounded, with the matching part highlighted, and your recent files shown while it is empty |
 
 Widgets stay clean. Their options are in the box's right-click
-menu under **"Widget settings..."**.
+menu under **"Widget settings..."**, where the box's look can be changed too.
 
 <p>
 <img src="docs/screenshots/widgets.png" alt="Widgets" width="700">
@@ -175,10 +179,16 @@ menu under **"Widget settings..."**.
 
 - Per box: colour with opacity, blur, rounded corners, border thickness and colour, text colour
   and shadow, fonts, title and text size, icon size and spacing, names under icons on or off.
-- **Looks:** the Looks page of Personalize shows every look as a real box, drawn on a crop of your
-  own wallpaper (blur, opacity, border, glass edge, shadow, title, icons with names); one click
-  applies it. The Appearance page of Settings shows the same cards and sets the default look.
-- "Apply this look to all boxes" in one click.
+- **Looks:** twenty ready-made looks (Glass, Acrylic, Frosted, Midnight, Rose gold, Pearl, Aurora, Neon edge...),
+  each drawn as a small box on a crop of your own wallpaper. Your own saved looks come first; buttons
+  show only the glass, dark, light or colourful ones. One click applies a look.
+- Give a look to all boxes, or use it for new ones. Copy a look from one box and paste it on another,
+  or save it to a file to share it.
+- **Inner glow or shadow:** a soft light or a sunken shadow along the inside of the edge.
+- **Two-colour borders and backgrounds**, and a drop shadow with its own colour and direction.
+- **Light that follows the mouse:** the border lights up near the pointer.
+- **Icons in one colour:** grey or tinted, with their own colours back under the mouse.
+- **Reset this page:** one button on each page of Personalize puts its options back to their starting values.
 - **Details view** (right-click a box > View > Details): one row per item with a small icon, the
   name, date modified and size, like File Explorer. Click a column heading to sort by it; the
   size and then the date column hide when the box is narrow. Selecting, dragging, renaming and
@@ -187,20 +197,20 @@ menu under **"Widget settings..."**.
   a heading with a thin line, in both views. It only changes what you see, never the saved order.
 - **Border styles:** solid, dashed, dotted, double or **glass** (a thin bright crystal edge, lit from
   the top left), following the rounded corners. The drop shadow fades in softly next to the box.
-- **Square or round corners, one by one:** tick which of the four corners are round; the glass,
+- **Square or round corners, one by one:** click a corner to make it square or round; the glass,
   the drop shadow, the raised look and the picture follow.
 - **Glow on hover:** a soft glow along the border (in the accent colour) while the mouse is over
   the box, fading in and out.
 - **Darker in the evening:** each box can get darker (and slightly more solid) between evening
   hours you choose once in Settings; the text colour adapts and the switch happens on time
   without anything running in between.
-- **Look gallery:** fourteen ready-made looks (Glass, Solid dark, Paper, Neon outline, Soft shadow,
-  Wallpaper colours, Dark card, Acrylic...) shown as cards on the Looks page of Personalize; one click applies it.
-- **Acrylic look:** the glass shows your wallpaper softly blurred, like Windows' acrylic. It is
-  made once per wallpaper and kept, so it costs a few MB and no CPU. Turn it on per box in
-  Effects ("Blurred wallpaper (acrylic)"); the optional "Grain texture" adds a fine grain.
+- **Acrylic look:** with Blur at its maximum the glass shows your wallpaper softly blurred, like
+  Windows' acrylic. It is made once per wallpaper and kept, so it costs a few MB and no CPU. The
+  optional "Grain texture" adds a fine grain.
+- **Real frosted glass (trial, off by default):** Windows itself blurs what is behind the box, as strongly
+  as you choose.
 - **Widget title icons:** a small icon next to a widget's title, chosen in the widget settings.
-- **Picture behind the icons:** Personalize > Background picture. Choose a picture (PNG, JPEG, GIF, WebP, BMP or TIFF), say how
+- **Picture behind the icons:** Personalize > Background. Choose a picture (PNG, JPEG, GIF, WebP, BMP or TIFF), say how
   dark it should be and whether to soften it; the text turns dark or light to stay readable.
 - Follows the Windows accent colour for highlights.
 - Menus and settings: Light, Dark, or like Windows.
@@ -229,20 +239,23 @@ menu under **"Widget settings..."**.
 
 ### Settings and safety net
 
-- Settings has a "Find a setting" box and fewer pages, with switches and cards; named layout
-  snapshots can be saved and restored under Backups.
-- A Layout page shows every monitor with its boxes, and can export or import your layout, or
-  bring boxes back onto the screen.
+- Settings has nine pages by subject, and a "Find a setting" box that searches every line and jumps to it.
+- The Monitors page shows every monitor with its boxes, and can bring boxes back onto the screen.
+- Saved layouts show their date, their boxes and a small drawing, so you know what you restore. You can
+  save your own snapshots, and export or import your layout as a file.
+- The global shortcuts are changed by pressing the keys you want.
 - Deleted a box by mistake? Undo it (a note appears for a few seconds; also in the tray and in
   Settings).
-- Automatic layout backups you can restore from Settings.
-- Optional: keep your layout in sync between PCs through OneDrive.
+- Automatic layout backups, at least one a day while things change. A damaged layout file is kept aside, never
+  overwritten, and the newest backup is used.
+- Optional, off by default: keep your layout in sync between PCs through OneDrive. Each PC keeps the boxes on its
+  own monitors.
 - Optional: check for new versions (once a day). An update is installed only if the release's
   checksum list carries the project's own signature.
 - Start with Windows: through a Windows scheduled task at logon (no administrator rights), and the
   desktop icons are hidden right after the saved layout is read, so a start is fast and calm.
   Turning the setting off, or uninstalling, removes the task.
-- Remembers the pictures of your icons between starts (Settings > Desktop, on by default), so
+- Remembers the pictures of your icons between starts (Settings > Desktop icons, on by default), so
   they show at once instead of one by one. They are kept in one file in the program's data
   folder and never leave your PC.
 - Languages: English, Spanish, Catalan, French, German, Italian and Portuguese (follows Windows by default). Native speakers: if a translation reads badly, please suggest better wording in a GitHub issue.
@@ -322,8 +335,8 @@ or the workflow stops. The release holds the Setup, the Portable zip, `SHA256SUM
 |---|---|
 | `src/main.rs` | start-up, supervisor, panic hook |
 | `src/runloop.rs` | the program's own Win32 message loop and hotkeys |
-| `src/app.rs` | application state, boxes UI, menus, settings, drag and drop |
-| `src/host.rs`, `src/d3d.rs` | DirectX / Windows composition box windows and the renderer |
+| `src/app/` | application state, boxes UI, menus, settings, drag and drop |
+| `src/host.rs`, `src/d3d.rs`, `src/edge.rs` | DirectX / Windows composition box windows and the renderer |
 | `src/desktop.rs` | Win32 helpers: desktop scan, hide/show icons, monitors, z-order |
 | `src/widgets/` | widget registry (`mod.rs`) and one file per widget (add new widgets here) |
 | `src/search.rs`, `src/snap.rs` | quick-search ranking and snapping |
