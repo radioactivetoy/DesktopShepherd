@@ -236,8 +236,7 @@ impl DeskApp {
     }
 
     pub(super) fn page_boxes(&mut self, ui: &mut egui::Ui) {
-        // A short row: the three kinds of box, and every widget behind one "Add widget" list (it
-        // grows with new widgets without running off the window).
+        // A short row: the kinds of box, and every widget behind one "Add widget" gallery.
         ui.horizontal_wrapped(|ui| {
             if ui.button(t("➕ New box")).clicked() {
                 self.actions.push(Act::NewFence { auto: false });
@@ -252,16 +251,11 @@ impl DeskApp {
                 self.actions.push(Act::NewSmartBox);
             }
             ui.separator();
-            ui.menu_button(tf("➕ Add widget  {}", &[&icon::DOWN]), |ui| {
-                ui.set_min_width(230.0);
-                for k in widgets::REGISTRY {
-                    let text = egui::RichText::new(format!("{}    {}", k.icon, t(k.label))).size(14.0);
-                    if ui.add(egui::Button::new(text).frame(false).min_size(Vec2::new(220.0, 28.0))).clicked() {
-                        self.actions.push(Act::NewWidget(k.id));
-                        ui.close_menu();
-                    }
-                }
-            });
+            if ui.button(t("➕ Add widget…")).clicked() {
+                // No spot to put it in from here: the usual one.
+                self.ui.new_place = None;
+                self.actions.push(Act::OpenGallery);
+            }
         });
         if !self.deleted.is_empty() {
             ui.add_space(4.0);

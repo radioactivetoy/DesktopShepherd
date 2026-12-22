@@ -264,7 +264,7 @@ impl DeskApp {
                 // Ask what to create, at the corner where the drag ended.
                 self.ui.confirm_delete = None;
                 // Its real height up front, so near the bottom edge it opens upward.
-                let size = Vec2::new(270.0, 34.0 * (2 + widgets::REGISTRY.len()) as f32 + 24.0);
+                let size = Vec2::new(270.0, 34.0 * 4.0 + 24.0);
                 self.ui.menu = Some(OpenMenu::new(MenuTarget::Create, rect.max, size));
                 self.redraw_all = true;
             }
