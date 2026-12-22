@@ -989,7 +989,15 @@ fn settings_behaviour(ui: &mut egui::Ui, s: &mut crate::model::Settings, _view: 
     use ui_kit::*;
     let mut dirty = false;
     section(ui, |ui| {
-    dirty |= toggle_row(ui, Some('\u{E70D}'), t("Open rolled-up boxes while the mouse is over them"), None, &mut s.expand_on_hover);
+    let opens = [t("At once"), t("After a short pause"), t("Only on click"), t("Only on double-click")];
+    let mut at = if s.expand_on_hover { (s.hover_opens as usize).min(2) } else { 3 };
+    if choice_row(ui, Some('\u{E70D}'), t("Open rolled-up boxes with the mouse"), None, &opens, &mut at) {
+        s.expand_on_hover = at < 3;
+        if at < 3 {
+            s.hover_opens = at as u8;
+        }
+        dirty = true;
+    }
     dirty |= toggle_row(ui, Some('\u{E916}'), t("Animate boxes when they open and roll up"), None, &mut s.animate_boxes);
     dirty |= toggle_row(ui, Some('\u{E706}'), t("Fade boxes while the mouse is away"), None, &mut s.fade_idle);
     if s.fade_idle {

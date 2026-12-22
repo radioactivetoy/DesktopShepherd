@@ -146,6 +146,9 @@ pub struct Fence {
     /// Not saved: after a restart the box shows its own folder again.
     #[serde(skip)]
     pub browse: Option<String>,
+    /// Folder boxes: a double-clicked folder opens in File Explorer instead of inside the box.
+    #[serde(default)]
+    pub open_in_explorer: bool,
     /// The page this box is on (0 = the first). Only the current page's boxes are shown.
     pub page: u32,
     /// When the icons don't fit: 0 = scroll up/down, 1 = pages with dots (wheel or dots flip).
@@ -514,6 +517,7 @@ impl Default for Fence {
             folder: None,
             smart: None,
             browse: None,
+            open_in_explorer: false,
             page: 0,
             overflow: 0,
             hotkey: 0,
@@ -771,6 +775,8 @@ pub struct Settings {
     pub pause_fullscreen: bool,
     /// Rolled-up boxes open while the mouse is over them.
     pub expand_on_hover: bool,
+    /// How they then open: 0 at once, 1 after a short pause, 2 only on a click on the title.
+    pub hover_opens: u8,
     /// Boxes slide open and rolled up instead of jumping (off too when Windows' animations are).
     pub animate_boxes: bool,
     pub start_with_windows: bool,
@@ -890,6 +896,7 @@ impl Default for Settings {
             hide_desktop_icons: true,
             pause_fullscreen: true,
             expand_on_hover: true,
+            hover_opens: 0,
             animate_boxes: true,
             start_with_windows: false,
             low_priority: true,

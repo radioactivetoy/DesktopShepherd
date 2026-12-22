@@ -97,6 +97,70 @@ impl Roll {
     }
 }
 
+/// The short pause before a rolled-up box opens (the "After a short pause" choice, and files
+/// held over it).
+pub(super) const HOVER_PAUSE: Duration = Duration::from_millis(300);
+
+/// How the mouse opens a rolled-up box (Settings > Box behaviour).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum HoverOpen {
+    AtOnce,
+    Pause,
+    Click,
+    /// Only a double-click on the title.
+    Off,
+}
+
+impl HoverOpen {
+    /// From the saved settings: the on/off switch of earlier versions, and how it opens when on.
+    pub(super) fn from_settings(on: bool, how: u8) -> HoverOpen {
+        match (on, how) {
+            (false, _) => HoverOpen::Off,
+            (true, 1) => HoverOpen::Pause,
+            (true, 2) => HoverOpen::Click,
+            (true, _) => HoverOpen::AtOnce,
+        }
+    }
+}
+
+/// What the mouse does to a rolled-up box in this frame.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum HoverStep {
+    /// Leave it as it is (no pause running).
+    Stay,
+    Open,
+    /// No longer held open by the mouse (no pause running).
+    Close,
+    /// The pause is running: look again after this long.
+    Wait(Duration),
+}
+
+/// `open` = already held open; `files` = files are being dragged over it (that opens it in the
+/// click mode too); `waited` = how long the pause has been running.
+pub(super) fn hover_step(how: HoverOpen, open: bool, inside: bool, button_down: bool, files: bool, waited: Option<Duration>) -> HoverStep {
+    if how == HoverOpen::Off {
+        return HoverStep::Close;
+    }
+    if !inside && !files {
+        // (A drag that started in the box keeps it open.)
+        return if button_down { HoverStep::Stay } else { HoverStep::Close };
+    }
+    if open {
+        return HoverStep::Stay;
+    }
+    if how == HoverOpen::AtOnce {
+        return HoverStep::Open;
+    }
+    // A held button (the box is being dragged by its title) does not start the pause.
+    if files || (how == HoverOpen::Pause && !button_down) {
+        return match HOVER_PAUSE.checked_sub(waited.unwrap_or_default()) {
+            Some(left) if !left.is_zero() => HoverStep::Wait(left),
+            _ => HoverStep::Open,
+        };
+    }
+    HoverStep::Stay
+}
+
 /// Whether the mouse at height `y` counts as over the box. While it closes (and once closed),
 /// only what was last drawn counts, so the empty part of the window does not pull it open again.
 pub(super) fn pointer_counts(y: f32, roll: Option<&Roll>) -> bool {
@@ -169,6 +233,34 @@ mod tests {
         assert!(r.unsettled(t + ms(100)));
         r.window_full(false, t + ms(600));
         assert!(!r.unsettled(t + ms(600)));
+    }
+
+    #[test]
+    fn hover_opens_as_chosen() {
+        use HoverOpen::*;
+        use HoverStep::*;
+        let step = |how, inside, down, files, waited: Option<u64>| hover_step(how, false, inside, down, files, waited.map(ms));
+        assert_eq!(step(AtOnce, true, false, false, None), Open);
+        assert_eq!(step(Pause, true, false, false, None), Wait(HOVER_PAUSE));
+        assert_eq!(step(Pause, true, false, false, Some(100)), Wait(ms(200)));
+        assert_eq!(step(Pause, true, false, false, Some(300)), Open);
+        // Leaving before the pause is over cancels it.
+        assert_eq!(step(Pause, false, false, false, Some(100)), Close);
+        // Dragging the title does not open the box.
+        assert_eq!(step(Pause, true, true, false, Some(400)), Stay);
+        assert_eq!(step(Click, true, false, false, None), Stay);
+        // Files held over it open it after the pause, in click mode too.
+        assert_eq!(step(Click, false, false, true, None), Wait(HOVER_PAUSE));
+        assert_eq!(step(Click, true, false, true, Some(300)), Open);
+        assert_eq!(step(AtOnce, false, false, true, None), Open);
+        assert_eq!(step(Off, true, false, true, Some(900)), Close);
+        // Once open it stays while the mouse is over it, and closes when it leaves.
+        assert_eq!(hover_step(Click, true, true, false, false, None), Stay);
+        assert_eq!(hover_step(Click, true, false, false, false, None), Close);
+        assert_eq!(hover_step(Click, true, false, true, false, None), Stay);
+        assert_eq!(HoverOpen::from_settings(true, 0), AtOnce);
+        assert_eq!(HoverOpen::from_settings(true, 2), Click);
+        assert_eq!(HoverOpen::from_settings(false, 2), Off);
     }
 
     #[test]

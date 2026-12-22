@@ -393,6 +393,18 @@ fn fence_menu(ui: &mut egui::Ui, nav: &mut MenuNav, fence: &mut Fence, st: &mut 
                         dirty = true;
                         close = true;
                     }
+                    if row(ui, nav, icon::FOLDER, t("Open folders in File Explorer"), fence.open_in_explorer.then_some(icon::CHECK), true)
+                        .on_hover_text(t("A double-clicked folder opens in a File Explorer window, not inside the box"))
+                        .clicked()
+                    {
+                        fence.open_in_explorer = !fence.open_in_explorer;
+                        // A subfolder shown now is left, so the box is back on its own folder.
+                        if fence.open_in_explorer && fence.browse.is_some() {
+                            actions.push(Act::Browse { id: fence.id, to: None });
+                        }
+                        dirty = true;
+                        close = true;
+                    }
                 } else if fence.smart.is_none() && row(ui, nav, icon::AUTO, t("Auto-sort: gather everything else"), fence.auto_sort.then_some(icon::CHECK), true)
                     .on_hover_text(t("Shows every desktop item no other box holds, sorted into tabs by kind"))
                     .clicked()

@@ -197,6 +197,59 @@ pub(super) fn move_to_end(tab_items: &mut Vec<String>, moving: &str) -> bool {
     false
 }
 
+/// The parts of a folder box's path: the box's own folder `root` first, then each subfolder down to
+/// `now`. Each is (name, where a click goes: None = back to the box's own folder).
+pub(super) fn path_parts(root: &str, now: &str) -> Vec<(String, Option<String>)> {
+    let is_sep = |c: char| c == '\\' || c == '/';
+    let last_name = |p: &str| p.trim_end_matches(is_sep).rsplit(is_sep).next().unwrap_or(p).to_string();
+    let mut parts = vec![(last_name(root), None)];
+    match now.strip_prefix(root) {
+        Some(rest) => {
+            let base = now.len() - rest.len();
+            let mut start = 0;
+            for piece in rest.split(is_sep) {
+                let end = start + piece.len();
+                if !piece.is_empty() {
+                    parts.push((piece.to_string(), Some(now[..base + end].to_string())));
+                }
+                start = end + 1;
+            }
+        }
+        // (Not under the box's folder as written: only the two ends.)
+        None => parts.push((last_name(now), Some(now.to_string()))),
+    }
+    parts
+}
+
+/// Which parts of a path fit in `avail`: the first and last always, folders left out of the middle
+/// (those nearest the box's own folder first) are one "…" (None). `widths` are the parts' widths,
+/// `sep` the width between two, `ellipsis` the width of the "…".
+pub(super) fn crumbs_shown(widths: &[f32], sep: f32, ellipsis: f32, avail: f32) -> Vec<Option<usize>> {
+    let n = widths.len();
+    let all = widths.iter().sum::<f32>() + sep * n.saturating_sub(1) as f32;
+    if n <= 2 || all <= avail {
+        return (0..n).map(Some).collect();
+    }
+    // `from` is the first part shown again after the "…".
+    let fits = |from: usize| widths[0] + ellipsis + widths[from..].iter().sum::<f32>() + sep * (n - from + 1) as f32 <= avail;
+    let from = (2..n - 1).find(|&from| fits(from)).unwrap_or(n - 1);
+    [Some(0), None].into_iter().chain((from..n).map(Some)).collect()
+}
+
+/// Two names that must share `avail`: the shorter one stays whole if it takes less than half.
+pub(super) fn share_width(a: f32, b: f32, avail: f32) -> (f32, f32) {
+    let half = avail / 2.0;
+    if a + b <= avail {
+        (a, b)
+    } else if a <= half {
+        (a, avail - a)
+    } else if b <= half {
+        (avail - b, b)
+    } else {
+        (half, half)
+    }
+}
+
 /// A folder box's Back row: the parent of the folder shown (`now`), or None (back to the box's own
 /// folder `root`) when the parent would be the root or above it.
 pub(super) fn back_target(root: &str, now: &str) -> Option<String> {
@@ -280,6 +333,26 @@ pub(super) fn tab_drop_target(names: &[String], rule_names: &[&str], rule_tabs: 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_parts_start_at_the_box_folder() {
+        let p = path_parts(r"C:\Users\a\Downloads", r"C:\Users\a\Downloads\Photos\2026");
+        assert_eq!(p, vec![("Downloads".to_string(), None), ("Photos".to_string(), Some(r"C:\Users\a\Downloads\Photos".to_string())), ("2026".to_string(), Some(r"C:\Users\a\Downloads\Photos\2026".to_string()))]);
+        // A drive root keeps its name and its separator.
+        assert_eq!(path_parts(r"D:\", r"D:\Music"), vec![("D:".to_string(), None), ("Music".to_string(), Some(r"D:\Music".to_string()))]);
+    }
+
+    #[test]
+    fn long_paths_drop_folders_from_the_middle() {
+        let w = [50.0, 40.0, 40.0, 40.0, 60.0];
+        assert_eq!(crumbs_shown(&w, 10.0, 15.0, 270.0), (0..5).map(Some).collect::<Vec<_>>());
+        assert_eq!(crumbs_shown(&w, 10.0, 15.0, 250.0), vec![Some(0), None, Some(2), Some(3), Some(4)]);
+        assert_eq!(crumbs_shown(&w, 10.0, 15.0, 100.0), vec![Some(0), None, Some(4)]);
+        assert_eq!(crumbs_shown(&[50.0, 60.0], 10.0, 15.0, 20.0), vec![Some(0), Some(1)]);
+        assert_eq!(share_width(30.0, 200.0, 100.0), (30.0, 70.0));
+        assert_eq!(share_width(200.0, 30.0, 100.0), (70.0, 30.0));
+        assert_eq!(share_width(200.0, 200.0, 100.0), (50.0, 50.0));
+    }
 
     #[test]
     fn title_drop_finds_the_box_under_the_cursor_strip() {

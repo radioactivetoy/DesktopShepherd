@@ -606,7 +606,7 @@ const PAGE_FIELDS: &[(PTab, &[&str], &[&str])] = &[
 #[cfg(test)]
 const NOT_ON_A_PAGE: &[&str] = &[
     "id", "name", "rect", "expanded", "locked", "auto_sort", "tabs", "sel_tab", "sort", "sort_reverse", "widget", "monitor_role", "monitor_name", "monitor_offset", "folder", "smart", "page",
-    "overflow", "hotkey", "categories", "kind_tabs", "hide_when_empty", "wall_blur", "day_look", "before_group",
+    "overflow", "hotkey", "categories", "kind_tabs", "open_in_explorer", "hide_when_empty", "wall_blur", "day_look", "before_group",
 ];
 
 fn page_fields(tab: PTab) -> Option<(&'static [&'static str], &'static [&'static str])> {
