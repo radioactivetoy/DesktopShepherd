@@ -307,6 +307,7 @@ pub(super) static FR: &[(&str, &str)] = &[
     ("Chosen in each box's menu, under Keyboard shortcut.", "Choisis dans le menu de chaque cadre, sous « Raccourci clavier »."),
     ("Reset to defaults", "Rétablir les valeurs par défaut"),
     ("Computer", "Ordinateur"),
+    ("plugged in", "sur secteur"),
     ("New, renamed and removed desktop files show up as soon as Windows reports them.", "Les fichiers du bureau ajoutés, renommés ou supprimés apparaissent dès que Windows les signale."),
     ("A copy of your layout is kept each time DesktopShepherd starts (the last 10).", "Une copie de votre disposition est conservée à chaque démarrage de DesktopShepherd (les 10 dernières)."),
     ("Restore", "Restaurer"),

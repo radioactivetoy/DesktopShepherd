@@ -8,8 +8,8 @@ use super::sysmon::level_color_base;
 struct LaptopInfo {
     /// The first reading of the slower values has arrived (until then they are only blanks).
     read: bool,
-    /// Battery: percent, charging (plugged in), minutes left (if Windows knows). None = no battery.
-    battery: Option<(u8, bool, Option<u32>)>,
+    /// Battery: percent, what it is doing, minutes left (if Windows knows). None = no battery.
+    battery: Option<(u8, Power, Option<u32>)>,
     /// Connection: Some((wired, link speed in bit/s)) when a network adapter is connected, None = not connected.
     connection: Option<(bool, u64)>,
     /// Bluetooth: None = no Bluetooth, Some((on, connected device names)).
@@ -37,8 +37,32 @@ static LAPTOP: std::sync::Mutex<Option<(std::time::Instant, LaptopInfo)>> = std:
 static LAPTOP_POLL: Poller = Poller::new();
 
 
+/// What the battery is doing.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+enum Power {
+    #[default]
+    OnBattery,
+    Charging,
+    Charged,
+    /// On the mains but not filling up (many laptops hold at 80 % to spare the battery).
+    PluggedIn,
+}
+
+/// From Windows' numbers: `ac_line` 1 = on the mains; `flag` bit 8 = the battery is charging.
+fn power_state(ac_line: u8, flag: u8, percent: u8) -> Power {
+    if ac_line != 1 && flag & 8 == 0 {
+        Power::OnBattery
+    } else if percent >= 100 {
+        Power::Charged
+    } else if flag & 8 != 0 {
+        Power::Charging
+    } else {
+        Power::PluggedIn
+    }
+}
+
 #[cfg(windows)]
-fn read_battery() -> Option<(u8, bool, Option<u32>)> {
+fn read_battery() -> Option<(u8, Power, Option<u32>)> {
     let mut battery = None;
     unsafe {
         use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
@@ -46,13 +70,13 @@ fn read_battery() -> Option<(u8, bool, Option<u32>)> {
         // BatteryFlag 128 = no battery, 255 = unknown.
         if GetSystemPowerStatus(&mut s).is_ok() && s.BatteryFlag != 128 && s.BatteryFlag != 255 && s.BatteryLifePercent <= 100 {
             let left = (s.BatteryLifeTime != u32::MAX).then(|| s.BatteryLifeTime / 60);
-            battery = Some((s.BatteryLifePercent, s.ACLineStatus == 1, left));
+            battery = Some((s.BatteryLifePercent, power_state(s.ACLineStatus, s.BatteryFlag, s.BatteryLifePercent), left));
         }
     }
     battery
 }
 #[cfg(not(windows))]
-fn read_battery() -> Option<(u8, bool, Option<u32>)> {
+fn read_battery() -> Option<(u8, Power, Option<u32>)> {
     None
 }
 
@@ -395,13 +419,14 @@ impl DeskWidget for Laptop {
             status_line(ui, '\u{E945}', t("Power mode"), mode, blue, sc);
         }
         // The battery only on computers that have one (a desktop PC shows nothing here).
-        if let (true, Some((pct, charging, left))) = (on("show_battery"), info.battery) {
-            let icon = if charging { '\u{E83E}' } else { '\u{E83F}' };
-            let detail = match (charging, left) {
-                (true, _) if pct >= 100 => t("charged").to_string(),
-                (true, _) => t("charging").to_string(),
-                (false, Some(m)) => tf("{}h {}m left", &[&(m / 60), &format!("{:02}", m % 60)]),
-                (false, None) => String::new(),
+        if let (true, Some((pct, power, left))) = (on("show_battery"), info.battery) {
+            let icon = if matches!(power, Power::Charging | Power::Charged) { '\u{E83E}' } else { '\u{E83F}' };
+            let detail = match (power, left) {
+                (Power::Charged, _) => t("charged").to_string(),
+                (Power::Charging, _) => t("charging").to_string(),
+                (Power::PluggedIn, _) => t("plugged in").to_string(),
+                (Power::OnBattery, Some(m)) => tf("{}h {}m left", &[&(m / 60), &format!("{:02}", m % 60)]),
+                (Power::OnBattery, None) => String::new(),
             };
             status_line(ui, icon, &tf("Battery {} %", &[&pct]), &detail, level_color_base(1.0 - pct as f32 / 100.0, base), sc);
             // The charge as a bar.
@@ -615,6 +640,16 @@ pub(super) fn read_bt_devices() -> Vec<(String, Option<u8>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plugged_in_is_not_the_same_as_charging() {
+        assert_eq!(power_state(0, 1, 80), Power::OnBattery);
+        assert_eq!(power_state(1, 8 | 1, 50), Power::Charging);
+        assert_eq!(power_state(1, 1, 80), Power::PluggedIn);
+        assert_eq!(power_state(1, 1, 100), Power::Charged);
+        // "Unknown" mains state, yet Windows says it charges.
+        assert_eq!(power_state(255, 8, 40), Power::Charging);
+    }
 
     #[test]
     fn two_widgets_add_up_and_old_wishes_fade() {

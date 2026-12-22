@@ -307,6 +307,7 @@ pub(super) static CA: &[(&str, &str)] = &[
     ("Chosen in each box's menu, under Keyboard shortcut.", "Es trien al menú de cada caixa, a «Drecera de teclat»."),
     ("Reset to defaults", "Restableix els valors predeterminats"),
     ("Computer", "Equip"),
+    ("plugged in", "endollada"),
     ("New, renamed and removed desktop files show up as soon as Windows reports them.", "Els fitxers de l'escriptori nous, reanomenats i eliminats apareixen tan bon punt Windows els notifica."),
     ("A copy of your layout is kept each time DesktopShepherd starts (the last 10).", "Es desa una còpia de la teva disposició cada cop que s'inicia DesktopShepherd (les últimes 10)."),
     ("Restore", "Restaura"),

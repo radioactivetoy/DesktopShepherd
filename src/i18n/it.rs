@@ -307,6 +307,7 @@ pub(super) static IT: &[(&str, &str)] = &[
     ("Chosen in each box's menu, under Keyboard shortcut.", "Si scelgono nel menu di ogni riquadro, in «Scorciatoia da tastiera»."),
     ("Reset to defaults", "Ripristina predefiniti"),
     ("Computer", "Computer"),
+    ("plugged in", "collegata"),
     ("New, renamed and removed desktop files show up as soon as Windows reports them.", "I file del desktop nuovi, rinominati e rimossi compaiono non appena Windows li segnala."),
     ("A copy of your layout is kept each time DesktopShepherd starts (the last 10).", "Una copia del tuo layout viene conservata a ogni avvio di DesktopShepherd (le ultime 10)."),
     ("Restore", "Ripristina"),
