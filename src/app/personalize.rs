@@ -595,7 +595,7 @@ const PAGE_FIELDS: &[(PTab, &[&str], &[&str])] = &[
         &["side_tabs", "tab_align", "tab_icons", "tabs_in_title", "group_dots", "header_style", "title_align", "title_weight", "title_color", "title_icon", "title_caps", "no_widget_icon", "show_count"],
     ),
     (PTab::Text, &["text_color", "text_mode", "text_shadow", "caption_size", "font", "show_captions"], &["name_color", "name_alpha", "caption_lines", "caption_pos", "name_backing"]),
-    (PTab::Icons, &["view", "group_by", "icon_size", "icon_spacing", "previews"], &["sel_color"]),
+    (PTab::Icons, &["view", "group_by", "icon_size", "icon_spacing", "previews", "icon_tint", "icon_tint_color"], &["sel_color"]),
     (PTab::Hover, &["accent_border", "border_hover_color", "hover_glow", "mouse_light", "hover_lift", "hover_zoom", "calm_icons", "title_on_hover"], &["item_hover", "title_hover_pill"]),
     (PTab::Evening, &["night_dim"], &[]),
 ];
@@ -1326,6 +1326,20 @@ fn tab_icons(ui: &mut egui::Ui, fence: &mut Fence, more: &mut More) -> bool {
         let sp = if fence.icon_spacing <= 0.0 { t("auto").to_string() } else { format!("{}", fence.icon_spacing.round()) };
         dirty |= slider_line(ui, t("Spacing"), None, sp, |ui| ui.add(egui::Slider::new(&mut fence.icon_spacing, 0.0..=200.0).step_by(2.0).show_value(false)));
         dirty |= switch_line(ui, t("Previews instead of icons"), Some(t("Pictures, PDFs, videos and documents show a small preview of their content (loaded in the background; uses a little more memory)")), &mut fence.previews);
+        let tones = [t("None"), t("Grey"), t("Own colour"), t("Wallpaper colour")];
+        if let Some(i) = list_line(ui, t("Icon colour"), Some(t("Full colour under the mouse and when selected")), "icon-tint", &tones, fence.icon_tint as usize) {
+            fence.icon_tint = i as u8;
+            dirty = true;
+        }
+        if fence.icon_tint == 2 {
+            let [r, g, b] = fence.icon_tint_color;
+            let mut tone = Color32::from_rgb(r, g, b);
+            if colour_line(ui, t("Own colour"), "icon-tint-colour", &mut tone, false) {
+                let [r, g, b, _] = tone.to_srgba_unmultiplied();
+                fence.icon_tint_color = [r, g, b];
+                dirty = true;
+            }
+        }
     });
     more_card(ui, t("Density, selected icon colour"), more, |ui| {
         dirty |= icon_options(ui, fence);

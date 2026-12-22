@@ -447,7 +447,7 @@ pub fn paint_row(painter: &egui::Painter, icons: &mut IconCache, item: &DeskItem
     let px = (icon / scale.max(0.01) * painter.ctx().pixels_per_point()).round() as u32;
     match if style.previews { icons.get_preview(&item.path, px) } else { icons.get(&item.path, px) } {
         Some(tex) => {
-            painter.image(tex, icon_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tint);
+            crate::fence_view::paint_icon(painter, tex, icon_rect, tint, style.icon_tint, hot || selected, &item.path);
         }
         None => {
             let c = if item.is_dir { Color32::from_rgb(232, 190, 80) } else { Color32::from_gray(120) };

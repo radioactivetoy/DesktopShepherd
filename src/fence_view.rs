@@ -70,6 +70,8 @@ pub struct TextStyle {
     pub name_right: bool,
     /// Windows' preview pictures instead of icons (`Fence.previews`).
     pub previews: bool,
+    /// The tone the icons are drawn in until hovered or selected (None = their own colours).
+    pub icon_tint: Option<Color32>,
 }
 
 pub fn text_style(fence: &Fence) -> TextStyle {
@@ -82,6 +84,63 @@ pub fn text_style(fence: &Fence) -> TextStyle {
         name_alpha: (fence.name_alpha.clamp(20, 100) as f32) / 100.0,
         name_right: fence.caption_pos == 1,
         previews: fence.previews,
+        icon_tint: icon_tint(fence),
+    }
+}
+
+/// The tone of the box's tinted icons (`Fence.icon_tint`); the shader multiplies each icon's
+/// brightness by it, so white gives plain grey.
+pub fn icon_tint(fence: &Fence) -> Option<Color32> {
+    let own = |rgb| {
+        let [r, g, b] = crate::ink::night_rgb(rgb);
+        Color32::from_rgb(r, g, b)
+    };
+    match fence.icon_tint {
+        1 => Some(Color32::WHITE),
+        2 => Some(own(fence.icon_tint_color)),
+        // Lifted a third of the way to white: the intense shade alone leaves icons murky.
+        // Grey while the wallpaper's colour is not known yet.
+        3 => Some(fence.wall_rgb.map_or(Color32::WHITE, |rgb| {
+            let v = vivid(rgb);
+            own([v.r(), v.g(), v.b()].map(|c| c + (255 - c) / 3))
+        })),
+        _ => None,
+    }
+}
+
+/// Added to a picture's u texture coordinate to have the pixel shader draw it tinted (egui.hlsl).
+pub const TINT_UV: f32 = 16.0;
+
+/// A plain colour as the shader would tint it (for drawings that are not pictures).
+pub fn tinted(c: Color32, tone: Option<Color32>) -> Color32 {
+    let Some(tone) = tone else { return c };
+    let l = 0.2126 * c.r() as f32 + 0.7152 * c.g() as f32 + 0.0722 * c.b() as f32;
+    let f = |t: u8| (l * t as f32 / 255.0).round() as u8;
+    Color32::from_rgba_premultiplied(f(tone.r()), f(tone.g()), f(tone.b()), c.a())
+}
+
+/// The vertex colour of a tinted icon: the tone, with the icon's dimming (calm, hidden) on top.
+fn mul_colour(a: Color32, b: Color32) -> Color32 {
+    let m = |x: u8, y: u8| ((x as u16 * y as u16 + 127) / 255) as u8;
+    Color32::from_rgba_premultiplied(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()), m(a.a(), b.a()))
+}
+
+/// Draws an icon's picture. `dim` is the calm / hidden fading. With a tone the icon is tinted, and
+/// gets its own colours back (in a short fade) while `full` (under the mouse, or selected).
+#[allow(clippy::too_many_arguments)]
+pub fn paint_icon(painter: &egui::Painter, tex: egui::TextureId, rect: Rect, dim: Color32, tone: Option<Color32>, full: bool, key: &str) {
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    let Some(tone) = tone else {
+        painter.image(tex, rect, uv, dim);
+        return;
+    };
+    // Asks for frames only while the fade runs.
+    let k = painter.ctx().animate_bool_with_time(egui::Id::new(("icon-tint", key)), full, 0.12);
+    if k < 1.0 {
+        painter.image(tex, rect, uv.translate(Vec2::new(TINT_UV, 0.0)), mul_colour(tone, dim));
+    }
+    if k > 0.0 {
+        painter.image(tex, rect, uv, dim.gamma_multiply(k));
     }
 }
 
@@ -1235,7 +1294,7 @@ pub fn paint_item(painter: &egui::Painter, icons: &mut IconCache, item: &DeskIte
     let px = (icon / scale.max(0.01) * painter.ctx().pixels_per_point()).round() as u32;
     match if style.previews { icons.get_preview(&item.path, px) } else { icons.get(&item.path, px) } {
         Some(tex) => {
-            painter.image(tex, draw_rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), tint);
+            paint_icon(painter, tex, draw_rect, tint, style.icon_tint, hot || selected, &item.path);
         }
         None => {
             // Placeholder while the real icon loads.
@@ -1450,6 +1509,22 @@ mod name_position_tests {
         let tall = Fence { caption_lines: 3, ..Fence::default() };
         let short = Fence { caption_lines: 1, ..Fence::default() };
         assert!(cell_size(&tall, (75.0, 0.0)).y > cell_size(&short, (75.0, 0.0)).y);
+    }
+
+    #[test]
+    fn icon_tint_follows_its_choice() {
+        let mut f = Fence { icon_tint_color: [10, 200, 30], ..Fence::default() };
+        assert_eq!(text_style(&f).icon_tint, None);
+        f.icon_tint = 1;
+        assert_eq!(icon_tint(&f), Some(Color32::WHITE));
+        f.icon_tint = 2;
+        assert_eq!(icon_tint(&f), Some(Color32::from_rgb(10, 200, 30)));
+        f.icon_tint = 3;
+        assert_eq!(icon_tint(&f), Some(Color32::WHITE), "wallpaper not read yet");
+        f.wall_rgb = Some([20, 40, 120]);
+        assert!(icon_tint(&f).is_some_and(|c| c.b() > c.r()));
+        assert!(f.uses_wallpaper_colour());
+        assert_eq!(tinted(Color32::from_rgb(255, 0, 0), Some(Color32::WHITE)), Color32::from_rgb(54, 54, 54));
     }
 
     #[test]
