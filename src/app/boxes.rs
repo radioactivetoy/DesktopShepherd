@@ -143,6 +143,15 @@ impl DeskApp {
             self.ui.widget_boxes = self.layout.fences.iter().filter(|f| f.widget.is_some()).map(|f| f.id).collect();
             self.ui.box_pics.retain(|id, _| ids.contains(id));
             let ink_gen_now = crate::backdrop::generation();
+            // Real frosted glass (trial): where it is on and works, it replaces the blur.
+            for f in self.layout.fences.iter_mut() {
+                if f.frost {
+                    f.frost_shown = hosts.can_frost(f.id);
+                } else {
+                    f.frost_shown = false;
+                    hosts.forget_frost(f.id);
+                }
+            }
             // Acrylic look: the program's blurred wallpaper, only while a shown box uses it.
             let wall_blur_wanted = !self.boxes_hidden && self.layout.fences.iter().any(|f| f.uses_wall_blur() && f.page == self.layout.current_page && !self.away.contains(&f.id));
             let wall_blur_changed = crate::backdrop::sync_wall_blur(&hosts.ctx, &mut self.ui.wall_blur, wall_blur_wanted);
@@ -483,6 +492,7 @@ fn box_look(fence: &Fence, settings: &crate::model::Settings, ink_dark: &HashMap
         radii: fence.corner_radii(),
         // The program's own blurred wallpaper replaces Windows' backdrop blur.
         blur: if fence.uses_wall_blur() { 0.0 } else { fence.blur as f32 / 40.0 },
+        frost: fence.frost_amounts(),
         no_activate: fence.widget.is_none(),
     }
 }
@@ -667,5 +677,6 @@ mod tests {
         assert!(box_look(&f, &settings, &dark).no_activate);
         f.blur = 20;
         assert_eq!(box_look(&f, &settings, &dark).blur, 0.5);
+        assert_eq!(box_look(&f, &settings, &dark).frost, None);
     }
 }

@@ -107,6 +107,17 @@ pub struct Fence {
     /// Frosted glass for this box: how strongly the desktop behind it is blurred (0 = clear),
     /// like the original's per-box effectDegree.
     pub blur: u8,
+    /// Real frosted glass (trial): its own blur strength (0..60) and colour intensity (percent,
+    /// 0 grey .. 200 rich) of what is behind the box, instead of `blur`.
+    #[serde(default)]
+    pub frost: bool,
+    #[serde(default = "default_frost_blur")]
+    pub frost_blur: u8,
+    #[serde(default = "default_frost_colour")]
+    pub frost_colour: u8,
+    /// The frosted glass is on and works here (worked out each pass; not saved).
+    #[serde(skip)]
+    pub frost_shown: bool,
     pub monitor_role: usize,
     pub monitor_name: String,
     pub monitor_offset: [f32; 2],
@@ -479,6 +490,10 @@ impl Default for Fence {
             icon_size: 48,
             widget: None,
             blur: 16,
+            frost: false,
+            frost_blur: default_frost_blur(),
+            frost_colour: default_frost_colour(),
+            frost_shown: false,
             monitor_role: 0,
             monitor_name: String::new(),
             monitor_offset: [0.0, 0.0],
@@ -567,6 +582,17 @@ impl Default for Fence {
 /// (the old "acrylic" look) instead of Windows' live backdrop blur.
 pub const MAX_BLUR: u8 = 40;
 
+/// The strongest blur of the real frosted glass (trial).
+pub const MAX_FROST_BLUR: u8 = 60;
+
+fn default_frost_blur() -> u8 {
+    20
+}
+
+fn default_frost_colour() -> u8 {
+    125
+}
+
 impl Fence {
     /// The drop shadow's colour now; `accent` is Windows' accent colour, `wall` the wallpaper's
     /// (black while that is not known yet).
@@ -586,7 +612,12 @@ impl Fence {
 
     /// True when the box shows the program's blurred wallpaper (Blur at its maximum).
     pub fn uses_wall_blur(&self) -> bool {
-        self.blur >= MAX_BLUR
+        self.blur >= MAX_BLUR && !self.frost_shown
+    }
+
+    /// The real frosted glass to show: [blur amount, saturation 0..2], None = the usual glass.
+    pub fn frost_amounts(&self) -> Option<[f32; 2]> {
+        self.frost_shown.then(|| [self.frost_blur.min(MAX_FROST_BLUR) as f32, self.frost_colour.min(200) as f32 / 100.0])
     }
 
     /// Takes over another box's whole look (colours, glass, border, text, icon size and
@@ -600,6 +631,9 @@ impl Fence {
         self.border_width = o.border_width;
         self.corner = o.corner;
         self.blur = o.blur;
+        self.frost = o.frost;
+        self.frost_blur = o.frost_blur;
+        self.frost_colour = o.frost_colour;
         self.text_color = o.text_color;
         self.text_shadow = o.text_shadow;
         self.font = o.font.clone();
@@ -1983,6 +2017,17 @@ mod move_tests {
     /// A saved look, written to the layout file and read back, gives a box every look option
     /// of the box it was saved from (corners, border, glass, text, effects…).
     #[test]
+    fn frosted_glass_replaces_the_blur_only_while_it_works() {
+        let mut f = Fence { blur: MAX_BLUR, frost: true, frost_blur: 200, frost_colour: 250, ..Fence::default() };
+        // Not working here (or no glass): the box is as if the switch were off.
+        assert_eq!((f.frost_amounts(), f.uses_wall_blur()), (None, true));
+        f.frost_shown = true;
+        assert_eq!((f.frost_amounts(), f.uses_wall_blur()), (Some([60.0, 2.0]), false));
+        let old: Fence = serde_json::from_str("{}").expect("old box");
+        assert_eq!((old.frost, old.frost_blur, old.frost_colour), (false, 20, 125));
+    }
+
+    #[test]
     fn preset_keeps_every_look_option() {
         let mut src = Fence::default();
         src.color = [10, 20, 30];
@@ -1991,6 +2036,9 @@ mod move_tests {
         src.border_width = 2.5;
         src.corner = 13.0;
         src.blur = 33;
+        src.frost = true;
+        src.frost_blur = 45;
+        src.frost_colour = 180;
         src.text_color = [40, 50, 60];
         src.text_shadow = !src.text_shadow;
         src.shadow_size = 180;
