@@ -131,13 +131,13 @@ fn fetch_icon(origin: &str) -> Result<egui::ColorImage, String> {
     let file = dir.join(cache_name(origin));
     // Already fetched on an earlier run.
     if let Ok(bytes) = std::fs::read(&file) {
-        if let Ok(img) = crate::imaging::decode_bytes_limited(&bytes) {
+        if let Ok(img) = crate::imaging::decode_icon_limited(&bytes) {
             let rgba = img.to_rgba8();
             return Ok(egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()));
         }
     }
     let bytes = crate::net::fetch(&format!("{origin}/favicon.ico"), MAX_ICON_BYTES, Duration::from_secs(15), true).map_err(|e| e.to_string())?;
-    let img = crate::imaging::decode_bytes_limited(&bytes)?;
+    let img = crate::imaging::decode_icon_limited(&bytes)?;
     let small = img.thumbnail(ICON_PX, ICON_PX).to_rgba8();
     if small.width() == 0 || small.height() == 0 {
         return Err("empty icon".into());
