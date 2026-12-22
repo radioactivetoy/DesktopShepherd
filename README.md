@@ -37,8 +37,9 @@ These rules decide what goes in and what stays out.
   music playing). While a full-screen app or game runs, or the screen is off or locked, the
   boxes stop drawing and give the shortcuts back (can be turned off in Settings).
 - **Privacy.** No telemetry, ever. Online features only work when you turn them on or add them:
-  weather (from Open-Meteo), agenda calendar links, and an optional once-a-day check for new
-  versions. They use Windows' own WinHTTP, run in the background, and send nothing about you.
+  weather, stock prices, agenda calendar links, website icons, your internet address, layout sync
+  through your own OneDrive, and a once-a-day check for new versions. They run in the background and
+  send nothing about you; the [privacy policy](docs/PRIVACY.md) lists exactly what each one asks for.
 - **Native look.** Real Windows glass (the same effect as the taskbar and Start menu), Segoe UI
   and Fluent icons, your Windows accent colour, light and dark menus.
 - **No web engine, no Electron.** It is Rust with its own small DirectX 11 renderer and egui for
@@ -73,8 +74,7 @@ These rules decide what goes in and what stays out.
 - **Snapping** to other boxes and screen edges, with an adjustable gap, and an optional grid.
   Hold Alt to place a box freely.
 - **Draw a box anywhere:** press Ctrl+Alt+B, drag a rectangle, choose Box, Folder box or a widget.
-  Or use "New" in the desktop right-click menu: the box appears where you clicked. Widgets are picked
-  from a gallery with a small picture of each.
+  Or use "New" in the desktop right-click menu: the box appears where you clicked.
 - A keyboard shortcut per box (Ctrl+Alt+F2 to F10) brings it into view; press again to roll it
   up or down.
 - Hide or show all boxes with one shortcut (default Ctrl+Alt+D) or from the tray menu.
@@ -143,7 +143,8 @@ in. **Enter** opens it, **Ctrl+Enter** opens its folder, **Esc** closes.
 
 ### Widgets
 
-Create a widget from a box's "New" menu, or draw one anywhere.
+**Add widget** (in a box's "New" menu, or after drawing a box) opens a gallery with a small picture
+of each one.
 
 | Widget | What it does |
 |---|---|
@@ -244,6 +245,8 @@ menu under **"Widget settings..."**, where the box's look can be changed too.
 - Saved layouts show their date, their boxes and a small drawing, so you know what you restore. You can
   save your own snapshots, and export or import your layout as a file.
 - The global shortcuts are changed by pressing the keys you want.
+- Personalize works the same way: a list of pages on the left, and an effect's details appear only while
+  the effect is on.
 - Deleted a box by mistake? Undo it (a note appears for a few seconds; also in the tray and in
   Settings).
 - Automatic layout backups, at least one a day while things change. A damaged layout file is kept aside, never
@@ -323,7 +326,7 @@ cargo build
 
 Read [docs/BUILDING.md](docs/BUILDING.md) first. In particular, never run `cargo update`: some
 crates are pinned. Releases are built by GitHub Actions on MSVC (`.github/workflows/release.yml`).
-Pushing a tag like `v1.0.12` publishes a Release; the tag must equal the version in `Cargo.toml`
+Pushing a tag like `v2.0.0` publishes a Release; the tag must equal the version in `Cargo.toml`
 or the workflow stops. The release holds the Setup, the Portable zip, `SHA256SUMS.txt` and
 `SHA256SUMS.txt.sig`. Tags containing `beta` or `rc` are marked as pre-releases.
 
