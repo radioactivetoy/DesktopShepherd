@@ -1210,7 +1210,7 @@ fn settings_rules(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &Sett
             ask(ui.ctx(), Some(Ask::ResetRules));
         }
     });
-    if asked(ui.ctx()) == Some(Ask::ResetRules) && confirm_row(ui, t("Really reset the sorting rules?"), t("Your tab rules are replaced by the ones DesktopShepherd starts with."), t("Reset to defaults")) {
+    if asked(ui.ctx()) == Some(Ask::ResetRules) && confirm_row(ui, t("Really reset the sorting rules?"), t("Your tab rules are replaced by the ones DesktopShepherd starts with."), t("Reset")) {
         s.categories = crate::model::default_categories();
         dirty = true;
     }

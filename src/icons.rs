@@ -55,7 +55,7 @@ const VERIFY_AFTER: Duration = Duration::from_secs(150);
 /// A load that takes longer than this is treated as hung (e.g. a shortcut to an offline drive).
 const STUCK_AFTER: Duration = Duration::from_secs(5);
 
-/// Whether icon pictures are kept on disk (Settings > Desktop). Off: the folder is deleted.
+/// Whether icon pictures are kept on disk (Settings > Desktop icons). Off: the folder is deleted.
 static DISK_CACHE: AtomicBool = AtomicBool::new(true);
 
 pub fn set_disk_cache(on: bool) {

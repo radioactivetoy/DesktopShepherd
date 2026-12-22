@@ -250,7 +250,7 @@ impl DeskApp {
                 });
                 // Part of the desktop (clicks don't bring it forward) and square Windows corners (the box
                 // draws its own): set up once, by the handle the host created.
-                // Fading while the mouse is away (Settings > Desktop): the compositor animates it.
+                // Fading while the mouse is away (Settings > Box behaviour): the compositor animates it.
                 {
                     let s = &self.layout.settings;
                     let menu_here = matches!(self.ui.menu.as_ref().map(|m| &m.target), Some(MenuTarget::Fence(i)) if *i == id);

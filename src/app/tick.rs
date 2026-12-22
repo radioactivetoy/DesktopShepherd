@@ -165,7 +165,7 @@ impl DeskApp {
 
     /// Look for a new version at start (after 20 s) and once a day.
     pub(super) fn schedule_update_check(&mut self) {
-        // New versions on GitHub (Settings > Updates): at start (after 20 s) and once a day.
+        // New versions on GitHub (Settings > General): at start (after 20 s) and once a day.
         if self.persist && !crate::store::is_packaged() && self.layout.settings.check_updates && self.layout.settings.updates_asked {
             if self.started_at.elapsed() >= Duration::from_secs(20) {
                 crate::update::check(Duration::from_secs(24 * 3600), false);
@@ -196,7 +196,7 @@ impl DeskApp {
         }
     }
 
-    /// App search setting, and a layout file picked in Settings > Layout (import).
+    /// App search setting, and a layout file picked in Settings > Backup and sync (import).
     pub(super) fn take_picked_layout(&mut self) {
         crate::apps::set_enabled(self.layout.settings.search_apps);
         if let Some(p) = self.picked_layout.lock().ok().and_then(|mut p| p.take()) {
