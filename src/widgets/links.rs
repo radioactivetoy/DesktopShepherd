@@ -176,6 +176,16 @@ fn request_icon(origin: &str) {
     }
 }
 
+/// After a graphics reset the textures are gone with the old device: ask for those icons again
+/// (they come back from the disk cache, nothing is downloaded).
+pub(super) fn reset_textures() {
+    if let Ok(mut g) = ICONS.lock() {
+        if let Some(map) = g.as_mut() {
+            map.retain(|_, v| !matches!(v, Icon::Done));
+        }
+    }
+}
+
 /// The texture of a site's icon when there is one; asks for it the first time. UI thread.
 fn icon_texture(ctx: &egui::Context, url: &str, waiting: &mut bool) -> Option<egui::TextureHandle> {
     let origin = origin_of(url)?;

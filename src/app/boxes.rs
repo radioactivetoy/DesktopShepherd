@@ -49,7 +49,10 @@ impl DeskApp {
                 self.icons.clear();
                 self.ui.hwnds.clear();
                 self.ui.rounded.clear();
-                // Textures of the old device: pictures behind the icons and the blurred wallpaper.
+                // Textures of the old device: pictures behind the icons, the blurred wallpaper, the
+                // look cards and website icons.
+                ui_kit::look_cards_reset();
+                crate::widgets::textures_lost();
                 self.ui.box_pics.clear();
                 self.ui.wall_blur = Default::default();
                 self.redraw_all = true;
