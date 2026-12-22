@@ -336,16 +336,8 @@ impl DeskApp {
             storage::backup_now(&self.layout);
             if from_sync {
                 l.keep_agenda_urls_from(&self.layout);
-                // Choices that belong to this PC stay as they are here.
-                let (mine, s) = (&self.layout.settings, &mut l.settings);
-                s.start_with_windows = mine.start_with_windows;
-                s.low_priority = mine.low_priority;
-                s.desktop_menu = mine.desktop_menu;
-                s.check_updates = mine.check_updates;
-                s.updates_asked = mine.updates_asked;
-                s.skipped_version = mine.skipped_version.clone();
-                s.sync_onedrive = mine.sync_onedrive;
             }
+            l.settings.keep_this_pcs_choices(&self.layout.settings, from_sync);
             sanitize(&mut l);
             self.layout = l;
             // A layout another PC saved holds that PC's box places. Put every box on its monitor

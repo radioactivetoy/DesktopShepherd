@@ -1494,7 +1494,7 @@ impl DeskApp {
                             (PTab::Icons, t("Icons and layout")),
                             (PTab::Hover, t("When the mouse is over")),
                             (PTab::Evening, t("Evening")),
-                            (PTab::Kinds, t("Tabs by kind")),
+                            (PTab::Kinds, t("Sorting rules")),
                         ];
                         let items: Vec<Option<(PTab, &str)>> = entries.iter().filter(|(c, _)| applies(*c)).map(|(c, n)| Some((*c, *n))).collect();
                         nav_list(ui, &items, &mut tab);
@@ -1537,7 +1537,7 @@ impl DeskApp {
                                 ui.spacing_mut().item_spacing.y = 8.0;
                                 if fence.folder.is_some() {
                                     let mut on = fence.kind_tabs;
-                                    if ui.checkbox(&mut on, t("Sort into tabs by kind")).on_hover_text(t("Splits this folder's items into tabs (Apps, Files, Pictures…) using the auto-sort tab rules")).changed() {
+                                    if ui.checkbox(&mut on, t("Sort into tabs by kind")).on_hover_text(t("Splits this folder's items into tabs (Apps, Files, Pictures…) using the sorting rules")).changed() {
                                         fence.kind_tabs = on;
                                         fence.sel_tab = 0;
                                         dirty = true;
@@ -1572,13 +1572,13 @@ impl DeskApp {
                                         dirty = true;
                                     }
                                 } else if fence.rule_tabs() {
-                                ui.label(egui::RichText::new(t("Each tab collects items by file type, name pattern (* and ?) and/or how recently they changed; the first matching rule wins. Drag the handle to change the order of the tabs. Folders and everything else get their own tabs.")).color(crate::theme::faint()).size(12.0));
+                                ui.label(egui::RichText::new(t("Each rule makes a tab: it collects items by file type, name pattern (* and ?) and/or how recently they changed; the first matching rule wins. Click a rule to change it; drag it or use the arrows to change the order. Folders and everything else get their own tabs.")).color(crate::theme::faint()).size(12.0));
                                 let own = fence.categories.is_some();
-                                if ui.radio(!own, t("Use the default tabs (set in Settings)")).clicked() && own {
+                                if ui.radio(!own, t("Use the default sorting rules (set in Settings)")).clicked() && own {
                                     fence.categories = None;
                                     dirty = true;
                                 }
-                                if ui.radio(own, t("Tabs just for this box")).clicked() && !own {
+                                if ui.radio(own, t("Sorting rules just for this box")).clicked() && !own {
                                     fence.categories = Some(default_rules.clone());
                                     dirty = true;
                                 }
@@ -1594,11 +1594,11 @@ impl DeskApp {
                                     ui.add_space(4.0);
                                     dirty |= rules_editor(ui, "box-rules", rules, &rule_items, false);
                                     ui.horizontal(|ui| {
-                                        if ui.button(t("Add tab rule")).clicked() {
+                                        if ui.button(t("Add sorting rule")).clicked() {
                                             rules.push(crate::model::CategoryRule { name: t("New tab").into(), ..Default::default() });
                                             dirty = true;
                                         }
-                                        if ui.button(t("Copy the default tabs")).clicked() {
+                                        if ui.button(t("Copy the default sorting rules")).clicked() {
                                             *rules = default_rules.clone();
                                             dirty = true;
                                         }

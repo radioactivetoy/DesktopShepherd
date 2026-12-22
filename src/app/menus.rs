@@ -277,6 +277,15 @@ pub(super) fn sep(ui: &mut egui::Ui) {
     ui.painter().hline(r.x_range().shrink(4.0), r.center().y, egui::Stroke::new(1.0_f32, crate::theme::line()));
 }
 
+/// A small grey heading above a group of choices.
+fn heading(ui: &mut egui::Ui, text: &str) {
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.add_space(14.0);
+        ui.label(egui::RichText::new(text).size(12.0).color(crate::theme::faint()));
+    });
+}
+
 /// Where "New folder or shortcut" puts things: a folder box's own folder, else the desktop.
 fn new_files_title(fence: &Fence) -> &'static str {
     if fence.shown_folder().is_some() {
@@ -379,7 +388,7 @@ fn fence_menu(ui: &mut egui::Ui, nav: &mut MenuNav, fence: &mut Fence, st: &mut 
             if fence.widget.is_none() {
                 if fence.folder.is_some() {
                     if row(ui, nav, icon::AUTO, t("Sort into tabs by kind"), fence.kind_tabs.then_some(icon::CHECK), true)
-                        .on_hover_text(t("Splits this folder's items into tabs (Apps, Files, Pictures…) using the auto-sort tab rules"))
+                        .on_hover_text(t("Splits this folder's items into tabs (Apps, Files, Pictures…) using the sorting rules"))
                         .clicked()
                     {
                         fence.kind_tabs = !fence.kind_tabs;

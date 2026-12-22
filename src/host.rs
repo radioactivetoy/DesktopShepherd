@@ -335,6 +335,23 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         push(egui::Event::PointerButton { pos: pos(), button: b, pressed, modifiers: modifiers() });
     };
     match m {
+        // Settings waits for a new shortcut: the next key combination is the answer, not typing.
+        // (Alt combinations arrive as "system" keys; left to Windows they would beep or open the
+        // window's menu.)
+        WM_KEYDOWN | WM_SYSKEYDOWN | WM_CHAR | WM_SYSCHAR if crate::runloop::capturing() != 0 && shared.lock().map(|s| s.can_close).unwrap_or(false) => {
+            if (m == WM_KEYDOWN || m == WM_SYSKEYDOWN) && (lp.0 >> 30) & 1 == 0 {
+                let mods = modifiers();
+                let win = (GetKeyState(0x5B) as u16 | GetKeyState(0x5C) as u16) & 0x8000 != 0;
+                let bits = [(mods.alt, crate::shortcuts::ALT), (mods.ctrl, crate::shortcuts::CTRL), (mods.shift, crate::shortcuts::SHIFT), (win, crate::shortcuts::WIN)];
+                crate::runloop::captured_key(bits.iter().filter(|b| b.0).fold(0, |a, b| a | b.1), wp.0 as u32);
+                if let Ok(mut s) = shared.lock() {
+                    s.dirty = true;
+                }
+                wake();
+            }
+            LRESULT(0)
+        }
+        WM_SYSCOMMAND if wp.0 & 0xFFF0 == SC_KEYMENU as usize && crate::runloop::capturing() != 0 => LRESULT(0),
         WM_MOUSEMOVE => {
             let start_tracking = shared.lock().map(|mut s| !std::mem::replace(&mut s.tracking, true)).unwrap_or(false);
             if start_tracking {
@@ -476,8 +493,14 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         }
         WM_SETFOCUS | WM_KILLFOCUS => {
             let f = m == WM_SETFOCUS;
+            let mut panel = false;
             if let Ok(mut s) = shared.lock() {
                 s.focused = f;
+                panel = s.can_close;
+            }
+            // Another window is in front: stop waiting for a new shortcut.
+            if !f && panel {
+                crate::runloop::end_capture();
             }
             push(egui::Event::WindowFocused(f));
             LRESULT(0)

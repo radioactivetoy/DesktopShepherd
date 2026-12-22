@@ -656,6 +656,14 @@ impl Fence {
     }
 }
 
+/// A key combination: modifier bits as in `shortcuts` and a Windows virtual-key code.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KeyCombo {
+    pub mods: u32,
+    pub vk: u32,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -696,6 +704,14 @@ pub struct Settings {
     pub hide_hotkey: usize,
     /// Quick Reveal shortcut (boxes above the windows for a moment): index into `runloop::SEARCH_HOTKEYS`, 0 = off.
     pub reveal_hotkey: usize,
+    /// Shortcuts the person pressed themselves; they win over the three indexes above, which stay
+    /// valid for an older version of the program.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub search_keys: Option<KeyCombo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hide_keys: Option<KeyCombo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reveal_keys: Option<KeyCombo>,
     /// Remember box positions separately for each monitor setup (laptop alone, docked, …).
     pub per_setup: bool,
     /// With no auto-sort box, desktop items in no box (new downloads, installer shortcuts...)
@@ -755,6 +771,23 @@ pub struct Settings {
     pub default_look_name: Option<String>,
 }
 
+impl Settings {
+    /// For a layout about to replace the one in use. Whether this PC syncs through OneDrive is only
+    /// ever changed by its switch: no backup, snapshot or imported file turns it on. A copy that
+    /// came from another PC (`from_sync`) also leaves the other choices that belong to this PC.
+    pub fn keep_this_pcs_choices(&mut self, mine: &Settings, from_sync: bool) {
+        self.sync_onedrive = mine.sync_onedrive;
+        if from_sync {
+            self.start_with_windows = mine.start_with_windows;
+            self.low_priority = mine.low_priority;
+            self.desktop_menu = mine.desktop_menu;
+            self.check_updates = mine.check_updates;
+            self.updates_asked = mine.updates_asked;
+            self.skipped_version = mine.skipped_version.clone();
+        }
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -776,6 +809,9 @@ impl Default for Settings {
             desktop_typing: 1,
             hide_hotkey: 5,
             reveal_hotkey: 0,
+            search_keys: None,
+            hide_keys: None,
+            reveal_keys: None,
             per_setup: false,
             default_box: None,
             hide_shortcut_ext: true,
@@ -2455,5 +2491,22 @@ mod old_look_tests {
         let g: Gradient = serde_json::from_str(r#"{"color2":[1,2,3],"alpha2":50,"angle":1}"#).expect("old fade");
         assert!(!g.wallpaper);
         assert_eq!((g.color2, g.alpha2, g.angle), ([1, 2, 3], 50, 1));
+    }
+}
+
+#[cfg(test)]
+mod this_pc_tests {
+    use super::*;
+
+    #[test]
+    fn only_the_switch_turns_sync_on() {
+        assert!(!Settings::default().sync_onedrive);
+        let mine = Settings::default();
+        for from_sync in [false, true] {
+            let mut other = Settings { sync_onedrive: true, low_priority: !mine.low_priority, ..Default::default() };
+            other.keep_this_pcs_choices(&mine, from_sync);
+            assert!(!other.sync_onedrive);
+            assert_eq!(other.low_priority == mine.low_priority, from_sync);
+        }
     }
 }
