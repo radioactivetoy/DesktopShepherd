@@ -93,6 +93,8 @@ pub const REGISTRY: &[WidgetKind] = &[
     WidgetKind { id: "links", label: "Links", icon: '\u{E71B}', default_size: [300.0, 280.0], make: || Box::new(Links) },
     // Drawn by the box itself (it needs the icon cache): see `recent_widget` in app.rs.
     WidgetKind { id: "recent", label: "Recent files", icon: '\u{E81C}', default_size: [300.0, 300.0], make: || Box::new(crate::recent::Recent) },
+    // Drawn by the box itself (it needs the icon cache): see `shelf_widget` in src/app/shelf_ui.rs.
+    WidgetKind { id: "shelf", label: "Shelf", icon: '\u{E838}', default_size: [300.0, 300.0], make: || Box::new(crate::shelf::Shelf) },
     WidgetKind { id: "countdown", label: "Countdown", icon: '\u{E7C1}', default_size: [260.0, 200.0], make: || Box::new(crate::countdown::Countdown) },
     WidgetKind { id: "quotes", label: "Stocks & currency", icon: '\u{E9D2}', default_size: [300.0, 240.0], make: || Box::new(crate::quotes::Quotes) },
     // Drawn by the box itself (it needs the desktop's icons): see `search_widget` in app.rs.
@@ -125,6 +127,7 @@ fn options(kind: &str) -> Vec<(&'static str, Value)> {
         "agenda" => vec![("days", json!(7))],
         "picture" => vec![("fill", json!(false)), ("interval", json!(5)), ("random", json!(false))],
         "links" => vec![("icons", json!(false))],
+        "shelf" => vec![("out", json!("copy"))],
         "recent" => vec![("count", json!(10)), ("types", json!("")), ("folders", json!(true))],
         "countdown" => vec![("hours", json!(false)), ("nearest", json!(false))],
         "quotes" => vec![("pct", json!(true)), ("interval", json!(15))],

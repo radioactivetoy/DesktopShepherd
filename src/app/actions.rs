@@ -4,18 +4,18 @@
 use super::*;
 
 impl DeskApp {
-    pub(super) fn act_drag_out(&mut self, from: u64, paths: Vec<String>) {
+    pub(super) fn act_drag_out(&mut self, from: u64, paths: Vec<String>, effects: u32) {
         let paths: Vec<String> = paths.into_iter().filter(|p| !desktop::is_virtual(p)).collect();
         // Windows runs the drag from here until the mouse is released (the other
         // program moves, copies or links the files; the desktop watcher then updates
         // the boxes). The box keeps them unless they were moved away.
         #[cfg(windows)]
         if let Some(hwnd) = self.hosts.as_ref().and_then(|h| h.hwnd(from)) {
-            crate::droptarget::drag_out(hwnd, &paths);
+            crate::droptarget::drag_out(hwnd, &paths, effects);
             let _ = self.scan_wake.send(());
         }
         #[cfg(not(windows))]
-        let _ = (from, paths);
+        let _ = (from, paths, effects);
         self.redraw_all = true;
     }
 
@@ -335,6 +335,14 @@ impl DeskApp {
             // with Windows' icons hidden and no auto-sort box (nothing would show
             // them there): they stay where they are.
             DropDecision::Ignore => {}
+            DropDecision::IntoShelf(id) => {
+                if let Some(w) = self.layout.fences.iter_mut().find(|f| f.id == id).and_then(|f| f.widget.as_mut()) {
+                    if crate::shelf::add(&mut w.data, &paths) {
+                        self.mark_dirty();
+                        self.redraw_all = true;
+                    }
+                }
+            }
             DropDecision::MoveTo { id, tab } => {
                 for p in paths {
                     self.actions.push(Act::MoveItem { path: p, to: id, tab });

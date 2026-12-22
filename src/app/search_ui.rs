@@ -29,7 +29,7 @@ fn one_line(p: &egui::Painter, mut job: egui::text::LayoutJob, width: f32) -> Ar
 }
 
 /// `one_line` for a text in a single style.
-fn one_line_of(p: &egui::Painter, text: &str, size: f32, color: Color32, width: f32) -> Arc<egui::Galley> {
+pub(super) fn one_line_of(p: &egui::Painter, text: &str, size: f32, color: Color32, width: f32) -> Arc<egui::Galley> {
     one_line(p, egui::text::LayoutJob::simple_singleline(text.to_string(), FontId::proportional(size), color), width)
 }
 

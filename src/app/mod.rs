@@ -39,6 +39,7 @@ mod gallery;
 mod personalize;
 mod rename;
 mod search_ui;
+mod shelf_ui;
 mod settings_find;
 mod settings_pages;
 #[cfg(windows)]
@@ -103,6 +104,7 @@ pub use style::{accent, TrayCmd};
 use style::{icon, make_tray, refresh_accent, setup_style};
 use fence_logic::{drop_items_decision, typed_command, DropDecision, TypedCmd};
 use rename::{rename_in_place, RenameState};
+use shelf_ui::shelf_widget;
 use search_ui::{recent_widget, search_widget, SearchCache, SearchState};
 use settings_pages::rules_editor;
 #[cfg(test)]
@@ -135,7 +137,8 @@ enum Act {
     /// are first moved or copied onto the desktop (like dropping them there in Explorer).
     DropFiles { paths: Vec<String>, to: u64, tab: usize, op: u8, folder: Option<String> },
     /// Icons dragged out of box `from` over another program's window: Windows' drag takes over.
-    DragOut { from: u64, paths: Vec<String> },
+    /// `effects`: what the other program may do (`DROPEFFECT` bits: 1 copy, 2 move, 4 link; 7 = any).
+    DragOut { from: u64, paths: Vec<String>, effects: u32 },
     /// A new folder (or text file) in box `in_box` (0 = the default box), then its name is edited.
     NewFile { folder: bool, in_box: u64 },
     /// A new shortcut to a file (or folder) the person picks, put in box `in_box`.
@@ -1045,7 +1048,7 @@ impl DeskApp {
                 }
                 Act::NewFile { folder, in_box } => self.create_new(folder, in_box),
                 Act::NewShortcut { folder, in_box } => self.create_shortcut(folder, in_box),
-                Act::DragOut { from, paths } => self.act_drag_out(from, paths),
+                Act::DragOut { from, paths, effects } => self.act_drag_out(from, paths, effects),
                 Act::DropFiles { paths, to, tab, op, folder } => self.act_drop_files(paths, to, tab, op, folder),
                 Act::MoveToNewFence { path } => self.act_move_to_new_box(path),
                 Act::NewFence { auto } => self.act_new_box(auto),
