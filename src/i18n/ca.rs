@@ -123,6 +123,7 @@ pub(super) static CA: &[(&str, &str)] = &[
     ("Folder or shortcut in this folder", "Carpeta o drecera en aquesta carpeta"),
     ("Auto-sort: gather everything else", "Classificació automàtica: reuneix la resta"),
     ("Ctrl+Z", "Ctrl+Z"),
+    ("Main", "Principal"),
     ("Rename tab", "Canvia el nom de la pestanya"),
     ("Delete tab", "Elimina la pestanya"),
     ("Its items go back to the desktop", "Els seus elements tornen a l'escriptori"),

@@ -1311,7 +1311,7 @@ pub fn paint_static(painter: &egui::Painter, icons: &mut IconCache, fence: &Fenc
     }
     let sel = fence.sel_tab.min(tabs.len().saturating_sub(1));
     if let Some(strip) = a.tabs {
-        let names: Vec<String> = tabs.iter().map(|t| t.0.clone()).collect();
+        let names: Vec<String> = tabs.iter().map(|t| crate::i18n::box_tab_name(&t.0, fence.rule_tabs())).collect();
         paint_tabs(painter, fence, strip, &names, sel, scale);
     }
     let cell = cell_size(fence, desk.spacing) * scale;

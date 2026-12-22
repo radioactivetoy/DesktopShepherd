@@ -981,7 +981,7 @@ fn tab_menu(ui: &mut egui::Ui, nav: &mut MenuNav, fence: &mut Fence, tab: usize,
     let mut close = false;
     if row(ui, nav, icon::RENAME, t("Rename tab"), None, true).clicked() {
         if let Some(t) = fence.tabs.get(tab) {
-            st.renaming = Some((fence.id, Some(tab), t.name.clone()));
+            st.renaming = Some((fence.id, Some(tab), crate::i18n::box_tab_name(&t.name, false)));
             st.box_cmds.push((fence.id, ViewportCommand::Focus));
         }
         close = true;
@@ -1030,7 +1030,7 @@ fn item_menu(ui: &mut egui::Ui, nav: &mut MenuNav, from: u64, from_auto: bool, i
             back(ui, nav, page, t("Move to"));
             if let Some((_, _, tabs)) = targets.iter().find(|t| t.0 == id) {
                 for (ti, tn) in tabs.iter().enumerate() {
-                    if row(ui, nav, icon::TAB, tn, None, true).clicked() {
+                    if row(ui, nav, icon::TAB, &crate::i18n::box_tab_name(tn, false), None, true).clicked() {
                         actions.push(Act::MoveItem { path: it.path.clone(), to: id, tab: ti });
                         close = true;
                     }

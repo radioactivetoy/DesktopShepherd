@@ -123,6 +123,7 @@ pub(super) static IT: &[(&str, &str)] = &[
     ("Folder or shortcut in this folder", "Cartella o collegamento in questa cartella"),
     ("Auto-sort: gather everything else", "Ordinamento automatico: raccogli tutto il resto"),
     ("Ctrl+Z", "Ctrl+Z"),
+    ("Main", "Principale"),
     ("Rename tab", "Rinomina scheda"),
     ("Delete tab", "Elimina scheda"),
     ("Its items go back to the desktop", "I suoi elementi tornano sul desktop"),
