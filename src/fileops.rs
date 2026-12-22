@@ -1163,6 +1163,8 @@ impl Drop for Busy {
 /// downloads (`DesktopShepherd-update-*`) and the rescued archive-tool drops
 /// (`DesktopShepherd-drop\<stamp>`). All errors are ignored; meant for a background thread.
 pub fn sweep_old_temp() {
+    // (The program an update replaced, if it was still in use then.)
+    crate::install::sweep_replaced(&crate::install::install_dir());
     let limit = std::time::Duration::from_secs(24 * 3600);
     let now = std::time::SystemTime::now();
     let old = |p: &std::path::Path| -> bool {

@@ -127,6 +127,82 @@ fn stop_running() -> bool {
     }
 }
 
+/// The new program's name in its folder until it takes the old one's place.
+const NEW_NAME: &str = "DesktopShepherd.new.exe";
+/// Replaced programs that could not be deleted yet start with this.
+const OLD_PREFIX: &str = "DesktopShepherd.old-";
+/// How long a file that another program holds is tried again.
+const FILE_PATIENCE: Duration = Duration::from_secs(12);
+
+/// Tries `job` until it works or `patience` is over (a security scan or an ending process may hold
+/// a file for a moment).
+fn keep_trying(patience: Duration, mut job: impl FnMut() -> std::io::Result<()>) -> std::io::Result<()> {
+    let start = Instant::now();
+    loop {
+        match job() {
+            Err(_) if start.elapsed() < patience => std::thread::sleep(Duration::from_millis(250)),
+            r => return r,
+        }
+    }
+}
+
+/// Clears read-only and hidden: a copy takes these over from its source, and Windows then refuses
+/// ("Access is denied") to write over or delete the file.
+fn plain_file(p: &Path) {
+    use windows::Win32::Storage::FileSystem::{SetFileAttributesW, FILE_ATTRIBUTE_NORMAL};
+    unsafe {
+        let _ = SetFileAttributesW(&HSTRING::from(p.as_os_str()), FILE_ATTRIBUTE_NORMAL);
+    }
+}
+
+/// Removes what earlier updates left in the program folder (still in use: left for next time).
+pub fn sweep_replaced(dir: &Path) {
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            if e.file_name().to_string_lossy().starts_with(OLD_PREFIX) {
+                plain_file(&e.path());
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+}
+
+/// Puts a copy of `me` beside the installed program, ready to take its place. Done while the old one
+/// still runs, so a blocked folder changes nothing.
+fn bring_new(me: &Path, dir: &Path, patience: Duration) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(dir)?;
+    sweep_replaced(dir);
+    let new = dir.join(NEW_NAME);
+    keep_trying(patience, || {
+        plain_file(&new);
+        std::fs::copy(me, &new).map(|_| ())
+    })?;
+    plain_file(&new);
+    Ok(new)
+}
+
+/// Gives the new program the old one's place. The old file is renamed, not written over: Windows
+/// allows that even while a process of it (the menu helper takes a moment to end) still runs. If the
+/// new one can't take the place, the old one gets it back.
+fn swap_in(new: &Path, exe: &Path, patience: Duration) -> std::io::Result<()> {
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    let old = exe.with_file_name(format!("{OLD_PREFIX}{stamp}.exe"));
+    keep_trying(patience, || {
+        let had_one = exe.exists();
+        if had_one {
+            std::fs::rename(exe, &old)?;
+        }
+        std::fs::rename(new, exe).inspect_err(|_| {
+            if had_one {
+                let _ = std::fs::rename(&old, exe);
+            }
+        })
+    })?;
+    plain_file(&old);
+    let _ = std::fs::remove_file(&old);
+    Ok(())
+}
+
 /// A Start menu shortcut to `exe`.
 fn make_shortcut(exe: &Path, lnk: &Path) -> windows::core::Result<()> {
     use windows::core::Interface;
@@ -197,18 +273,29 @@ pub fn run_setup(silent: bool) -> i32 {
     if !silent && !ask(&q, MB_YESNO | MB_ICONQUESTION) {
         return 0;
     }
+    let failed = |step: &str, e: &std::io::Error| {
+        crate::storage::log_line(&format!("setup: {step} failed: {e}"));
+        let text = tf("Could not copy the program to\n{}\n\n{}", &[&dir.display(), e]);
+        let hint = crate::i18n::t("Another program, often security software, is holding or blocking the file. Wait a minute and run the setup again. If it keeps happening, restart the PC first.");
+        say(silent, &format!("{text}\n\n{hint}"), MB_ICONWARNING);
+    };
+    let new = match std::env::current_exe().and_then(|me| bring_new(&me, &dir, FILE_PATIENCE)) {
+        Ok(new) => new,
+        Err(e) => {
+            failed("copying the new program", &e);
+            return 1;
+        }
+    };
     // Noted before stopping it: what was running is started again.
     let was_running = is_running();
     if !stop_running() {
+        let _ = std::fs::remove_file(&new);
         say(silent, &tf("{} is still running and didn't close. Quit it from its tray icon, then run the setup again.", &[&APP]), MB_ICONWARNING);
         return 1;
     }
-    let installed = std::env::current_exe().and_then(|me| {
-        std::fs::create_dir_all(&dir)?;
-        std::fs::copy(&me, &exe)
-    });
-    if let Err(e) = installed {
-        say(silent, &tf("Could not copy the program to\n{}\n\n{}", &[&dir.display(), &e]), MB_ICONWARNING);
+    if let Err(e) = swap_in(&new, &exe, FILE_PATIENCE) {
+        let _ = std::fs::remove_file(&new);
+        failed("replacing the program", &e);
         if was_running {
             start_again(&exe, &dir);
         }
@@ -343,6 +430,79 @@ mod tests {
 
     fn v(a: &[&str]) -> Vec<String> {
         a.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// An empty folder of its own for one test.
+    fn folder(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("shepherd-install-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).expect("folder");
+        d
+    }
+
+    #[test]
+    fn a_running_program_is_replaced() {
+        let d = folder("running");
+        let exe = d.join("DesktopShepherd.exe");
+        // Any program that stays open for a while.
+        let ping = PathBuf::from(std::env::var_os("SystemRoot").expect("Windows")).join("System32").join("PING.EXE");
+        std::fs::copy(ping, &exe).expect("copy");
+        let mut child = std::process::Command::new(&exe).args(["-n", "60", "127.0.0.1"]).stdout(std::process::Stdio::null()).spawn().expect("start");
+        let me = d.join("source.bin");
+        std::fs::write(&me, b"the new one").expect("write");
+        let r = bring_new(&me, &d, Duration::ZERO).and_then(|new| swap_in(&new, &exe, Duration::ZERO));
+        let got = std::fs::read(&exe);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(r.is_ok(), "{r:?}");
+        assert_eq!(got.expect("read"), b"the new one");
+        // Once it has ended, the next sweep removes the old file.
+        let _ = keep_trying(Duration::from_secs(5), || {
+            sweep_replaced(&d);
+            let left = std::fs::read_dir(&d)?.flatten().any(|e| e.file_name().to_string_lossy().starts_with(OLD_PREFIX));
+            if left { Err(std::io::Error::other("still there")) } else { Ok(()) }
+        });
+        assert_eq!(std::fs::read_dir(&d).expect("list").count(), 2, "the program and the test's source");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn read_only_files_do_not_stop_an_update() {
+        use windows::Win32::Storage::FileSystem::{SetFileAttributesW, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_READONLY};
+        let d = folder("read-only");
+        let (exe, me) = (d.join("DesktopShepherd.exe"), d.join("source.bin"));
+        for p in [&exe, &me, &d.join(NEW_NAME)] {
+            std::fs::write(p, if *p == me { "new" } else { "old" }).expect("write");
+            unsafe { SetFileAttributesW(&HSTRING::from(p.as_os_str()), FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN).expect("attributes") };
+        }
+        let r = bring_new(&me, &d, Duration::ZERO).and_then(|new| swap_in(&new, &exe, Duration::ZERO));
+        assert!(r.is_ok(), "{r:?}");
+        assert_eq!(std::fs::read(&exe).expect("read"), b"new");
+        assert!(!std::fs::metadata(&exe).expect("metadata").permissions().readonly());
+        assert_eq!(std::fs::read_dir(&d).expect("list").count(), 2, "the old file is gone");
+        plain_file(&me);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_old_program_stays_when_the_new_one_cannot_take_its_place() {
+        let d = folder("stays");
+        let exe = d.join("DesktopShepherd.exe");
+        std::fs::write(&exe, b"old").expect("write");
+        assert!(swap_in(&d.join("missing.exe"), &exe, Duration::ZERO).is_err());
+        assert_eq!(std::fs::read(&exe).expect("read"), b"old");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_held_file_is_tried_again() {
+        let mut n = 0;
+        let r = keep_trying(Duration::from_secs(5), || {
+            n += 1;
+            if n < 3 { Err(std::io::Error::other("held")) } else { Ok(()) }
+        });
+        assert!(r.is_ok() && n == 3);
+        assert!(keep_trying(Duration::ZERO, || Err(std::io::Error::other("held"))).is_err());
     }
 
     #[test]
