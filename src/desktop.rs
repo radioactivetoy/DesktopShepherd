@@ -1889,19 +1889,40 @@ pub fn watch_folders(dirs: impl Fn() -> Vec<(PathBuf, bool)> + Send + 'static, c
             use windows::Win32::Foundation::{BOOL, HANDLE, WAIT_TIMEOUT};
             use windows::Win32::Storage::FileSystem::{
                 FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification, FILE_NOTIFY_CHANGE,
-                FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME,
+                FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE, FILE_NOTIFY_CHANGE_SIZE,
             };
             use windows::Win32::System::Threading::WaitForMultipleObjects;
-            // Names only: the reader compares just path and name (app.rs), so a write to a file that
-            // is downloading or being edited (size / date changes) would wake it for nothing.
-            let filter = FILE_NOTIFY_CHANGE(FILE_NOTIFY_CHANGE_FILE_NAME.0 | FILE_NOTIFY_CHANGE_DIR_NAME.0);
-            // One watch per folder, kept open until the folder is no longer wanted: a folder that
+            // Two watches per folder, so the two kinds of change can be told apart: names (new,
+            // deleted, renamed) are read at once; size and date (a file downloading or being
+            // edited, shown in Details view and date order) at most once every few seconds.
+            let filters = [
+                FILE_NOTIFY_CHANGE(FILE_NOTIFY_CHANGE_FILE_NAME.0 | FILE_NOTIFY_CHANGE_DIR_NAME.0),
+                FILE_NOTIFY_CHANGE(FILE_NOTIFY_CHANGE_SIZE.0 | FILE_NOTIFY_CHANGE_LAST_WRITE.0),
+            ];
+            // Both watches of one folder, or none of them.
+            let open_watch = |d: &(PathBuf, bool)| -> Option<[HANDLE; 2]> {
+                let one = |f| FindFirstChangeNotificationW(&HSTRING::from(d.0.as_os_str()), BOOL(d.1 as i32), f).ok().filter(|h| !h.is_invalid());
+                let names = one(filters[0])?;
+                let Some(content) = one(filters[1]) else {
+                    let _ = FindCloseChangeNotification(names);
+                    return None;
+                };
+                Some([names, content])
+            };
+            let close = |hs: [HANDLE; 2]| {
+                for h in hs {
+                    let _ = FindCloseChangeNotification(h);
+                }
+            };
+            // When the folders were last reported as changed.
+            let mut last_read: Option<std::time::Instant> = None;
+            // One pair per folder, kept open until the folder is no longer wanted: a folder that
             // can't be opened (drive not plugged in, share away) never disturbs the others, and
             // no change is lost while it is retried (every 4 s).
-            let mut open: Vec<((PathBuf, bool), HANDLE)> = Vec::new();
-            let close_all = |hs: &mut Vec<((PathBuf, bool), HANDLE)>| {
+            let mut open: Vec<((PathBuf, bool), [HANDLE; 2])> = Vec::new();
+            let close_all = |hs: &mut Vec<((PathBuf, bool), [HANDLE; 2])>| {
                 for (_, h) in hs.drain(..) {
-                    let _ = FindCloseChangeNotification(h);
+                    close(h);
                 }
             };
             loop {
@@ -1911,7 +1932,7 @@ pub fn watch_folders(dirs: impl Fn() -> Vec<(PathBuf, bool)> + Send + 'static, c
                 open.retain(|(k, h)| {
                     let keep = want.contains(k);
                     if !keep {
-                        let _ = FindCloseChangeNotification(*h);
+                        close(*h);
                     }
                     keep
                 });
@@ -1921,20 +1942,26 @@ pub fn watch_folders(dirs: impl Fn() -> Vec<(PathBuf, bool)> + Send + 'static, c
                     }
                     // A folder that doesn't exist (yet) is just not watched; the scanner's
                     // once-a-minute read still covers it.
-                    if let Ok(h) = FindFirstChangeNotificationW(&HSTRING::from(d.0.as_os_str()), BOOL(d.1 as i32), filter) {
-                        if !h.is_invalid() {
-                            open.push((d.clone(), h));
-                        }
+                    if let Some(h) = open_watch(d) {
+                        open.push((d.clone(), h));
                     }
                 }
                 if open.is_empty() {
                     std::thread::sleep(std::time::Duration::from_secs(4));
                     continue;
                 }
-                // At most 64 handles can be waited on at once (far more than needed here).
-                let handles: Vec<HANDLE> = open.iter().take(64).map(|(_, h)| *h).collect();
+                // At most 64 handles can be waited on at once (far more than needed here): the name
+                // watches come first. Just after a read the size and date watches are left out;
+                // what happens meanwhile stays signalled on them, so it is read when they return.
+                let holdoff = content_holdoff(last_read.map(|t| t.elapsed()));
+                let mut handles: Vec<HANDLE> = open.iter().map(|(_, h)| h[0]).collect();
+                if holdoff.is_none() {
+                    handles.extend(open.iter().map(|(_, h)| h[1]));
+                }
+                handles.truncate(64);
                 let n = handles.len();
-                let r = WaitForMultipleObjects(&handles, BOOL(0), 4000);
+                let wait = holdoff.map_or(4000, |d| (d.as_millis() as u32 + 1).min(4000));
+                let r = WaitForMultipleObjects(&handles, BOOL(0), wait);
                 if r == WAIT_TIMEOUT {
                     continue;
                 }
@@ -1948,11 +1975,12 @@ pub fn watch_folders(dirs: impl Fn() -> Vec<(PathBuf, bool)> + Send + 'static, c
                 let _ = FindNextChangeNotification(handles[i]);
                 // Let a burst of changes (a copy of many files) settle, then one read.
                 std::thread::sleep(std::time::Duration::from_millis(300));
-                for h in &handles {
+                for h in open.iter().flat_map(|(_, h)| h) {
                     if WaitForMultipleObjects(std::slice::from_ref(h), BOOL(0), 0) != WAIT_TIMEOUT {
                         let _ = FindNextChangeNotification(*h);
                     }
                 }
+                last_read = Some(std::time::Instant::now());
                 if !changed() {
                     break;
                 }
@@ -1967,6 +1995,29 @@ pub fn watch_folders(dirs: impl Fn() -> Vec<(PathBuf, bool)> + Send + 'static, c
     #[cfg(not(windows))]
     {
         let _ = (dirs, changed);
+    }
+}
+
+/// While files only change size or date (a download, a log), they are read at most this often.
+const CONTENT_READ_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How much longer to leave size and date changes waiting, given the time since the last read
+/// (None: none yet). None: they can be read now.
+fn content_holdoff(since_last_read: Option<std::time::Duration>) -> Option<std::time::Duration> {
+    CONTENT_READ_EVERY.checked_sub(since_last_read?).filter(|d| !d.is_zero())
+}
+
+#[cfg(test)]
+mod watch_tests {
+    use super::content_holdoff;
+    use std::time::Duration;
+
+    #[test]
+    fn size_changes_are_read_at_most_every_five_seconds() {
+        assert_eq!(content_holdoff(None), None);
+        assert_eq!(content_holdoff(Some(Duration::from_secs(2))), Some(Duration::from_secs(3)));
+        assert_eq!(content_holdoff(Some(Duration::from_secs(5))), None);
+        assert_eq!(content_holdoff(Some(Duration::from_secs(60))), None);
     }
 }
 
