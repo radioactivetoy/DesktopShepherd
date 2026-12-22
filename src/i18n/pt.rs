@@ -345,6 +345,8 @@ pub(super) static PT: &[(&str, &str)] = &[
     ("Plum", "Ameixa"),
     ("Ember", "Brasa"),
     ("Glass (clear)", "Vidro (transparente)"),
+    ("changed", "alterado"),
+    ("Reset this page", "Repor esta página"),
     ("Shape, border and shadow", "Forma, contorno e sombra"),
     ("Text", "Texto"),
     ("When the mouse is over", "Ao passar o rato"),

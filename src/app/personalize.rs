@@ -535,17 +535,94 @@ fn page_head(ui: &mut egui::Ui, title: &str, sub: Option<&str>) {
     }
 }
 
-/// The card with a page's less used options.
-fn more_card(ui: &mut egui::Ui, listed: &str, add: impl FnOnce(&mut egui::Ui)) {
+/// The "More options" card of a page: whether it is open, and whether something in it is not as
+/// the default look has it.
+#[derive(Clone, Copy)]
+struct More {
+    open: bool,
+    changed: bool,
+}
+
+/// The card with a page's less used options, closed until its line is clicked; it opens in place.
+fn more_card(ui: &mut egui::Ui, listed: &str, more: &mut More, add: impl FnOnce(&mut egui::Ui)) {
     ui_kit::section(ui, |ui| {
-        ui_kit::block_row(ui, |ui| {
-            ui.vertical(|ui| {
-                ui.label(egui::RichText::new(t("More options")).size(14.5).color(crate::theme::text()));
-                ui.label(egui::RichText::new(listed).size(12.0).color(crate::theme::faint()));
-            });
+        let title = if more.changed { format!("{} · {}", t("More options"), t("changed")) } else { t("More options").to_string() };
+        let mark = if more.open { icon::UP } else { icon::DOWN };
+        let line = ui_kit::fit_row(ui, &title, Some(listed), 24.0, |ui| {
+            ui.label(egui::RichText::new(mark.to_string()).size(13.0).color(crate::theme::soft()));
         });
-        add(ui);
+        if ui.interact(line, ui.id().with("more-options"), Sense::click()).on_hover_cursor(CursorIcon::PointingHand).clicked() {
+            more.open = !more.open;
+        }
+        if more.open {
+            add(ui);
+        }
     });
+}
+
+// ---- Which option belongs to which page ------------------------------------------------------------
+
+/// The options of each page that has a "Reset this page", by their names in the saved layout: the
+/// ones always shown, and the ones under "More options". Every option of a look is on exactly one
+/// page or in `NOT_ON_A_PAGE` (a test checks it).
+const PAGE_FIELDS: &[(PTab, &[&str], &[&str])] = &[
+    (PTab::Colour, &["color", "alpha", "wallpaper_tint", "blur", "bg_image", "bg_dim", "bg_blur"], &["blur_bright", "blur_gray", "gradient", "texture", "texture_strength"]),
+    (PTab::Shape, &["corner", "border_width", "border_style", "border_color", "shadow", "raised"], &["square_corners", "wallpaper_border", "border_gradient", "shadow_size", "shadow_strength"]),
+    (
+        PTab::Title,
+        &["title_pos", "title_size", "tab_pos", "tab_style"],
+        &["side_tabs", "tab_align", "tab_icons", "tabs_in_title", "group_dots", "header_style", "title_align", "title_weight", "title_color", "title_icon", "title_caps", "no_widget_icon", "show_count"],
+    ),
+    (PTab::Text, &["text_color", "text_mode", "text_shadow", "caption_size", "font", "show_captions"], &["name_color", "name_alpha", "caption_lines", "caption_pos", "name_backing"]),
+    (PTab::Icons, &["view", "group_by", "icon_size", "icon_spacing", "previews"], &["sel_color"]),
+    (PTab::Hover, &["accent_border", "border_hover_color", "hover_glow", "hover_lift", "hover_zoom", "calm_icons", "title_on_hover"], &["item_hover", "title_hover_pill"]),
+    (PTab::Evening, &["night_dim"], &[]),
+];
+
+/// What a saved look also carries but no page resets: the box itself (its name is not part of a
+/// look, its place, contents and kind), and options set elsewhere (`overflow`, `hotkey`, the menu's
+/// switches) or no longer used (`wall_blur`).
+#[cfg(test)]
+const NOT_ON_A_PAGE: &[&str] = &[
+    "id", "name", "rect", "expanded", "locked", "auto_sort", "tabs", "sel_tab", "sort", "sort_reverse", "widget", "monitor_role", "monitor_name", "monitor_offset", "folder", "smart", "page",
+    "overflow", "hotkey", "categories", "kind_tabs", "hide_when_empty", "wall_blur", "day_look", "before_group",
+];
+
+fn page_fields(tab: PTab) -> Option<(&'static [&'static str], &'static [&'static str])> {
+    PAGE_FIELDS.iter().find(|p| p.0 == tab).map(|p| (p.1, p.2))
+}
+
+/// Box `f` with the options of page `tab`, and only those, as the default look has them (the
+/// person's default look if one is set, else the program's own). Like "Reset to default look", the
+/// box keeps its picture while there is no default look, and its title symbol and placement when
+/// the "keep" options say so.
+fn page_reset(f: &Fence, tab: PTab, settings: &crate::model::Settings) -> Fence {
+    let mut base = Fence::default();
+    if let Some(look) = &settings.default_look {
+        base.copy_look_from(look);
+    }
+    let (Some((main, more)), Ok(mut now), Ok(base)) = (page_fields(tab), serde_json::to_value(f), serde_json::to_value(&base)) else { return f.clone() };
+    let Some(object) = now.as_object_mut() else { return f.clone() };
+    for key in main.iter().chain(more) {
+        let kept = (settings.default_look.is_none() && matches!(*key, "bg_image" | "bg_dim" | "bg_blur"))
+            || (settings.look_keep_title_icon && *key == "title_icon")
+            || (settings.look_keep_title_pos && matches!(*key, "title_pos" | "title_align" | "title_on_hover"));
+        if let (false, Some(value)) = (kept, base.get(*key)) {
+            object.insert(key.to_string(), value.clone());
+        }
+    }
+    match serde_json::from_value::<Fence>(now) {
+        // (What is not saved stays as it was.)
+        Ok(new) => Fence { wall_rgb: f.wall_rgb, browse: f.browse.clone(), ..new },
+        Err(_) => f.clone(),
+    }
+}
+
+/// Whether something under the page's "More options" is not as "Reset this page" would leave it.
+fn more_changed(f: &Fence, tab: PTab, settings: &crate::model::Settings) -> bool {
+    let Some((_, more)) = page_fields(tab) else { return false };
+    let (Ok(now), Ok(reset)) = (serde_json::to_value(f), serde_json::to_value(page_reset(f, tab, settings))) else { return false };
+    more.iter().any(|k| now.get(*k) != reset.get(*k))
 }
 
 /// The width of a button showing `text`.
@@ -630,7 +707,7 @@ fn button_line(ui: &mut egui::Ui, text: &str) -> bool {
 // ---- The pages -------------------------------------------------------------------------------------
 
 /// Personalize > Background: colour, opacity, blur, picture, colour fade and grain.
-fn tab_colour(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
+fn tab_colour(ui: &mut egui::Ui, fence: &mut Fence, more: &mut More) -> bool {
     let mut dirty = false;
     if let Some(p) = crate::boxpic::take_picked(fence.id) {
         fence.bg_image = Some(p);
@@ -699,7 +776,7 @@ fn tab_colour(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
         dirty |= slider_line(ui, t("Blur"), None, blur_txt, |ui| ui.add(egui::Slider::new(&mut fence.blur, 0..=crate::model::MAX_BLUR).show_value(false)));
         dirty |= picture_options(ui, fence);
     });
-    more_card(ui, t("Frosted (still picture), brightness, greyer background, colour fade, grain"), |ui| {
+    more_card(ui, t("Frosted (still picture), brightness, greyer background, colour fade, grain"), more, |ui| {
         dirty |= background_more(ui, fence);
     });
     dirty
@@ -785,7 +862,7 @@ fn background_more(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
 }
 
 /// Personalize > Shape, border and shadow.
-fn tab_shape(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
+fn tab_shape(ui: &mut egui::Ui, fence: &mut Fence, more: &mut More) -> bool {
     let mut dirty = false;
     page_head(ui, t("Shape, border and shadow"), None);
     ui_kit::section(ui, |ui| {
@@ -807,7 +884,7 @@ fn tab_shape(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
         dirty |= switch_line(ui, t("Drop shadow"), None, &mut fence.shadow);
         dirty |= switch_line(ui, t("3D edge"), None, &mut fence.raised);
     });
-    more_card(ui, t("Which corners are round, border colour fade and opacity, shadow size"), |ui| {
+    more_card(ui, t("Which corners are round, border colour fade and opacity, shadow size"), more, |ui| {
         dirty |= shape_more(ui, fence);
     });
     dirty
@@ -919,7 +996,7 @@ fn has_tabs(f: &Fence) -> bool {
 
 /// Personalize > Title and tabs: where the title and the tabs go, and how they look. `grouped`: the
 /// box shares its place with others, whose names make a strip that takes the tab style too.
-fn tab_title(ui: &mut egui::Ui, fence: &mut Fence, grouped: bool) -> bool {
+fn tab_title(ui: &mut egui::Ui, fence: &mut Fence, grouped: bool, more: &mut More) -> bool {
     let mut dirty = false;
     page_head(ui, t("Title and tabs"), None);
     let tabs = has_tabs(fence);
@@ -951,7 +1028,7 @@ fn tab_title(ui: &mut egui::Ui, fence: &mut Fence, grouped: bool) -> bool {
             }
         });
     });
-    more_card(ui, t("Header style, title colour and symbol, details of the tabs"), |ui| {
+    more_card(ui, t("Header style, title colour and symbol, details of the tabs"), more, |ui| {
         // Options that only matter for the chosen arrangement are greyed out otherwise.
         let tabs_top = fence.tab_pos == TabPos::Top;
         ui.add_enabled_ui(tabs && fence.tab_pos == TabPos::Right, |ui| {
@@ -1055,7 +1132,7 @@ fn header_options(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
 }
 
 /// Personalize > Text: colour, brightness, shadow, size and font; then everything about icon names.
-fn tab_text(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
+fn tab_text(ui: &mut egui::Ui, fence: &mut Fence, more: &mut More) -> bool {
     let mut dirty = false;
     page_head(ui, t("Text"), None);
     ui_kit::section(ui, |ui| {
@@ -1108,7 +1185,7 @@ fn tab_text(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
     });
     // A widget has no icon names.
     if fence.widget.is_none() {
-        more_card(ui, t("Icon names: colour, opacity, lines, position"), |ui| {
+        more_card(ui, t("Icon names: colour, opacity, lines, position"), more, |ui| {
             dirty |= name_options(ui, fence);
         });
     }
@@ -1145,7 +1222,7 @@ fn name_options(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
 }
 
 /// Personalize > Icons and layout (icon boxes only): view, grouping, icon size and spacing.
-fn tab_icons(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
+fn tab_icons(ui: &mut egui::Ui, fence: &mut Fence, more: &mut More) -> bool {
     let mut dirty = false;
     page_head(ui, t("Icons and layout"), None);
     ui_kit::section(ui, |ui| {
@@ -1165,7 +1242,7 @@ fn tab_icons(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
         dirty |= slider_line(ui, t("Spacing"), None, sp, |ui| ui.add(egui::Slider::new(&mut fence.icon_spacing, 0.0..=200.0).step_by(2.0).show_value(false)));
         dirty |= switch_line(ui, t("Previews instead of icons"), Some(t("Pictures, PDFs, videos and documents show a small preview of their content (loaded in the background; uses a little more memory)")), &mut fence.previews);
     });
-    more_card(ui, t("Density, selected icon colour"), |ui| {
+    more_card(ui, t("Density, selected icon colour"), more, |ui| {
         dirty |= icon_options(ui, fence);
     });
     dirty
@@ -1226,7 +1303,7 @@ fn set_hover_border(f: &mut Fence, choice: usize) {
 }
 
 /// Personalize > When the mouse is over: every change the mouse makes, together.
-fn tab_hover(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
+fn tab_hover(ui: &mut egui::Ui, fence: &mut Fence, more: &mut More) -> bool {
     let mut dirty = false;
     page_head(ui, t("When the mouse is over"), Some(t("What changes on this box while you point at it.")));
     let icons = fence.widget.is_none();
@@ -1251,7 +1328,7 @@ fn tab_hover(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
         ui.add_enabled_ui(fence.title_pos != TitlePos::Hidden, |ui| dirty |= switch_line(ui, t("Show the title only then"), None, &mut fence.title_on_hover));
     });
     let listed = if icons { t("Icon under the mouse, highlight on the title") } else { t("Highlight on the title") };
-    more_card(ui, listed, |ui| {
+    more_card(ui, listed, more, |ui| {
         if icons {
             if let Some(i) = list_line(ui, t("Icon under the mouse"), None, "item-hover", &[t("Soft"), t("Underline"), t("Outline"), t("None")], fence.item_hover as usize) {
                 fence.item_hover = i as u8;
@@ -1287,6 +1364,7 @@ impl DeskApp {
         let Some(id) = self.personalize else { return };
         if !self.layout.fences.iter().any(|f| f.id == id) {
             self.personalize = None; // the box was deleted
+            self.personalize_more = 0;
             self.personalize_before = None;
             self.personalize_before_looks = None;
             return;
@@ -1344,6 +1422,7 @@ impl DeskApp {
             let touched = &mut self.personalize_touched;
             let before_all = &self.personalize_before_all;
             let ask_all = &mut self.personalize_ask_all;
+            let more_open = &mut self.personalize_more;
             hosts.panel(PERSONALIZE_PANEL, crate::host::PanelKind::Settings, "Personalize", rect_px, false, force, |pctx| {
                 // The window's close button keeps the changes (like Done); Esc cancels them.
                 if pctx.input(|i| i.viewport().close_requested()) {
@@ -1528,19 +1607,28 @@ impl DeskApp {
                                 }
                             }
                             _ => {
-                                let edited = match tab {
-                                    PTab::Colour => tab_colour(ui, fence),
-                                    PTab::Shape => tab_shape(ui, fence),
-                                    PTab::Title => tab_title(ui, fence, grouped),
-                                    PTab::Text => tab_text(ui, fence),
-                                    PTab::Hover => tab_hover(ui, fence),
+                                let bit = 1u16 << tab as u8;
+                                let mut more = More { open: *more_open & bit != 0, changed: more_changed(fence, tab, settings) };
+                                let mut edited = match tab {
+                                    PTab::Colour => tab_colour(ui, fence, &mut more),
+                                    PTab::Shape => tab_shape(ui, fence, &mut more),
+                                    PTab::Title => tab_title(ui, fence, grouped, &mut more),
+                                    PTab::Text => tab_text(ui, fence, &mut more),
+                                    PTab::Hover => tab_hover(ui, fence, &mut more),
                                     PTab::Evening => {
                                         let (edited, open) = tab_evening(ui, fence, night_hours);
                                         to_appearance |= open;
                                         edited
                                     }
-                                    _ => tab_icons(ui, fence),
+                                    _ => tab_icons(ui, fence, &mut more),
                                 };
+                                *more_open = if more.open { *more_open | bit } else { *more_open & !bit };
+                                ui.with_layout(egui::Layout::top_down(Align::Max), |ui| {
+                                    if ui.link(t("Reset this page")).clicked() {
+                                        *fence = page_reset(fence, tab, settings);
+                                        edited = true;
+                                    }
+                                });
                                 if edited {
                                     // The look is no longer the one picked in the list.
                                     let id = fence.id;
@@ -1598,6 +1686,7 @@ impl DeskApp {
                 self.personalize_before_looks = None;
                 self.personalize_before_all.clear();
                 self.personalize_ask_all = false;
+                self.personalize_more = 0;
             }
             self.hosts = Some(hosts);
             if resize {
@@ -1783,6 +1872,41 @@ mod tests {
         assert_eq!((f.accent_border, f.border_hover_color), (0, None));
         super::set_hover_border(&mut f, 2);
         assert_eq!(f.border_hover_color, Some(f.border_color));
+    }
+
+    /// Every option a saved look carries is on exactly one page, or listed as on none.
+    #[test]
+    fn every_look_option_is_on_one_page() {
+        // (With the options that are only saved when set.)
+        let full = Fence { categories: Some(Vec::new()), day_look: Some(Box::default()), before_group: Some(Default::default()), ..Fence::default() };
+        let look = serde_json::to_value(LookPreset::from_fence("x", &full).look).expect("look");
+        let listed: Vec<&str> = super::PAGE_FIELDS.iter().flat_map(|p| p.1.iter().chain(p.2)).chain(super::NOT_ON_A_PAGE).copied().collect();
+        let fields = look.as_object().expect("object");
+        for key in fields.keys() {
+            assert_eq!(listed.iter().filter(|k| *k == key).count(), 1, "{key}");
+        }
+        for key in &listed {
+            assert!(fields.contains_key(*key), "no such option: {key}");
+        }
+    }
+
+    #[test]
+    fn reset_page_touches_only_that_page() {
+        let s = crate::model::Settings::default();
+        let f = Fence { corner: 2.0, square_corners: 3, alpha: 200, night_dim: 30, wall_rgb: Some([1, 2, 3]), ..own_box() };
+        let shape = super::page_reset(&f, super::PTab::Shape, &s);
+        assert_eq!((shape.corner, shape.square_corners), (Fence::default().corner, 0));
+        assert_eq!((shape.alpha, shape.night_dim, shape.wall_rgb, shape.name.as_str()), (200, 30, Some([1, 2, 3]), f.name.as_str()));
+        assert!(super::more_changed(&f, super::PTab::Shape, &s));
+        assert!(!super::more_changed(&shape, super::PTab::Shape, &s));
+        // The picture stays while there is no default look; with one, the page takes the look's.
+        assert_eq!(super::page_reset(&f, super::PTab::Colour, &s).bg_image, f.bg_image);
+        let own = crate::model::Settings { default_look: Some(Box::new(saved_look().look)), ..Default::default() };
+        let back = super::page_reset(&f, super::PTab::Colour, &own);
+        assert_eq!((back.bg_image.as_deref(), back.corner), (Some("C:\\pics\\saved.jpg"), 2.0));
+        // Pages without options of the box change nothing.
+        let same = super::page_reset(&f, super::PTab::Looks, &s);
+        assert_eq!(serde_json::to_value(&same).expect("same"), serde_json::to_value(&f).expect("f"));
     }
 
     /// An entry past the end of both lists (e.g. a look deleted meanwhile) changes nothing.

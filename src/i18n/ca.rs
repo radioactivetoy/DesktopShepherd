@@ -345,6 +345,8 @@ pub(super) static CA: &[(&str, &str)] = &[
     ("Plum", "Pruna"),
     ("Ember", "Brasa"),
     ("Glass (clear)", "Vidre (transparent)"),
+    ("changed", "canviat"),
+    ("Reset this page", "Restableix aquesta pàgina"),
     ("Shape, border and shadow", "Forma, vora i ombra"),
     ("Text", "Text"),
     ("When the mouse is over", "En passar el ratolí"),

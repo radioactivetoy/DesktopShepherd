@@ -516,8 +516,8 @@ pub(super) fn look_card(ui: &mut egui::Ui, look: &Fence, name: &str, selected: b
 // ---- Lines of the Personalize window (same cards; no icon column, not touched by "Find a setting") ---
 
 /// One line of a card: texts at the left, a control `control_w` wide at the right; in a window too
-/// narrow for both the control goes under the texts, so nothing overlaps.
-pub(super) fn fit_row(ui: &mut egui::Ui, title: &str, hint: Option<&str>, control_w: f32, control: impl FnOnce(&mut egui::Ui)) {
+/// narrow for both the control goes under the texts, so nothing overlaps. Returns the line's place.
+pub(super) fn fit_row(ui: &mut egui::Ui, title: &str, hint: Option<&str>, control_w: f32, control: impl FnOnce(&mut egui::Ui)) -> Rect {
     let before = count_line(ui);
     let w = ui.available_width();
     let painter = ui.painter().clone();
@@ -546,6 +546,7 @@ pub(super) fn fit_row(ui: &mut egui::Ui, title: &str, hint: Option<&str>, contro
     };
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area).layout(egui::Layout::left_to_right(egui::Align::Center)));
     control(&mut child);
+    rect
 }
 
 /// A line of a card with any content, wrapping at the card's width.
