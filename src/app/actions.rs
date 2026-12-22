@@ -342,6 +342,13 @@ impl DeskApp {
             }
             sanitize(&mut l);
             self.layout = l;
+            // A layout another PC saved holds that PC's box places. Put every box on its monitor
+            // here (by role or display, with its offset), and hide the ones whose monitor isn't
+            // connected, instead of showing them at places that only exist on the other PC.
+            if from_sync {
+                self.visiting.clear();
+                self.relayout_monitors();
+            }
             // Boxes keep the pages they were saved on.
             self.layout_replaced = true;
             self.place_all_boxes();
