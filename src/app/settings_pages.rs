@@ -762,7 +762,7 @@ impl DeskApp {
                 monitors: &self.monitors,
                 fence_monitors: self.layout.fences.iter().map(|f| (f.monitor_role, f.monitor_name.as_str())).collect(),
                 backups: &self.backups,
-                look_names: crate::model::BUILTIN_LOOK_NAMES.iter().map(|n| n.to_string()).chain(self.layout.look_presets.iter().map(|p| p.name.clone())).collect(),
+                look_names: crate::model::looks_in_group(0).into_iter().map(|i| crate::model::BUILTIN_LOOK_NAMES[i].to_string()).chain(self.layout.look_presets.iter().map(|p| p.name.clone())).collect(),
                 rule_items,
                 own_looks: if page == Page::Appearance { self.layout.look_presets.clone() } else { Vec::new() },
             };
@@ -1132,8 +1132,6 @@ fn settings_appearance(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: 
     // Ready-made looks for boxes: pick one, make it the look new boxes start with, or give it to every box.
     {
         group_heading(ui, t("Looks for boxes"));
-        note(ui, t("Pick a look to make it the default for new boxes, or give it to every box. A single box is changed in its own Personalize window."), false);
-        ui.add_space(4.0);
         let builtin = crate::model::builtin_look_presets();
         let sel_id = egui::Id::new("appearance-look");
         let confirm_id = egui::Id::new("appearance-look-confirm");
@@ -1145,23 +1143,7 @@ fn settings_appearance(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: 
         }
         let default_name = s.default_look_name.clone();
         let is_def = |n: &str| default_name.as_deref() == Some(n);
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
-            for (i, p) in builtin.iter().enumerate() {
-                let name = crate::model::BUILTIN_LOOK_NAMES.get(i).copied().unwrap_or("");
-                if ui_kit::look_card(ui, &p.look, t(name), sel == Some(i), is_def(name), 232.0).clicked() {
-                    sel = Some(i);
-                    confirm = None;
-                }
-            }
-            for (k, p) in view.own_looks.iter().enumerate() {
-                let i = builtin.len() + k;
-                if ui_kit::look_card(ui, &p.look, &p.name, sel == Some(i), is_def(&p.name), 232.0).clicked() {
-                    sel = Some(i);
-                    confirm = None;
-                }
-            }
-        });
+        let top = ui.scope(|ui| {
         if let Some(i) = sel {
             let (name, look, own) = if i < builtin.len() {
                 (crate::model::BUILTIN_LOOK_NAMES.get(i).copied().unwrap_or("").to_string(), builtin[i].look.clone(), None)
@@ -1173,7 +1155,6 @@ fn settings_appearance(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: 
                 Some(n) => t(n).to_string(),
                 None => name.clone(),
             };
-            ui.add_space(6.0);
             row(ui, Some('\u{E790}'), &shown_name, None, |ui| {
                 if let Some(k) = own {
                     let sure = confirm == Some((i, true));
@@ -1208,6 +1189,18 @@ fn settings_appearance(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: 
                     dirty = true;
                 }
             });
+        } else {
+            // The same height as the line of a chosen look, so the looks don't jump at the first click.
+            note(ui, t("Pick a look to make it the default for new boxes, or give it to every box. A single box is changed in its own Personalize window."), false);
+        }
+        });
+        let row_h = top.response.rect.height();
+        if row_h < LOOK_LINE_H {
+            ui.add_space(LOOK_LINE_H - row_h);
+        }
+        if let Some(i) = ui_kit::look_gallery(ui, "settings", &builtin, &view.own_looks, sel, default_name.as_deref(), |_| {}) {
+            sel = Some(i);
+            confirm = None;
         }
         ui.data_mut(|d| {
             match sel {
@@ -1257,8 +1250,11 @@ fn settings_appearance(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: 
     out.dirty |= dirty;
 }
 
+/// Room kept above the looks for the line of the chosen one.
+const LOOK_LINE_H: f32 = 48.0;
+
 /// A look's name as shown: the built-in ones translated, the person's own as typed.
-fn look_label(name: &str) -> String {
+pub(super) fn look_label(name: &str) -> String {
     match crate::model::BUILTIN_LOOK_NAMES.iter().find(|b| **b == name) {
         Some(b) => t(b).to_string(),
         None => name.to_string(),

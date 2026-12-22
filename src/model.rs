@@ -1033,6 +1033,28 @@ pub const BUILTIN_LOOK_NAMES: [&str; 26] = [
     "Sea glass",
 ];
 
+/// The built-in looks offered on the Looks pages, by group and in the order shown. The names in
+/// `BUILTIN_LOOK_NAMES` that are in no group are no longer offered (too much like another one), but
+/// they stay defined: a layout may still use one as its evening look, by name.
+pub const LOOK_GROUPS: [(&str, &[&str]); 4] = [
+    ("Glass", &["Glass", "Minimal", "Acrylic", "Wallpaper colours", "Bright edge", "Frosted"]),
+    ("Dark", &["Graphite", "Midnight", "Rose gold", "Soft well"]),
+    ("Light", &["Pearl", "Light frost", "Lavender", "Kraft paper"]),
+    ("Colourful", &["Aurora", "Sea glass", "Ember", "Neon edge", "Neon outline", "Blueprint"]),
+];
+
+/// The built-in looks of a group (0 = all of them, 1.. = `LOOK_GROUPS`), as places in
+/// `builtin_look_presets`.
+pub fn looks_in_group(group: usize) -> Vec<usize> {
+    LOOK_GROUPS
+        .iter()
+        .enumerate()
+        .filter(|(g, _)| group == 0 || group == g + 1)
+        .flat_map(|(_, (_, names))| names.iter())
+        .filter_map(|n| BUILTIN_LOOK_NAMES.iter().position(|b| b == n))
+        .collect()
+}
+
 pub fn builtin_look_presets() -> Vec<LookPreset> {
     let base = Fence::default();
     let glass = base.clone();
@@ -2837,6 +2859,23 @@ mod old_look_tests {
         assert_eq!(l.fences[0].blur, MAX_BLUR);
         assert_eq!(l.fences[0].gradient.as_ref().map(|g| g.alpha2), Some(80));
         assert_eq!(l.fences[1].gradient.as_ref().map(|g| g.alpha2), Some(80));
+    }
+
+    #[test]
+    fn every_offered_look_exists_once_and_the_retired_ones_are_still_found() {
+        let all = looks_in_group(0);
+        let named: usize = LOOK_GROUPS.iter().map(|(_, n)| n.len()).sum();
+        assert_eq!(all.len(), named, "a name in LOOK_GROUPS is not a built-in look");
+        let mut once = all.clone();
+        once.sort();
+        once.dedup();
+        assert_eq!(once.len(), all.len(), "a look is in two groups");
+        assert_eq!((1..=LOOK_GROUPS.len()).flat_map(looks_in_group).collect::<Vec<_>>(), all);
+        let retired: Vec<&str> = (0..BUILTIN_LOOK_NAMES.len()).filter(|i| !all.contains(i)).map(|i| BUILTIN_LOOK_NAMES[i]).collect();
+        assert_eq!(retired, ["Solid dark", "Accent", "Paper", "Soft shadow", "Glow edge", "Dark card"]);
+        for n in retired {
+            assert!(Layout::default().find_look(n).is_some(), "{n}");
+        }
     }
 
     #[test]

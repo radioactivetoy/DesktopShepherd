@@ -425,21 +425,74 @@ fn look_wall(ctx: &egui::Context) -> Option<(egui::TextureId, egui::TextureId, [
 /// The part of the wallpaper a card shows: left, top, right, bottom as fractions.
 const CROP: (f32, f32, f32, f32) = (0.30, 0.34, 0.66, 0.70);
 
-/// The whole card is `w` wide. Picture area 0.5 of that in height.
-fn card_height(w: f32) -> f32 {
-    w * 0.52 + 36.0
+/// Room under the picture for the look's name.
+const LOOK_NAME_H: f32 = 22.0;
+/// Room between two cards, and the narrowest a card gets before a row holds one less.
+const LOOK_GAP: f32 = 6.0;
+const LOOK_MIN_W: f32 = 138.0;
+
+/// The looks to pick from: the person's own first, then the built-in ones with a button per group.
+/// `after_own` draws what belongs to a chosen look of the person's own, right under them. Looks are
+/// numbered built-in first, then the person's own. Returns the one clicked. Which group is shown is
+/// remembered per page (`id`) while the program runs.
+pub(super) fn look_gallery(ui: &mut egui::Ui, id: &str, builtin: &[crate::model::LookPreset], own: &[crate::model::LookPreset], sel: Option<usize>, default_name: Option<&str>, after_own: impl FnOnce(&mut egui::Ui)) -> Option<usize> {
+    let mut picked = None;
+    let room = ui.available_width();
+    let per_row = ((room + LOOK_GAP) / (LOOK_MIN_W + LOOK_GAP)).floor().max(1.0);
+    let w = ((room + LOOK_GAP) / per_row - LOOK_GAP).floor().clamp(80.0, 180.0);
+    let mut grid = |ui: &mut egui::Ui, cards: &[(usize, &Fence, &str, bool)]| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::splat(LOOK_GAP);
+            for (i, look, name, is_default) in cards {
+                if look_card(ui, look, name, sel == Some(*i), *is_default, w).clicked() {
+                    picked = Some(*i);
+                }
+            }
+        });
+    };
+    if !own.is_empty() {
+        group_heading(ui, t("Your looks"));
+        let cards: Vec<_> = own.iter().enumerate().map(|(k, p)| (builtin.len() + k, &p.look, p.name.as_str(), default_name == Some(p.name.as_str()))).collect();
+        grid(ui, &cards);
+        after_own(ui);
+    }
+    group_heading(ui, t("Built-in looks"));
+    let group_id = egui::Id::new(("look-group", id));
+    let mut group: usize = ui.data(|d| d.get_temp(group_id)).unwrap_or(0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(LOOK_GAP);
+        for (g, name) in std::iter::once(t("All")).chain(crate::model::LOOK_GROUPS.iter().map(|(n, _)| t(n))).enumerate() {
+            let on = g == group;
+            // (Dark letters on a light accent colour, white ones on a dark one.)
+            let a = accent();
+            let light = a.r() as u32 * 299 + a.g() as u32 * 587 + a.b() as u32 * 114 > 140_000;
+            let (fill, ink) = if on { (a, if light { Color32::BLACK } else { Color32::WHITE }) } else { (crate::theme::hover(), crate::theme::text()) };
+            if ui.add(egui::Button::new(egui::RichText::new(name).color(ink)).fill(fill).corner_radius(14.0).min_size(Vec2::new(54.0, 28.0))).clicked() {
+                group = g;
+            }
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(group_id, group));
+    let cards: Vec<_> = crate::model::looks_in_group(group)
+        .into_iter()
+        .filter_map(|i| builtin.get(i).map(|p| (i, &p.look, t(crate::model::BUILTIN_LOOK_NAMES[i]), default_name == Some(p.name.as_str()))))
+        .collect();
+    grid(ui, &cards);
+    picked
 }
 
-/// A big card that shows a box look as it really draws: the person's wallpaper (blurred as much as the
+/// A card that shows a box look as it really draws: the person's wallpaper (blurred as much as the
 /// look blurs), the tint, fade, grain, border style, raised edge, shadow, title and a few icons with
-/// names. Radio button and name below, like the theme cards. Drawing only; the pictures are made
+/// names (left out on a small card: too small to read). The look's name below. Drawing only; the pictures are made
 /// once and shared by all cards.
-pub(super) fn look_card(ui: &mut egui::Ui, look: &Fence, name: &str, selected: bool, is_default: bool, w: f32) -> egui::Response {
+fn look_card(ui: &mut egui::Ui, look: &Fence, name: &str, selected: bool, is_default: bool, w: f32) -> egui::Response {
     use crate::fence_view as fv;
-    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, card_height(w)), Sense::click());
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, w * 0.56 + LOOK_NAME_H), Sense::click());
     let p = ui.painter_at(r);
-    p.rect_filled(r, egui::CornerRadius::same(7), if resp.hovered() { crate::theme::hover() } else { crate::theme::line().linear_multiply(0.4) });
-    let pic = Rect::from_min_max(r.min + Vec2::splat(6.0), Pos2::new(r.max.x - 6.0, r.max.y - 30.0));
+    if selected || resp.hovered() {
+        p.rect_filled(r, egui::CornerRadius::same(7), crate::theme::hover());
+    }
+    let pic = Rect::from_min_max(r.min + Vec2::splat(4.0), Pos2::new(r.max.x - 4.0, r.max.y - LOOK_NAME_H));
     let wall = look_wall(ui.ctx());
     let crop = Rect::from_min_max(Pos2::new(CROP.0, CROP.1), Pos2::new(CROP.2, CROP.3));
     let round = egui::CornerRadius::same(5);
@@ -453,7 +506,7 @@ pub(super) fn look_card(ui: &mut egui::Ui, look: &Fence, name: &str, selected: b
         }
     }
     // The real drawing code of the box, at a smaller size, with the box's own settings.
-    let scale = w / 232.0 * 0.72;
+    let scale = w / 232.0 * 0.82;
     let bx = pic.shrink2(Vec2::new(12.0 * w / 232.0, 10.0 * w / 232.0));
     let mut f = look.clone();
     f.name = t("Documents").to_string();
@@ -485,9 +538,13 @@ pub(super) fn look_card(ui: &mut egui::Ui, look: &Fence, name: &str, selected: b
         let accent = crate::app::style::accent();
         let [r, g, b] = f.shadow_rgb([accent.r(), accent.g(), accent.b()], Some(avg));
         let (dx, dy) = crate::shadow::direction(f.shadow_dir);
+        // (Plain see-through colour: egui's own mixing makes a weak bright colour far too strong.)
+        let a = ((14.0 * k) as u8).max(3);
+        let weak = |v: u8| (v as u32 * a as u32 / 255) as u8;
+        let colour = Color32::from_rgba_premultiplied(weak(r), weak(g), weak(b), a);
         for i in 0..6 {
             let t = i as f32 / 6.0;
-            p.rect_filled(bx.translate(Vec2::new(dx, dy) * size * 0.35).expand(size * (1.0 - t)), egui::CornerRadius::same(((size * (1.0 - t)) + 6.0) as u8), Color32::from_rgba_unmultiplied(r, g, b, ((14.0 * k) as u8).max(3)));
+            p.rect_filled(bx.translate(Vec2::new(dx, dy) * size * 0.35).expand(size * (1.0 - t)), egui::CornerRadius::same(((size * (1.0 - t)) + 6.0) as u8), colour);
         }
     }
     // The wallpaper behind the box: sharp, softened as much as the look's Blur says (acrylic = fully).
@@ -514,7 +571,7 @@ pub(super) fn look_card(ui: &mut egui::Ui, look: &Fence, name: &str, selected: b
     crate::ink::set(body_ink);
     let style = fv::text_style(&f);
     let cell_w = (a.content.width() / 3.0).max(1.0);
-    let icon = (f.icon_size as f32 * scale).min(cell_w * 0.62).min(a.content.height() * 0.5).max(10.0);
+    let icon = (f.icon_size as f32 * scale).min(cell_w * 0.62).min(a.content.height() * 0.62).max(10.0);
     let clip = p.with_clip_rect(a.content);
     let c = |x: Color32| fv::tinted(x, style.icon_tint);
     for (n, label) in [t("Photos"), t("Report"), t("Music")].into_iter().enumerate() {
@@ -539,7 +596,7 @@ pub(super) fn look_card(ui: &mut egui::Ui, look: &Fence, name: &str, selected: b
                 clip.rect_filled(Rect::from_min_size(Pos2::new(ic.min.x, ic.min.y + icon * 0.06), Vec2::new(icon * 0.42, icon * 0.2)), egui::CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, c(Color32::from_rgb(214, 166, 60)));
             }
         }
-        if style.captions {
+        if style.captions && w > 170.0 {
             let font = egui::FontId::new((style.size * scale).max(7.0), style.family.clone());
             let g = fv::caption_galley(&clip, label, cell_w - 2.0, font, 1, true);
             let pos = Pos2::new(cx, ic.max.y + 2.0 * scale);
@@ -549,27 +606,15 @@ pub(super) fn look_card(ui: &mut egui::Ui, look: &Fence, name: &str, selected: b
             clip.galley_with_override_text_color(pos, g, style.color.gamma_multiply(style.name_alpha));
         }
     }
-    // Radio and name, like the theme cards; "Default" pill on the right.
-    let radio = Pos2::new(r.min.x + 16.0, r.max.y - 15.0);
-    p.circle_stroke(radio, 7.0, egui::Stroke::new(1.5_f32, if selected { accent() } else { crate::theme::soft() }));
-    if selected {
-        p.circle_filled(radio, 4.0, accent());
-    }
-    let name_w = r.width() - 44.0 - if is_default { 52.0 } else { 0.0 };
     // One line: a name that does not fit ends with "…" (the whole name is in the tooltip).
-    let mut job = egui::text::LayoutJob::simple(name.to_string(), FontId::proportional(13.0), crate::theme::text(), name_w.max(40.0));
+    let shown = if is_default { format!("{name} ({})", t("default")) } else { name.to_string() };
+    let ink = if selected { crate::theme::strong() } else { crate::theme::text() };
+    let mut job = egui::text::LayoutJob::simple(shown, FontId::proportional(12.5), ink, r.width() - 8.0);
     job.wrap.max_rows = 1;
     job.wrap.break_anywhere = true;
     job.wrap.overflow_character = Some('…');
     let g = p.layout_job(job);
-    p.galley(Pos2::new(r.min.x + 30.0, radio.y - g.size().y.min(16.0) / 2.0 - 1.0), g, crate::theme::text());
-    if is_default {
-        let g = p.layout_no_wrap(t("Default").to_string(), FontId::proportional(10.0), Color32::WHITE);
-        let pw = g.size().x + 12.0;
-        let pill = Rect::from_min_size(Pos2::new(r.max.x - pw - 8.0, radio.y - 8.0), Vec2::new(pw, 16.0));
-        p.rect_filled(pill, egui::CornerRadius::same(8), accent());
-        p.galley(Pos2::new(pill.center().x - g.size().x / 2.0, pill.center().y - g.size().y / 2.0), g, Color32::WHITE);
-    }
+    p.galley(Pos2::new(r.center().x - g.size().x / 2.0, r.max.y - LOOK_NAME_H + 2.0), g, ink);
     if selected {
         p.rect_stroke(r, egui::CornerRadius::same(7), egui::Stroke::new(2.0_f32, accent()), egui::StrokeKind::Inside);
     }

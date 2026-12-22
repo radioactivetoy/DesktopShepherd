@@ -271,151 +271,11 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
             None => presets.get(i - crate::model::BUILTIN_LOOK_NAMES.len()).map(|p| p.name.clone()).unwrap_or_default(),
         }
     }
-        let mut picked: Option<usize> = None;
-        let mut renaming: bool = ui.data(|d| d.get_temp(egui::Id::new("preset-renaming"))).unwrap_or(false);
-        let mut new_name: String = ui.data(|d| d.get_temp(egui::Id::new("preset-new-name"))).unwrap_or_default();
-        let mut delete_own: Option<usize> = None;
-        let mut set_default: Option<usize> = None;
-        let mut clear_default = false;
-        let mut set_builtin_default: Option<usize> = None;
-        let default_name = settings.default_look_name.clone();
-        let is_def = |n: &str| default_name.as_deref() == Some(n);
-        let mut rename_own: Option<(usize, String)> = None;
-        let mut cards = |ui: &mut egui::Ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-            // (Named only when there are looks of the person's own to tell them from.)
-            if !presets.is_empty() {
-                ui.label(egui::RichText::new(t("Built-in looks")).size(12.0).color(crate::theme::soft()));
-            }
-            ui.horizontal_wrapped(|ui| {
-                for (i, preset) in builtin.iter().enumerate() {
-                    let label = t(crate::model::BUILTIN_LOOK_NAMES.get(i).copied().unwrap_or(""));
-                    if ui_kit::look_card(ui, &preset.look, label, sel == Some(i), is_def(crate::model::BUILTIN_LOOK_NAMES.get(i).copied().unwrap_or("")), 200.0).clicked() {
-                        picked = Some(i);
-                    }
-                }
-            });
-            // Make the chosen built-in look the one new boxes start with.
-            if let Some(i) = sel.filter(|s| *s < builtin.len()) {
-                let n = crate::model::BUILTIN_LOOK_NAMES.get(i).copied().unwrap_or("");
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(egui::RichText::new(t(n)).color(crate::theme::text()));
-                    if is_def(n) {
-                        if ui.button(t("Not the default")).on_hover_text(t("New boxes start with the program's own look again")).clicked() {
-                            clear_default = true;
-                        }
-                    } else if ui.button(t("Set as default")).on_hover_text(t("Every box you make from now on starts with this look")).clicked() {
-                        set_builtin_default = Some(i);
-                    }
-                });
-            }
-            if !presets.is_empty() {
-                ui.add_space(4.0);
-                ui.label(egui::RichText::new(t("Your looks")).size(12.0).color(crate::theme::soft()));
-                ui.horizontal_wrapped(|ui| {
-                    for (k, preset) in presets.iter().enumerate() {
-                        let i = builtin.len() + k;
-                        if ui_kit::look_card(ui, &preset.look, &preset.name, sel == Some(i), is_def(&preset.name), 200.0).clicked() {
-                            picked = Some(i);
-                            renaming = false;
-                            confirm_del = false;
-                        }
-                    }
-                });
-                // Rename or delete the one of the person's own looks that is chosen.
-                if let Some(k) = sel.filter(|s| *s >= builtin.len()).map(|s| s - builtin.len()).filter(|k| *k < presets.len()) {
-                    ui.add_space(2.0);
-                    ui.horizontal_wrapped(|ui| {
-                        if renaming {
-                            let r = ui.add(egui::TextEdit::singleline(&mut new_name).desired_width(200.0).min_size(Vec2::new(200.0, button_height(ui))).vertical_align(egui::Align::Center).hint_text(t("Name of the look")));
-                            let clean = new_name.trim().to_string();
-                            let taken = presets.iter().enumerate().any(|(j, p)| j != k && p.name.eq_ignore_ascii_case(&clean));
-                            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                            if ui.add_enabled(!clean.is_empty() && !taken, egui::Button::new(t("OK"))).clicked() || (enter && !clean.is_empty() && !taken) {
-                                rename_own = Some((k, clean));
-                                renaming = false;
-                            }
-                            if ui.button(t("Cancel")).clicked() {
-                                renaming = false;
-                            }
-                        } else {
-                            ui.label(egui::RichText::new(&presets[k].name).color(crate::theme::text()));
-                            if is_def(&presets[k].name) {
-                                if ui.button(t("Not the default")).on_hover_text(t("New boxes start with the program's own look again")).clicked() {
-                                    clear_default = true;
-                                }
-                            } else if ui.button(t("Set as default")).on_hover_text(t("Every box you make from now on starts with this look")).clicked() {
-                                set_default = Some(k);
-                            }
-                            if ui.button(t("Rename")).clicked() {
-                                renaming = true;
-                                confirm_del = false;
-                                new_name = presets[k].name.clone();
-                            }
-                            if ui.button(if confirm_del { t("Really delete?") } else { t("Delete") }).clicked() {
-                                if confirm_del {
-                                    delete_own = Some(k);
-                                    confirm_del = false;
-                                } else {
-                                    confirm_del = true;
-                                }
-                            }
-                        }
-                    });
-                }
-            }
-        };
-        cards(ui);
-    if let Some(i) = picked {
-        *ask_all = false;
-        apply_look_entry(fence, &builtin, presets, i, settings.look_keep_title_icon, settings.look_keep_title_pos);
-        sel = Some(i);
-        base = Some(i);
-        ui.data_mut(|d| d.insert_temp(custom_id, false));
-        dirty = true;
-    }
-    if let Some(k) = set_default {
-        if let Some(p) = presets.get(k) {
-            settings.default_look = Some(Box::new(p.look.clone()));
-            settings.default_look_name = Some(p.name.clone());
-            dirty = true;
-        }
-    }
-    if let Some(p) = set_builtin_default.and_then(|i| builtin.get(i).map(|p| (i, p))) {
-        settings.default_look = Some(Box::new(p.1.look.clone()));
-        settings.default_look_name = crate::model::BUILTIN_LOOK_NAMES.get(p.0).map(|n| n.to_string());
-        dirty = true;
-    }
-    if clear_default {
-        settings.default_look = None;
-        settings.default_look_name = None;
-        dirty = true;
-    }
-    if let Some((k, n)) = rename_own {
-        if settings.default_look_name.as_deref() == presets.get(k).map(|p| p.name.as_str()) {
-            settings.default_look_name = Some(n.clone());
-        }
-        if let Some(p) = presets.get_mut(k) {
-            p.name = n;
-            dirty = true;
-        }
-    }
-    if let Some(k) = delete_own {
-        if k < presets.len() {
-            if settings.default_look_name.as_deref() == Some(presets[k].name.as_str()) {
-                settings.default_look = None;
-                settings.default_look_name = None;
-            }
-            presets.remove(k);
-            sel = None;
-            dirty = true;
-        }
-    }
-    ui.data_mut(|d| {
-        d.insert_temp(egui::Id::new("preset-renaming"), renaming);
-        d.insert_temp(egui::Id::new("preset-new-name"), new_name);
-    });
-    {
+    let mut renaming: bool = ui.data(|d| d.get_temp(egui::Id::new("preset-renaming"))).unwrap_or(false);
+    let mut new_name: String = ui.data(|d| d.get_temp(egui::Id::new("preset-new-name"))).unwrap_or_default();
+    let mut delete_own: Option<usize> = None;
+    let mut rename_own: Option<(usize, String)> = None;
+    // What to do with the look of this box, above the looks so it is always at hand.
     ui.horizontal_wrapped(|ui| {
         if ui.button(t("Save as my look…")).clicked() {
             saving = true;
@@ -424,15 +284,17 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
             // Starts with the name of the saved look this one began as (so saving updates it), else empty.
             name = base.filter(|b| *b >= builtin.len()).map(|b| entry_name(presets, b)).unwrap_or_default();
         }
-        if ui.button(t("Reset to default look")).on_hover_text(t("Gives this box the look new boxes start with")).clicked() {
-            reset_to_default_look(fence, settings);
-            sel = None;
-            ui.data_mut(|d| d.insert_temp(custom_id, false));
+        if ui.button(t("Use for new boxes")).on_hover_text(t("Every box you make from now on starts with this look")).clicked() {
+            settings.default_look = Some(Box::new(LookPreset::from_fence("", fence).look));
+            // The name only when the box still is exactly the look picked.
+            settings.default_look_name = sel.map(|i| match crate::model::BUILTIN_LOOK_NAMES.get(i) {
+                Some(n) => n.to_string(),
+                None => entry_name(presets, i),
+            });
             dirty = true;
         }
-        ui.add_space(8.0);
         // Changes every box, so it asks first.
-        let label = if *ask_all { t("Really give it to every box?") } else { t("Apply this look to all boxes…") };
+        let label = if *ask_all { t("Really give it to every box?") } else { t("Give to all boxes…") };
         if ui.button(label).on_hover_text(t("Gives every other box the look of this one")).clicked() {
             if *ask_all {
                 actions.push(Act::ApplyLookToAll(fence.id));
@@ -440,16 +302,6 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
             *ask_all = !*ask_all;
         }
     });
-    ui.horizontal_wrapped(|ui| {
-        let free = !super::lookfile::picking();
-        if ui.add_enabled(free, egui::Button::new(t("Save look to a file…"))).clicked() {
-            super::lookfile::start_save(fence);
-        }
-        if ui.add_enabled(free, egui::Button::new(t("Load a look from a file…"))).clicked() {
-            super::lookfile::start_load(fence.id);
-        }
-    });
-    }
     if saving {
         ui.horizontal_wrapped(|ui| {
             ui.add_space(12.0);
@@ -506,7 +358,103 @@ fn presets_row(ui: &mut egui::Ui, fence: &mut Fence, presets: &mut Vec<crate::mo
             }
         });
     }
-    ui.label(egui::RichText::new(t("Applying to all boxes asks first, and Cancel undoes it.")).size(12.0).color(crate::theme::faint()));
+    if settings.default_look.is_some() {
+        ui.horizontal_wrapped(|ui| {
+            let shown = settings.default_look_name.as_deref().map(super::settings_pages::look_label);
+            let line = match &shown {
+                Some(n) => tf("New boxes start with “{}”.", &[n]),
+                None => t("New boxes start with a look you made.").to_string(),
+            };
+            ui.label(egui::RichText::new(line).size(12.0).color(crate::theme::soft()));
+            if ui.button(t("Not the default")).on_hover_text(t("New boxes start with the program's own look again")).clicked() {
+                settings.default_look = None;
+                settings.default_look_name = None;
+                dirty = true;
+            }
+        });
+    }
+    let picked = ui_kit::look_gallery(ui, "box", &builtin, presets, sel, settings.default_look_name.as_deref(), |ui| {
+        // Rename or delete the one of the person's own looks that is chosen.
+        let Some(k) = sel.and_then(|s| s.checked_sub(builtin.len())).filter(|k| *k < presets.len()) else { return };
+        ui.horizontal_wrapped(|ui| {
+            if renaming {
+                let r = ui.add(egui::TextEdit::singleline(&mut new_name).desired_width(200.0).min_size(Vec2::new(200.0, button_height(ui))).vertical_align(egui::Align::Center).hint_text(t("Name of the look")));
+                let clean = new_name.trim().to_string();
+                let taken = presets.iter().enumerate().any(|(j, p)| j != k && p.name.eq_ignore_ascii_case(&clean));
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if ui.add_enabled(!clean.is_empty() && !taken, egui::Button::new(t("OK"))).clicked() || (enter && !clean.is_empty() && !taken) {
+                    rename_own = Some((k, clean));
+                    renaming = false;
+                }
+                if ui.button(t("Cancel")).clicked() {
+                    renaming = false;
+                }
+            } else {
+                ui.label(egui::RichText::new(&presets[k].name).color(crate::theme::text()));
+                if ui.button(t("Rename")).clicked() {
+                    renaming = true;
+                    confirm_del = false;
+                    new_name = presets[k].name.clone();
+                }
+                if ui.button(if confirm_del { t("Really delete?") } else { t("Delete") }).clicked() {
+                    if confirm_del {
+                        delete_own = Some(k);
+                    }
+                    confirm_del = !confirm_del;
+                }
+            }
+        });
+    });
+    if let Some(i) = picked {
+        *ask_all = false;
+        renaming = false;
+        confirm_del = false;
+        apply_look_entry(fence, &builtin, presets, i, settings.look_keep_title_icon, settings.look_keep_title_pos);
+        sel = Some(i);
+        base = Some(i);
+        ui.data_mut(|d| d.insert_temp(custom_id, false));
+        dirty = true;
+    }
+    if let Some((k, n)) = rename_own {
+        if settings.default_look_name.as_deref() == presets.get(k).map(|p| p.name.as_str()) {
+            settings.default_look_name = Some(n.clone());
+        }
+        if let Some(p) = presets.get_mut(k) {
+            p.name = n;
+            dirty = true;
+        }
+    }
+    if let Some(k) = delete_own {
+        if k < presets.len() {
+            if settings.default_look_name.as_deref() == Some(presets[k].name.as_str()) {
+                settings.default_look = None;
+                settings.default_look_name = None;
+            }
+            presets.remove(k);
+            sel = None;
+            dirty = true;
+        }
+    }
+    ui.data_mut(|d| {
+        d.insert_temp(egui::Id::new("preset-renaming"), renaming);
+        d.insert_temp(egui::Id::new("preset-new-name"), new_name);
+    });
+    ui.add_space(8.0);
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(t("Reset to default look")).on_hover_text(t("Gives this box the look new boxes start with")).clicked() {
+            reset_to_default_look(fence, settings);
+            sel = None;
+            ui.data_mut(|d| d.insert_temp(custom_id, false));
+            dirty = true;
+        }
+        let free = !super::lookfile::picking();
+        if ui.add_enabled(free, egui::Button::new(t("Save look to a file…"))).clicked() {
+            super::lookfile::start_save(fence);
+        }
+        if ui.add_enabled(free, egui::Button::new(t("Load a look from a file…"))).clicked() {
+            super::lookfile::start_load(fence.id);
+        }
+    });
     ui.data_mut(|d| {
         match sel {
             Some(s) => d.insert_temp(sel_id, s),

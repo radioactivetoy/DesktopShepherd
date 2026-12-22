@@ -150,8 +150,8 @@ smaller, so the debug build, which is opt-level 3, is fine for daily use.)
   (`group_runs`) tells the loop where headings go; `tabs_key` includes the grouping and, for date groups, today's date.
   Pages-and-dots boxes (`overflow == 1`) show no groups (`grouping()`). Menus: `MenuPage::View` / `MenuPage::Sort`; Personalize "Icons and layout":
   `tab_icons`. Pure functions with unit tests: `date_group`, `name_group`, `size_group`, `layout_grid`, `detail_columns`.
-- Built-in look gallery → `model::builtin_look_presets` / `BUILTIN_LOOK_NAMES` (defined in code, never saved) and `look_swatch` /
-  `presets_row` in `src/app/personalize.rs` (clickable mini boxes; applying one keeps the box's own picture, `apply_look_entry`).
+- Built-in look gallery → `model::builtin_look_presets` / `BUILTIN_LOOK_NAMES` (defined in code, never saved), `LOOK_GROUPS` (which ones are offered, by group; a look in no group is retired
+  but stays defined, a layout may use it by name), drawn by `ui_kit::look_gallery` (shared by `presets_row` in `src/app/personalize.rs` and Settings > Appearance; applying one keeps the box's own picture, `apply_look_entry`).
 - Picture behind the icons (`Fence.bg_image`, `bg_dim`, `bg_blur`) → `src/boxpic.rs`: helper thread decodes with the same limits as the
   Picture widget, shrinks to the box (size bucket of 256 px, cap 2048; 512 px when softened) and blurs once; `sync` (called per box in
   the pass loop in `src/app/boxes.rs`) makes the one texture per box in `UiState.box_pics` and frees it when the box is hidden / on another page /
