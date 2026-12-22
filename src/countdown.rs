@@ -288,7 +288,7 @@ impl DeskWidget for Countdown {
                             picker = (!open).then(|| (i, chosen.unwrap_or_else(|| chrono::Local::now().date_naive())));
                         }
                         edited |= ui.checkbox(&mut yearly, t("Repeat every year")).changed();
-                        if ui.small_button(t("Remove")).clicked() {
+                        if ui.button(t("Remove")).clicked() {
                             remove = Some(i);
                         }
                     });

@@ -413,7 +413,7 @@ impl DeskWidget for Links {
                 if ui.add_enabled(i + 1 < n, egui::Button::new("↓").small()).clicked() {
                     swap = Some((i, i + 1));
                 }
-                if ui.small_button(t("Remove")).clicked() {
+                if ui.button(t("Remove")).clicked() {
                     remove = Some(i);
                 }
                 if edited {

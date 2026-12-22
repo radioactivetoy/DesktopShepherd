@@ -602,7 +602,7 @@ impl DeskWidget for Weather {
         let id = ui.make_persistent_id("weather-places");
         let moved = crate::reorder::rows(ui, id, list.len(), |ui, i| {
             ui.label(egui::RichText::new(&list[i].0).size(14.0));
-            if ui.small_button(t("Remove")).clicked() {
+            if ui.button(t("Remove")).clicked() {
                 remove = Some(i);
             }
         });
