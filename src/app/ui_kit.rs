@@ -107,6 +107,13 @@ fn count_line(ui: &egui::Ui) -> usize {
     })
 }
 
+/// A line of a card that the caller paints itself: its area and whether it is the card's first.
+pub(super) fn card_line(ui: &mut egui::Ui, height: f32) -> (Rect, bool) {
+    let before = count_line(ui);
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
+    (rect, before == 0)
+}
+
 const TEXT_X: f32 = 40.0;
 /// One width for every drop-down of the settings.
 pub(super) const COMBO_W: f32 = 260.0;
@@ -202,7 +209,7 @@ pub(super) fn result_row(ui: &mut egui::Ui, title: &str, page: &str) -> bool {
 }
 
 /// The accent colour, dark enough to read as text on a light card.
-fn accent_text() -> Color32 {
+pub(super) fn accent_text() -> Color32 {
     let a = accent();
     if crate::theme::is_light() {
         Color32::from_rgb((a.r() as f32 * 0.55) as u8, (a.g() as f32 * 0.55) as u8, (a.b() as f32 * 0.55) as u8)

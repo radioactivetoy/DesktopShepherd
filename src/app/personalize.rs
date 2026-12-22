@@ -525,9 +525,26 @@ const SLIDER_W: f32 = 150.0;
 const VALUE_W: f32 = 52.0;
 const COMBO_W: f32 = 190.0;
 
+/// Where `reset_button` leaves the room it took, so the page's title wraps before it.
+const RESET_ROOM: &str = "personalize-reset-room";
+
+/// "Reset this page" at the top right, beside the title the page draws next; greyed while nothing
+/// on the page differs. True when clicked.
+fn reset_button(ui: &mut egui::Ui, enabled: bool) -> bool {
+    let text = format!("{}  {}", '\u{E777}', t("Reset this page"));
+    let width = ui.fonts(|f| f.layout_no_wrap(text.clone(), egui::TextStyle::Button.resolve(ui.style()), Color32::WHITE).size().x) + 24.0;
+    let top = ui.cursor().min.y + 4.0;
+    let rect = Rect::from_min_size(Pos2::new(ui.max_rect().right() - width, top), Vec2::new(width, 30.0));
+    let mut child = ui.new_child(egui::UiBuilder::new().id_salt("page-reset").max_rect(rect).layout(egui::Layout::right_to_left(Align::Center)));
+    child.spacing_mut().button_padding = Vec2::new(12.0, 6.0);
+    ui.data_mut(|d| d.insert_temp(egui::Id::new(RESET_ROOM), width + 12.0));
+    child.add_enabled(enabled, egui::Button::new(text)).clicked()
+}
+
 /// The title of a page, with a line under it saying what it is for.
 fn page_head(ui: &mut egui::Ui, title: &str, sub: Option<&str>) {
-    ui_kit::page_title(ui, title);
+    let room: f32 = ui.data_mut(|d| d.remove_temp(egui::Id::new(RESET_ROOM))).unwrap_or(0.0);
+    ui.allocate_ui(Vec2::new((ui.available_width() - room).max(120.0), 0.0), |ui| ui_kit::page_title(ui, title));
     if let Some(s) = sub {
         ui.add_space(-6.0);
         ui.label(egui::RichText::new(s).size(12.5).color(crate::theme::faint()));
@@ -620,6 +637,13 @@ fn page_reset(f: &Fence, tab: PTab, settings: &crate::model::Settings) -> Fence 
         Ok(new) => Fence { wall_rgb: f.wall_rgb, browse: f.browse.clone(), ..new },
         Err(_) => f.clone(),
     }
+}
+
+/// Whether "Reset this page" would change anything on page `tab`.
+fn page_changed(f: &Fence, tab: PTab, settings: &crate::model::Settings) -> bool {
+    let Some((main, more)) = page_fields(tab) else { return false };
+    let (Ok(now), Ok(reset)) = (serde_json::to_value(f), serde_json::to_value(page_reset(f, tab, settings))) else { return false };
+    main.iter().chain(more).any(|k| now.get(*k) != reset.get(*k))
 }
 
 /// Whether something under the page's "More options" is not as "Reset this page" would leave it.
@@ -1670,8 +1694,13 @@ impl DeskApp {
                             }
                             _ => {
                                 let bit = 1u16 << tab as u8;
+                                // Before the page is drawn, so that it shows the values just reset.
+                                let reset = reset_button(ui, page_changed(fence, tab, settings));
+                                if reset {
+                                    *fence = page_reset(fence, tab, settings);
+                                }
                                 let mut more = More { open: *more_open & bit != 0, changed: more_changed(fence, tab, settings) };
-                                let mut edited = match tab {
+                                let edited = reset | match tab {
                                     PTab::Colour => tab_colour(ui, fence, &mut more),
                                     PTab::Shape => tab_shape(ui, fence, &mut more),
                                     PTab::Title => tab_title(ui, fence, grouped, &mut more),
@@ -1685,12 +1714,6 @@ impl DeskApp {
                                     _ => tab_icons(ui, fence, &mut more),
                                 };
                                 *more_open = if more.open { *more_open | bit } else { *more_open & !bit };
-                                ui.with_layout(egui::Layout::top_down(Align::Max), |ui| {
-                                    if ui.link(t("Reset this page")).clicked() {
-                                        *fence = page_reset(fence, tab, settings);
-                                        edited = true;
-                                    }
-                                });
                                 if edited {
                                     // The look is no longer the one picked in the list.
                                     let id = fence.id;
@@ -1961,6 +1984,10 @@ mod tests {
         assert_eq!((shape.alpha, shape.night_dim, shape.wall_rgb, shape.name.as_str()), (200, 30, Some([1, 2, 3]), f.name.as_str()));
         assert!(super::more_changed(&f, super::PTab::Shape, &s));
         assert!(!super::more_changed(&shape, super::PTab::Shape, &s));
+        // The button is offered for an option of either kind, and greyed once there is nothing to do.
+        assert!(super::page_changed(&f, super::PTab::Shape, &s));
+        assert!(!super::page_changed(&shape, super::PTab::Shape, &s));
+        assert!(!super::page_changed(&f, super::PTab::Looks, &s));
         // The picture stays while there is no default look; with one, the page takes the look's.
         assert_eq!(super::page_reset(&f, super::PTab::Colour, &s).bg_image, f.bg_image);
         let own = crate::model::Settings { default_look: Some(Box::new(saved_look().look)), ..Default::default() };
