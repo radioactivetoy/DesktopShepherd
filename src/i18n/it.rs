@@ -668,6 +668,7 @@ pub(super) static IT: &[(&str, &str)] = &[
     ("Pick a date…", "Scegli una data…"),
     ("Repeat every year", "Ripeti ogni anno"),
     ("Not a date: use YYYY-MM-DD (time as HH:MM)", "Data non valida: usa AAAA-MM-GG (ora HH:MM)"),
+    ("That doesn't look like a web address.", "Non sembra un indirizzo web."),
     ("Stocks & currency", "Borsa e valute"),
     ("Right-click here and choose \"Widget settings…\" to add symbols.", "Fai clic destro qui e scegli «Impostazioni del widget…» per aggiungere simboli."),
     ("updated {}", "aggiornato {}"),

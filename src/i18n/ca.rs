@@ -668,6 +668,7 @@ pub(super) static CA: &[(&str, &str)] = &[
     ("Pick a date…", "Tria una data…"),
     ("Repeat every year", "Repeteix cada any"),
     ("Not a date: use YYYY-MM-DD (time as HH:MM)", "No és una data: fes servir AAAA-MM-DD (hora com HH:MM)"),
+    ("That doesn't look like a web address.", "Això no sembla una adreça web."),
     ("Stocks & currency", "Borsa i divises"),
     ("Right-click here and choose \"Widget settings…\" to add symbols.", "Fes clic dret aquí i tria «Paràmetres del giny…» per afegir símbols."),
     ("updated {}", "actualitzat {}"),

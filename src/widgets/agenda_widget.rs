@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// A colour per calendar link (dots in the list).
+/// A colour per calendar link (dots in the list) until one is chosen in the settings.
 const CAL_COLORS: [Color32; 6] = [
     Color32::from_rgb(90, 170, 255),
     Color32::from_rgb(110, 220, 120),
@@ -16,6 +16,68 @@ pub(super) struct Agenda;
 
 fn agenda_urls(data: &Value) -> Vec<String> {
     data.get("urls").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|u| u.as_str().map(str::to_string)).collect()).unwrap_or_default()
+}
+
+/// Where a calendar's own name and colour are kept in the widget data: under a fingerprint of its
+/// link (FNV-1a), never the link itself, which is a secret and only belongs in "urls".
+fn calendar_key(url: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in url.bytes() {
+        h = (h ^ b as u64).wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+/// The name the person gave a calendar, if any.
+fn own_name<'a>(data: &'a Value, url: &str) -> Option<&'a str> {
+    data.get("calendars")?.get(calendar_key(url))?.get("name")?.as_str().filter(|s| !s.trim().is_empty())
+}
+
+/// The colour of the calendar at place `i`: the chosen one, else the one of its place.
+fn calendar_colour(data: &Value, url: &str, i: usize) -> Color32 {
+    data.get("calendars").and_then(|c| c.get(calendar_key(url))).and_then(|c| c.get("colour")).and_then(|c| c.as_str()).and_then(super::parse_hex).unwrap_or(CAL_COLORS[i % CAL_COLORS.len()])
+}
+
+/// The server's name of a link: enough to tell links apart, without the secret rest.
+fn server_of(url: &str) -> &str {
+    let host = url.split("://").nth(1).unwrap_or(url).split(['/', '?', '#']).next().unwrap_or("");
+    host.rsplit('@').next().unwrap_or(host)
+}
+
+/// A typed link as it is kept: "https://" is added to what looks like an address; else why it
+/// is refused.
+fn calendar_link(typed: &str) -> Result<String, &'static str> {
+    let link = typed.trim();
+    if let Some((scheme, _)) = link.split_once("://") {
+        return match scheme.to_ascii_lowercase().as_str() {
+            "https" | "webcal" | "webcals" => Ok(link.to_string()),
+            _ => Err(t("Calendar links must start with https://")),
+        };
+    }
+    let has_dot = link.split(['/', '?', '#']).next().is_some_and(|host| host.contains('.'));
+    super::links::normalize_url(link).filter(|_| has_dot).ok_or_else(|| t("That doesn't look like a web address."))
+}
+
+/// The web links (http and https only) in an event's text, each once, at most eight.
+fn find_links(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    // (Calendars that send HTML write "&" as "&amp;".)
+    for word in text.split(|c: char| c.is_whitespace() || c.is_control() || matches!(c, '<' | '>' | '"')) {
+        // (ASCII lower case keeps every byte where it was.)
+        let low = word.to_ascii_lowercase();
+        let Some(at) = low.find("https://").into_iter().chain(low.find("http://")).min() else { continue };
+        let mut link = word[at..].trim_end_matches(['.', ',', ';', ':', '!', '?', '\'', ']', '}']);
+        // A closing bracket belongs to the sentence unless the link opened one.
+        while link.ends_with(')') && link.matches('(').count() < link.matches(')').count() {
+            link = link[..link.len() - 1].trim_end_matches(['.', ',']);
+        }
+        let link = link.replace("&amp;", "&");
+        let named = link.split_once("://").is_some_and(|(_, rest)| rest.starts_with(|c: char| c.is_alphanumeric()));
+        if named && !out.contains(&link) && out.len() < 8 {
+            out.push(link);
+        }
+    }
+    out
 }
 
 impl DeskWidget for Agenda {
@@ -53,8 +115,9 @@ impl DeskWidget for Agenda {
         let names: Vec<String> = cals
             .iter()
             .zip(urls.iter())
-            .map(|(c, u)| c.name.clone().unwrap_or_else(|| u.split("://").nth(1).and_then(|r| r.split('/').next()).unwrap_or(u).to_string()))
+            .map(|(c, u)| own_name(data, u).map(str::to_string).or_else(|| c.name.clone()).unwrap_or_else(|| server_of(u).to_string()))
             .collect();
+        let colours: Vec<Color32> = urls.iter().enumerate().map(|(i, u)| calendar_colour(data, u, i)).collect();
         // 0 = month, 1 = week, 2 = agenda list (the dots at the bottom switch).
         let view = data.get("view").and_then(|v| v.as_u64()).unwrap_or(2).min(2) as usize;
         let full = ui.max_rect();
@@ -66,12 +129,12 @@ impl DeskWidget for Agenda {
         let mut close_details = false;
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(content).layout(egui::Layout::top_down(egui::Align::Min)));
         match &details {
-            Some(d) => close_details = agenda_details(&mut child, d, &names, sc),
+            Some(d) => close_details = agenda_details(&mut child, d, &names, &colours, sc),
             None => {
                 match view {
-                    0 => agenda_month(&mut child, &cals, &mut open, sc, acc),
-                    1 => agenda_week(&mut child, &cals, &mut open, sc, acc),
-                    _ => agenda_list(&mut child, &cals, days, &mut open, sc),
+                    0 => agenda_month(&mut child, &cals, &colours, &mut open, sc, acc),
+                    1 => agenda_week(&mut child, &cals, &colours, &mut open, sc, acc),
+                    _ => agenda_list(&mut child, &cals, &colours, days, &mut open, sc),
                 }
                 if let Some((failed, tr)) = failing(&cals) {
                     let first = cals.iter().find_map(|c| c.error.as_deref()).unwrap_or_default();
@@ -116,6 +179,11 @@ impl DeskWidget for Agenda {
     }
 }
 
+/// The colour of calendar number `i`.
+fn colour_at(colours: &[Color32], i: usize) -> Color32 {
+    colours.get(i).copied().unwrap_or(CAL_COLORS[i % CAL_COLORS.len()])
+}
+
 /// The links that are failing, together: how many, since the first of them, until the next try.
 fn failing(cals: &[crate::agenda::CalView]) -> Option<(usize, super::Trouble)> {
     let mut all = cals.iter().filter_map(|c| c.trouble);
@@ -133,13 +201,25 @@ fn agenda_edit(ui: &mut Ui, data: &mut Value, urls: &[String], cals: &[crate::ag
             let id = ui.make_persistent_id("agenda-links");
             let moved = crate::reorder::rows(ui, id, urls.len(), |ui, i| {
                 let u = &urls[i];
-                let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 16.0), Sense::hover());
-                ui.painter().circle_filled(r.center(), 3.5, CAL_COLORS[i % CAL_COLORS.len()]);
-                let name = cals.get(i).and_then(|c| c.name.clone()).unwrap_or_else(|| {
-                    // The server name is enough to tell links apart (the rest is a secret).
-                    u.split("://").nth(1).and_then(|r| r.split('/').next()).unwrap_or(u).to_string()
-                });
-                ui.add(egui::Label::new(name).truncate()).on_hover_text(t("The full link stays on this PC only: in your layout file and its backups."));
+                let key = calendar_key(u);
+                let c = calendar_colour(data, u, i);
+                let mut rgb = [c.r(), c.g(), c.b()];
+                if egui::color_picker::color_edit_button_srgb(ui, &mut rgb).changed() {
+                    calendar_entry(data, &key).insert("colour".into(), json!(format!("#{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2])));
+                    out.changed = true;
+                }
+                let feed = cals.get(i).and_then(|c| c.name.clone()).unwrap_or_else(|| server_of(u).to_string());
+                let mut name = data.get("calendars").and_then(|c| c.get(&key)).and_then(|c| c.get("name")).and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let field = egui::TextEdit::singleline(&mut name).hint_text(feed).desired_width(220.0).char_limit(40);
+                if ui.add(field).on_hover_text(t("The full link stays on this PC only: in your layout file and its backups.")).changed() {
+                    let entry = calendar_entry(data, &key);
+                    if name.is_empty() {
+                        entry.remove("name");
+                    } else {
+                        entry.insert("name".into(), json!(name));
+                    }
+                    out.changed = true;
+                }
                 if ui.small_button(t("Remove")).clicked() {
                     remove = Some(i);
                 }
@@ -150,6 +230,9 @@ fn agenda_edit(ui: &mut Ui, data: &mut Value, urls: &[String], cals: &[crate::ag
                     if i < a.len() {
                         a.remove(i);
                         out.changed = true;
+                        if let (Some(u), Some(all)) = (urls.get(i), data.get_mut("calendars").and_then(|c| c.as_object_mut())) {
+                            all.remove(&calendar_key(u));
+                        }
                     }
                 }
             }
@@ -161,21 +244,27 @@ fn agenda_edit(ui: &mut Ui, data: &mut Value, urls: &[String], cals: &[crate::ag
                 add |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 add |= ui.button(t("Add")).clicked();
             });
-            let link = new.trim().to_string();
-            if add && !link.is_empty() {
-                let ok = ["https://", "http://", "webcal://", "webcals://"].iter().any(|p| link.to_ascii_lowercase().starts_with(p));
-                if ok {
-                    if !data.get("urls").map(|v| v.is_array()).unwrap_or(false) {
-                        data["urls"] = json!([]);
-                    }
-                    if let Some(a) = data["urls"].as_array_mut() {
-                        if !a.iter().any(|x| x.as_str() == Some(link.as_str())) {
-                            a.push(json!(link));
-                            out.changed = true;
+            let eid = nid.with("why-not");
+            if add && !new.trim().is_empty() {
+                match calendar_link(&new) {
+                    Ok(link) => {
+                        if !data.get("urls").map(|v| v.is_array()).unwrap_or(false) {
+                            data["urls"] = json!([]);
                         }
+                        if let Some(a) = data["urls"].as_array_mut() {
+                            if !a.iter().any(|x| x.as_str() == Some(link.as_str())) {
+                                a.push(json!(link));
+                                out.changed = true;
+                            }
+                        }
+                        new.clear();
+                        ui.ctx().data_mut(|d| d.remove::<String>(eid));
                     }
-                    new.clear();
+                    Err(why) => ui.ctx().data_mut(|d| d.insert_temp(eid, why.to_string())),
                 }
+            }
+            if let Some(why) = ui.ctx().data(|d| d.get_temp::<String>(eid)) {
+                ui.colored_label(Color32::from_rgb(235, 110, 90), why);
             }
             ui.ctx().data_mut(|d| d.insert_temp(nid, new));
             ui.separator();
@@ -199,6 +288,21 @@ fn agenda_edit(ui: &mut Ui, data: &mut Value, urls: &[String], cals: &[crate::ag
     out.changed
 }
 
+
+/// The saved name and colour of one calendar, to write to.
+fn calendar_entry<'a>(data: &'a mut Value, key: &str) -> &'a mut serde_json::Map<String, Value> {
+    if !data.get("calendars").is_some_and(|c| c.is_object()) {
+        data["calendars"] = json!({});
+    }
+    let entry = &mut data["calendars"][key];
+    if !entry.is_object() {
+        *entry = json!({});
+    }
+    match entry {
+        Value::Object(o) => o,
+        _ => unreachable!("made an object just above"),
+    }
+}
 
 /// What the agenda's details view shows: a heading and the events (calendar index, event).
 type AgendaDetails = (String, Vec<(usize, crate::agenda::Occurrence)>);
@@ -292,7 +396,7 @@ fn agenda_nav(ui: &mut Ui, title: &str, sc: f32, away: bool) -> Option<i32> {
 
 /// Month view: the days of a month; dots under days with events (one per calendar, at most
 /// three); a click on a day shows its events.
-fn agenda_month(ui: &mut Ui, cals: &[crate::agenda::CalView], open: &mut Option<AgendaDetails>, sc: f32, acc: Color32) {
+fn agenda_month(ui: &mut Ui, cals: &[crate::agenda::CalView], colours: &[Color32], open: &mut Option<AgendaDetails>, sc: f32, acc: Color32) {
     use chrono::{Datelike, NaiveDate};
     let today = chrono::Local::now().date_naive();
     let sid = ui.make_persistent_id("agenda-month");
@@ -355,7 +459,7 @@ fn agenda_month(ui: &mut Ui, cals: &[crate::agenda::CalView], open: &mut Option<
         let dot_r = if small { 1.6 } else { 2.2 };
         for (k, ci) in seen.iter().enumerate() {
             let x = r.center().x + (k as f32 - (seen.len() as f32 - 1.0) / 2.0) * 6.0;
-            ui.painter().circle_filled(Pos2::new(x, dy), dot_r, CAL_COLORS[ci % CAL_COLORS.len()]);
+            ui.painter().circle_filled(Pos2::new(x, dy), dot_r, colour_at(colours, *ci));
         }
         if resp.clicked() {
             if preview_h > 0.0 {
@@ -382,7 +486,7 @@ fn agenda_month(ui: &mut Ui, cals: &[crate::agenda::CalView], open: &mut Option<
             if resp.hovered() {
                 ui.painter().rect_filled(r, 3.0, crate::ink::white_alpha(22));
             }
-            ui.painter().rect_filled(egui::Rect::from_min_size(Pos2::new(r.min.x + 1.0, r.min.y + 2.0), egui::vec2(3.0, r.height() - 4.0)), 1.5, CAL_COLORS[ci % CAL_COLORS.len()]);
+            ui.painter().rect_filled(egui::Rect::from_min_size(Pos2::new(r.min.x + 1.0, r.min.y + 2.0), egui::vec2(3.0, r.height() - 4.0)), 1.5, colour_at(colours, *ci));
             let when = if e.all_day { String::new() } else { format!("{}  ", crate::regional::time(&e.start)) };
             let g = ui.painter().layout_no_wrap(format!("{when}{}", e.title), egui::FontId::proportional(12.5 * sc), crate::ink::gray(230));
             ui.painter().with_clip_rect(r).galley(Pos2::new(r.min.x + 9.0, r.center().y - g.size().y / 2.0), g, crate::ink::strong());
@@ -399,7 +503,7 @@ fn agenda_month(ui: &mut Ui, cals: &[crate::agenda::CalView], open: &mut Option<
 
 /// Week view: seven columns, each day's events as small coloured chips; a click on a chip shows
 /// that event, a click on a day's name shows the whole day.
-fn agenda_week(ui: &mut Ui, cals: &[crate::agenda::CalView], open: &mut Option<AgendaDetails>, sc: f32, acc: Color32) {
+fn agenda_week(ui: &mut Ui, cals: &[crate::agenda::CalView], colours: &[Color32], open: &mut Option<AgendaDetails>, sc: f32, acc: Color32) {
     use chrono::Datelike;
     let today = chrono::Local::now().date_naive();
     let sid = ui.make_persistent_id("agenda-week");
@@ -451,7 +555,7 @@ fn agenda_week(ui: &mut Ui, cals: &[crate::agenda::CalView], open: &mut Option<A
         let shown = if evs.len() > fit { fit.saturating_sub(1) } else { evs.len() };
         for (k, (ci, e)) in evs.iter().take(shown).enumerate() {
             let r = egui::Rect::from_min_size(Pos2::new(col.min.x + 2.0, col.min.y + 34.0 + k as f32 * (chip_h + 2.0)), egui::vec2(cw - 4.0, chip_h));
-            let color = CAL_COLORS[ci % CAL_COLORS.len()];
+            let color = colour_at(colours, *ci);
             let resp = ui.interact(r, ui.id().with(("agenda-chip", day, k)), Sense::click());
             ui.painter().rect_filled(r, 4.0, color.linear_multiply(if resp.hovered() { 0.75 } else { 0.5 }));
             // The time on top, the title wrapped below it (two lines at most); all-day: the title only.
@@ -493,7 +597,7 @@ fn agenda_week(ui: &mut Ui, cals: &[crate::agenda::CalView], open: &mut Option<A
 }
 
 /// Agenda view: the coming days as a list, each day under its heading; a click on an event shows it.
-fn agenda_list(ui: &mut Ui, cals: &[crate::agenda::CalView], days: i64, open: &mut Option<AgendaDetails>, sc: f32) {
+fn agenda_list(ui: &mut Ui, cals: &[crate::agenda::CalView], colours: &[Color32], days: i64, open: &mut Option<AgendaDetails>, sc: f32) {
     use chrono::{Duration as CDuration, NaiveTime};
     let today = chrono::Local::now().date_naive();
     let now = chrono::Local::now().naive_local();
@@ -543,7 +647,7 @@ fn agenda_list(ui: &mut Ui, cals: &[crate::agenda::CalView], days: i64, open: &m
             if resp.hovered() {
                 ui.painter().rect_filled(r, 3.0, crate::ink::white_alpha(22));
             }
-            ui.painter().circle_filled(Pos2::new(r.min.x + 5.0, r.center().y), 3.5, CAL_COLORS[ci % CAL_COLORS.len()]);
+            ui.painter().circle_filled(Pos2::new(r.min.x + 5.0, r.center().y), 3.5, colour_at(colours, *ci));
             let when = if e.all_day { t("all day").to_string() } else { crate::regional::time(&e.start) };
             ui.painter().text(Pos2::new(r.min.x + 14.0, r.center().y), egui::Align2::LEFT_CENTER, when, egui::FontId::proportional(12.5 * sc), crate::ink::gray(185));
             let happening = !e.all_day && e.start <= now && now < e.end;
@@ -558,7 +662,7 @@ fn agenda_list(ui: &mut Ui, cals: &[crate::agenda::CalView], days: i64, open: &m
 }
 
 /// The details of one or more events. Returns true when "‹ Back" was clicked.
-fn agenda_details(ui: &mut Ui, (heading, evs): &AgendaDetails, names: &[String], sc: f32) -> bool {
+fn agenda_details(ui: &mut Ui, (heading, evs): &AgendaDetails, names: &[String], colours: &[Color32], sc: f32) -> bool {
     let mut back = false;
     ui.horizontal(|ui| {
         if ui.add(egui::Button::new(egui::RichText::new(t("‹ Back")).size(13.0 * sc).color(crate::ink::gray(220))).frame(false)).clicked() {
@@ -575,7 +679,7 @@ fn agenda_details(ui: &mut Ui, (heading, evs): &AgendaDetails, names: &[String],
             }
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 18.0), Sense::hover());
-                ui.painter().circle_filled(r.center(), 4.0, CAL_COLORS[ci % CAL_COLORS.len()]);
+                ui.painter().circle_filled(r.center(), 4.0, colour_at(colours, *ci));
                 ui.add(egui::Label::new(egui::RichText::new(&e.title).size(14.5 * sc).strong().color(crate::ink::strong())).wrap());
             });
             let when = if e.all_day {
@@ -606,8 +710,45 @@ fn agenda_details(ui: &mut Ui, (heading, evs): &AgendaDetails, names: &[String],
                 ui.add_space(2.0);
                 ui.add(egui::Label::new(egui::RichText::new(&*e.description).size(12.5 * sc).color(crate::ink::gray(205))).wrap());
             }
+            for link in find_links(&format!("{}\n{}", e.location, e.description)) {
+                let text = egui::RichText::new(&link).size(12.5 * sc).underline().color(crate::ink::adapt(Color32::from_rgb(130, 190, 255)));
+                if ui.add(egui::Label::new(text).truncate().sense(Sense::click())).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(link.as_str()).clicked() {
+                    crate::desktop::open_item(&link);
+                }
+            }
         }
     });
     back
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_typed_link_is_completed_or_refused() {
+        assert_eq!(calendar_link(" calendar.example.com/private/x.ics ").as_deref(), Ok("https://calendar.example.com/private/x.ics"));
+        assert_eq!(calendar_link("webcal://a.b/c").as_deref(), Ok("webcal://a.b/c"));
+        for bad in ["http://a.b/c", "file:///c:/x.ics", "holidays", "my calendar.ics", "c:\\x.ics"] {
+            assert!(calendar_link(bad).is_err(), "{bad} should be refused");
+        }
+    }
+
+    #[test]
+    fn links_in_an_event() {
+        let text = "Join <https://meet.example.com/a?b=1&amp;c=2>. See (http://x.org/y), or HTTPS://z.net/w_(1) not ftp://no.pe https:// https://x.org/y.";
+        assert_eq!(find_links(text), ["https://meet.example.com/a?b=1&c=2", "http://x.org/y", "HTTPS://z.net/w_(1)", "https://x.org/y"]);
+        assert!(find_links("javascript:alert(1) no links").is_empty());
+    }
+
+    #[test]
+    fn name_and_colour_follow_the_link_not_the_place() {
+        let url = "https://a.b/secret";
+        let mut data = json!({});
+        assert_eq!(calendar_colour(&data, url, 1), CAL_COLORS[1]);
+        calendar_entry(&mut data, &calendar_key(url)).insert("colour".into(), json!("#010203"));
+        assert_eq!(calendar_colour(&data, url, 1), Color32::from_rgb(1, 2, 3));
+        assert!(!data.to_string().contains("secret"));
+        assert_eq!(server_of("https://user:pw@a.b?token=1"), "a.b");
+    }
+}

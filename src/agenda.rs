@@ -743,7 +743,17 @@ pub fn parse_capped(text: &str, from: NaiveDate, to: NaiveDate) -> (Option<Strin
         };
         let title = cap(get("SUMMARY").map(|p| unescape(&p.value)).filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "(no title)".into()), 300);
         let location: std::sync::Arc<str> = cap(get("LOCATION").map(|p| unescape(&p.value)).unwrap_or_default(), 2000).trim().into();
-        let description: std::sync::Arc<str> = cap(get("DESCRIPTION").map(|p| unescape_text(&p.value, true)).unwrap_or_default(), 2000).trim().into();
+        let mut description = cap(get("DESCRIPTION").map(|p| unescape_text(&p.value, true)).unwrap_or_default(), 2000).trim().to_string();
+        // The event's own web or meeting link, when the text doesn't carry it, so it can be clicked.
+        for link in ["URL", "X-GOOGLE-CONFERENCE"].iter().filter_map(|n| get(n)).map(|p| p.value.trim()) {
+            if (link.starts_with("https://") || link.starts_with("http://")) && link.len() <= 2000 && !description.contains(link) && !location.contains(link) {
+                if !description.is_empty() {
+                    description.push('\n');
+                }
+                description.push_str(link);
+            }
+        }
+        let description: std::sync::Arc<str> = description.into();
         let uid = get("UID").map(|p| p.value.clone()).unwrap_or_default();
         let starts = match (get("RRULE").and_then(|p| parse_rule(&p.value)), get("RECURRENCE-ID")) {
             (Some(rule), None) => {
@@ -861,6 +871,13 @@ mod tests {
         let (_, ev) = parse(cal, d(2026, 11, 1), d(2026, 11, 30));
         assert_eq!(&*ev[0].location, "Calle Mayor 5, Madrid");
         assert_eq!(&*ev[0].description, "Bring the card.\nAsk about the bill.");
+    }
+
+    #[test]
+    fn an_events_own_link_joins_its_text() {
+        let cal = "BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20261124T090000\nSUMMARY:Call\nDESCRIPTION:Hi\nURL:https://meet.example.com/x\nX-GOOGLE-CONFERENCE:https://meet.example.com/x\nEND:VEVENT\nEND:VCALENDAR\n";
+        let (_, ev) = parse(cal, d(2026, 11, 1), d(2026, 11, 30));
+        assert_eq!(&*ev[0].description, "Hi\nhttps://meet.example.com/x");
     }
 
     #[test]
