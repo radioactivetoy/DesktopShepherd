@@ -35,6 +35,7 @@ fn mmss(ms: i64) -> String {
 fn finish(data: &mut Value) {
     chime();
     data["done"] = json!(true);
+    data["done_at"] = json!(now_ms());
     data["end"] = json!(0);
     data["paused"] = json!(0);
     if data["pomodoro"].as_bool().unwrap_or(false) {
@@ -86,6 +87,19 @@ fn presets(data: &Value) -> [i64; 3] {
     out
 }
 
+/// How long the finished alarm flashes before it just stays red.
+const FLASH_MS: i64 = 60_000;
+
+/// The finished alarm at `now`: how strong the red is, and how long until it changes (None: it
+/// stays as it is, so nothing redraws all night). `done_at` 0 = not known: no flashing.
+fn alarm_look(done_at: i64, now: i64) -> (u8, Option<Duration>) {
+    let since = now - done_at;
+    if done_at <= 0 || !(0..FLASH_MS).contains(&since) {
+        return (90, None);
+    }
+    (if (since / 500) % 2 == 0 { 90 } else { 40 }, Some(Duration::from_millis(500 - (since % 500) as u64)))
+}
+
 pub struct Timer;
 
 impl DeskWidget for Timer {
@@ -110,9 +124,9 @@ impl DeskWidget for Timer {
             out.changed = true;
         }
         let full = ui.max_rect();
-        let flash = done && (now / 500) % 2 == 0;
+        let (alarm_alpha, alarm_next) = alarm_look(data["done_at"].as_i64().unwrap_or(0), now);
         if done {
-            ui.painter().rect_filled(full, 6.0, Color32::from_rgba_unmultiplied(230, 90, 70, if flash { 90 } else { 40 }));
+            ui.painter().rect_filled(full, 6.0, Color32::from_rgba_unmultiplied(230, 90, 70, alarm_alpha));
         }
         let label = if pomodoro {
             if round % 2 == 0 { t("Work") } else { t("Break") }
@@ -152,8 +166,9 @@ impl DeskWidget for Timer {
         if let Some(mut s) = text_edit.take() {
             let r = ui.put(time_rect, egui::TextEdit::singleline(&mut s).font(egui::FontId::proportional(big * 0.8)).horizontal_align(egui::Align::Center).frame(false).hint_text("min"));
             let digits: String = s.chars().filter(|c| c.is_ascii_digit()).take(3).collect();
-            if !r.has_focus() && !r.gained_focus() {
+            if !r.has_focus() && !r.gained_focus() && !r.lost_focus() {
                 r.request_focus();
+                ui.ctx().request_repaint(); // once, so the cursor shows
             }
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
@@ -167,12 +182,13 @@ impl DeskWidget for Timer {
                     }
                 }
                 ui.ctx().data_mut(|d| d.remove::<String>(eid));
+                ui.ctx().request_repaint(); // once, to show the time again
             } else if esc || (r.lost_focus() && !enter) {
                 ui.ctx().data_mut(|d| d.remove::<String>(eid));
+                ui.ctx().request_repaint();
             } else {
                 ui.ctx().data_mut(|d| d.insert_temp(eid, digits));
             }
-            ui.ctx().request_repaint();
         } else {
             ui.painter().text(centre + egui::vec2(0.0, if label.is_empty() { 0.0 } else { 4.0 }), egui::Align2::CENTER_CENTER, mmss(shown), egui::FontId::proportional(big), crate::ink::strong());
             if can_edit {
@@ -242,7 +258,7 @@ impl DeskWidget for Timer {
         out.repaint_after = if running {
             Some(Duration::from_millis((left % 1000).clamp(50, 1000) as u64))
         } else if done {
-            Some(Duration::from_millis(500))
+            alarm_next
         } else {
             None
         };
@@ -290,6 +306,19 @@ impl DeskWidget for Timer {
         ui.separator();
         changed |= look_settings(ui, data, true);
         changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_alarm_flashes_for_a_minute_at_most() {
+        assert_eq!(alarm_look(1000, 1000), (90, Some(Duration::from_millis(500))));
+        assert_eq!(alarm_look(1000, 1700), (40, Some(Duration::from_millis(300))));
+        assert_eq!(alarm_look(1000, 1000 + FLASH_MS), (90, None));
+        assert_eq!(alarm_look(0, 5000), (90, None));
     }
 }
 
