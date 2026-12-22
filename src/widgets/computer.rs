@@ -8,6 +8,8 @@ use super::sysmon::level_color_base;
 struct LaptopInfo {
     /// The first reading of the slower values has arrived (until then they are only blanks).
     read: bool,
+    /// The optional lines this reading was made for (bits as in COMPUTER_WANT).
+    read_for: u32,
     /// Battery: percent, what it is doing, minutes left (if Windows knows). None = no battery.
     battery: Option<(u8, Power, Option<u32>)>,
     /// Connection: Some((wired, link speed in bit/s)) when a network adapter is connected, None = not connected.
@@ -188,6 +190,7 @@ fn read_laptop() -> LaptopInfo {
     info.addresses = read_addresses();
     // The Computer widget's optional lines, only those switched on.
     let want = COMPUTER_WANT.lock().map(|w| w.bits(std::time::Instant::now())).unwrap_or(0);
+    info.read_for = want;
     if want & 1 != 0 {
         info.restart = crate::sysinfo::restart_needed();
     }
@@ -232,7 +235,9 @@ fn read_laptop() -> LaptopInfo {
     LaptopInfo::default()
 }
 
-fn laptop_now() -> LaptopInfo {
+/// The last reading, for a widget that is being drawn. `new_line`: it wants a line nobody wanted
+/// until now, so read again at once instead of at the next round.
+fn laptop_now(new_line: bool) -> LaptopInfo {
     let current = LAPTOP.lock().ok().and_then(|g| g.clone());
     LAPTOP_POLL.ask("laptop-status", Duration::from_secs(30), || {
         let info = read_laptop();
@@ -240,6 +245,9 @@ fn laptop_now() -> LaptopInfo {
             *g = Some((std::time::Instant::now(), info));
         }
     });
+    if new_line {
+        LAPTOP_POLL.wake();
+    }
     let read = current.is_some();
     let mut info = current.map(|(_, i)| i).unwrap_or_default();
     info.read = read;
@@ -384,10 +392,8 @@ impl DeskWidget for Laptop {
         let on = |key: &str| COMPUTER_LINES.iter().find(|l| l.0 == key).map(|l| data_bool(data, key, l.2)).unwrap_or(true);
         // Tell the reader which optional lines are wanted (bits as in COMPUTER_WANT).
         let want = [("show_restart", 1u32), ("show_power", 2), ("show_screens", 4), ("show_sound", 8), ("show_battery_health", 16)].iter().filter(|(k, _)| on(k)).fold(0, |a, (_, b)| a | b);
-        if let Ok(mut w) = COMPUTER_WANT.lock() {
-            w.ask(want, std::time::Instant::now());
-        }
-        let info = laptop_now();
+        let new_line = COMPUTER_WANT.lock().map(|mut w| w.ask(want, std::time::Instant::now())).unwrap_or(false);
+        let info = laptop_now(new_line);
         let sc = text_scale(data);
         let base = has_accent(data).then(|| widget_accent(data, Color32::WHITE));
         let blue = widget_accent(data, Color32::from_rgb(110, 190, 255));
@@ -494,8 +500,9 @@ impl DeskWidget for Laptop {
             }
         }
         // (The time since start changes by the minute; the rest is read every 30 s. The first
-        // reading is looked for sooner.)
-        WidgetOutput { changed: false, repaint_after: Some(Duration::from_secs(if info.read { 5 } else { 1 })) }
+        // reading, and one for a newly ticked line, is looked for sooner.)
+        let waiting = !info.read || want & !info.read_for != 0;
+        WidgetOutput { changed: false, repaint_after: Some(Duration::from_secs(if waiting { 1 } else { 5 })) }
     }
 
     fn has_settings(&self) -> bool {
@@ -508,14 +515,14 @@ impl DeskWidget for Laptop {
         for (key, label, default) in COMPUTER_LINES {
             // Small headings, so the long list reads in parts.
             let heading = match key {
-                "show_name" => Some("Computer"),
-                "show_power" => Some("Power and battery"),
-                "show_network" => Some("Network"),
-                "show_screens" => Some("Screens and devices"),
+                "show_name" => Some(t("System")),
+                "show_power" => Some(t("Power")),
+                "show_network" => Some(t("Network")),
+                "show_screens" => Some(t("Devices")),
                 _ => None,
             };
             if let Some(h) = heading {
-                ui.label(egui::RichText::new(t(h)).size(13.0).color(crate::theme::soft()));
+                ui.label(egui::RichText::new(h).size(13.0).color(crate::theme::soft()));
             }
             let mut v = data_bool(data, key, default);
             if ui.checkbox(&mut v, t(label)).changed() {
