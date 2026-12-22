@@ -232,7 +232,7 @@ fn agenda_edit(ui: &mut Ui, data: &mut Value, urls: &[String], cals: &[crate::ag
                     }
                     out.changed = true;
                 }
-                if ui.small_button(t("Remove")).clicked() {
+                if ui.button(t("Remove")).clicked() {
                     remove = Some(i);
                 }
             });
