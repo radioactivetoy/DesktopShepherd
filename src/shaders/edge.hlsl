@@ -1,5 +1,6 @@
 // The box edge (src/edge.rs), worked out pixel by pixel from the distance to a rounded rectangle:
-// plain and two-colour borders, the glass edge, the hover glow and the inner light or shadow. Compiled bytecode:
+// plain and two-colour borders, the glass edge, the hover glow, the inner light or shadow and the
+// light that follows the mouse. Compiled bytecode:
 // edge_vs.cso / edge_ps.cso. After changing this file run scripts\compile-shaders.ps1 and commit
 // the .cso files. Everything is in physical pixels. The distance maths is mirrored in Rust
 // (edge::rounded_sdf), keep the two alike.
@@ -10,7 +11,7 @@ cbuffer E : register(b0) {
     float4 col;    // first colour
     float4 col2;   // second colour
     float4 par;    // x: what to draw (edge::Kind), yzw: its sizes
-    float4 extra;
+    float4 extra;  // the mouse light: xy the pointer, z how far it reaches
 };
 
 // Two triangles over the box, made from the vertex number alone.
@@ -91,6 +92,10 @@ float4 ps(float4 pos : SV_POSITION) : SV_TARGET {
         // Inner light or shadow: strongest at the edge, gone par.y further in.
         float f = 1.0 - saturate(depth / par.y);
         c = faded(col.rgb, col.a * f * f) * inside;
+    } else if (kind == 4) {
+        // The line par.y wide, lit around the mouse (extra.xy) and dark extra.z away from it.
+        float f = saturate(1.0 - distance(pos.xy, extra.xy) / extra.z);
+        c = faded(col.rgb, col.a * f * f * (3.0 - 2.0 * f)) * (inside - saturate(0.5 - (sd + par.y)));
     }
     if (c.a > 0.0) {
         // The same fine fixed noise as egui.hlsl, so the fades don't show stripes.

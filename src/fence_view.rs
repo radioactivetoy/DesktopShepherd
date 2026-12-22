@@ -430,9 +430,14 @@ pub fn corner_cr(fence: &Fence, scale: f32, inset: f32) -> CornerRadius {
 }
 
 /// The box's border line in the chosen style (solid, dashed, dotted, double), following the
-/// rounded corners, preceded by the hover glow when it is on.
+/// rounded corners, preceded by the hover glow and followed by the mouse light when they are on.
 pub fn paint_border(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f32, hover: bool) {
     paint_hover_glow(painter, fence, rect, scale, hover);
+    paint_border_line(painter, fence, rect, scale, hover);
+    paint_mouse_light(painter, fence, rect, scale, hover);
+}
+
+fn paint_border_line(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f32, hover: bool) {
     let stroke = border_stroke_h(fence, scale, hover);
     if stroke.width <= 0.0 {
         return;
@@ -521,6 +526,45 @@ pub fn paint_hover_glow(painter: &egui::Painter, fence: &Fence, rect: Rect, scal
     edge::paint(painter, rect, Edge { kind, radii: scaled_radii(fence, scale), color: [r, g, b, 150.0 / 255.0 * k], color2: [0.0; 4] });
 }
 
+/// The border lights up around the mouse pointer (`Fence.mouse_light`), fading out over about
+/// 150 ms once the mouse has left. A mouse move over a box redraws it anyway, so this adds no
+/// repaints beyond the fade.
+fn paint_mouse_light(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f32, hover: bool) {
+    if !fence.mouse_light {
+        return;
+    }
+    let ctx = painter.ctx();
+    // (per window: a preview of the same box elsewhere has a fade of its own)
+    let id = egui::Id::new(("mouse-light", fence.id, ctx.viewport_id()));
+    let now = if hover { ctx.input(|i| i.pointer.latest_pos()) } else { None };
+    if let Some(p) = now {
+        ctx.data_mut(|d| d.insert_temp(id, p));
+    }
+    let k = ctx.animate_bool_with_time(id, now.is_some(), 0.15);
+    if k <= 0.0 {
+        return;
+    }
+    // While fading out, where the mouse was last.
+    let Some(at) = now.or_else(|| ctx.data(|d| d.get_temp::<Pos2>(id))) else { return };
+    let accented = fence.accent_border == 1 || (fence.accent_border == 2 && hover);
+    // The border's colour, well on the way to white.
+    let color = crate::ink::night_rgb(border_rgb(fence, accented).map(|v| v + ((255 - v) as f32 * 0.6) as u8));
+    let [r, g, b] = color.map(|v| v as f32 / 255.0);
+    let kind = edge::Kind::Light { width: fence.border_width.max(1.5) * scale, at, radius: 120.0 * scale };
+    edge::paint(painter, rect, Edge { kind, radii: scaled_radii(fence, scale), color: [r, g, b, k], color2: [0.0; 4] });
+}
+
+/// The border's colour without its opacity: Windows' accent when `accented`, a strong shade of
+/// the wallpaper's when the border takes its colour from it, else the box's own.
+fn border_rgb(fence: &Fence, accented: bool) -> [u8; 3] {
+    let [r, g, b, _] = match (fence.wallpaper_border, fence.wall_rgb) {
+        (true, Some(rgb)) => vivid(rgb).to_array(),
+        _ if accented => crate::app::accent().to_array(),
+        _ => fence.border_color,
+    };
+    [r, g, b]
+}
+
 /// The box's tint colour over what is behind it (used above the program's own blurred wallpaper;
 /// otherwise Windows draws the tint under the box). It is the tint the box pass worked out for this
 /// box (`ink::tint`: the wallpaper's colour when chosen, the night look), plus the acrylic
@@ -592,18 +636,7 @@ fn inner_glow_look(mode: u8, own: Option<[u8; 3]>, border: [u8; 3], size: u8, st
 
 /// The box's inner glow or inner shadow, over its background and under everything on it.
 fn paint_inner_glow(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f32) {
-    // The border's colour: Windows' accent for an accent border, the wallpaper's when taken from it.
-    let border = match (fence.accent_border, fence.wallpaper_border, fence.wall_rgb) {
-        (1, false, _) => {
-            let [r, g, b, _] = crate::app::accent().to_array();
-            [r, g, b]
-        }
-        (_, true, Some(rgb)) => {
-            let [r, g, b, _] = vivid(rgb).to_array();
-            [r, g, b]
-        }
-        _ => [fence.border_color[0], fence.border_color[1], fence.border_color[2]],
-    };
+    let border = border_rgb(fence, fence.accent_border == 1);
     let Some((color, width, alpha)) = inner_glow_look(fence.inner_glow, fence.inner_glow_color, border, fence.inner_glow_size, fence.inner_glow_strength) else { return };
     let [r, g, b] = crate::ink::night_rgb(color).map(|v| v as f32 / 255.0);
     let kind = edge::Kind::Inner { width: width * scale };

@@ -93,6 +93,7 @@ pub(super) static CA: &[(&str, &str)] = &[
     ("Soft light", "Llum suau"),
     ("Sunken", "Enfonsat"),
     ("Strength", "Intensitat"),
+    ("Light that follows the mouse", "Llum que segueix el ratolí"),
     ("View", "Visualització"),
     ("Sort by", "Ordena per"),
     ("New tab", "Nova pestanya"),

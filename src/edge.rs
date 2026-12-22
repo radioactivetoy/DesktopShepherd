@@ -1,4 +1,4 @@
-//! The box's edge (border, glass edge, hover glow) drawn pixel by pixel by its own shader
+//! The box's edge (border, glass edge, glows, the light under the mouse) drawn pixel by pixel by its own shader
 //! (`shaders/edge.hlsl`): an `Edge` travels through egui as a paint callback, which the renderer
 //! (`d3d.rs`) recognises and draws in its place among the other shapes. Should the shader ever not
 //! load, plain egui outlines are drawn instead.
@@ -28,6 +28,9 @@ pub enum Kind {
     Glow { width: f32 },
     /// Light or shade from the outline `width` inwards, fading smoothly. `color`: as for `Glow`.
     Inner { width: f32 },
+    /// The line `width` wide just inside the outline, lit around the point `at` and gone `radius`
+    /// away from it. `color`: as for `Glow`.
+    Light { width: f32, at: Pos2, radius: f32 },
 }
 
 /// One thing to draw along a box's outline (the paint callback's rectangle).
@@ -69,6 +72,8 @@ pub fn paint(painter: &egui::Painter, rect: Rect, mut edge: Edge) {
 fn paint_plain(painter: &egui::Painter, rect: Rect, edge: &Edge) {
     let [r, g, b, a] = edge.color.map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8);
     let (width, color) = match edge.kind {
+        // A plain outline cannot follow the mouse.
+        Kind::Light { .. } => return,
         Kind::Border { width } => (width, Color32::from_rgba_premultiplied(r, g, b, a)),
         Kind::Glass { rim, .. } => (rim, Color32::from_rgba_unmultiplied(r, g, b, (a as f32 * 0.6) as u8)),
         Kind::Glow { width } | Kind::Inner { width } => (width / 4.0, Color32::from_rgba_unmultiplied(r, g, b, a / 2)),
@@ -88,7 +93,8 @@ pub fn crisp_width(px: f32) -> f32 {
 }
 
 /// The numbers the shader takes (its constant buffer), in physical pixels: the picture's size, the
-/// box on whole pixels, the corner radii, both colours, what to draw with its sizes, and spare.
+/// box on whole pixels, the corner radii, both colours, what to draw with its sizes, and where
+/// the mouse is.
 pub fn constants(edge: &Edge, rect: Rect, ppp: f32, screen_px: [u32; 2]) -> [f32; 28] {
     let px = |p: Pos2| [(p.x * ppp).round(), (p.y * ppp).round()];
     let ([x0, y0], [x1, y1]) = (px(rect.min), px(rect.max));
@@ -97,9 +103,14 @@ pub fn constants(edge: &Edge, rect: Rect, ppp: f32, screen_px: [u32; 2]) -> [f32
         Kind::Glass { hair, rim, band } => [1.0, hair * ppp, (rim * ppp).max(0.01), (band * ppp).max(0.01)],
         Kind::Glow { width } => [2.0, (width * ppp).max(0.01), 0.0, 0.0],
         Kind::Inner { width } => [3.0, (width * ppp).max(0.01), 0.0, 0.0],
+        Kind::Light { width, .. } => [4.0, crisp_width(width * ppp), 0.0, 0.0],
+    };
+    let extra = match edge.kind {
+        Kind::Light { at, radius, .. } => [at.x * ppp, at.y * ppp, (radius * ppp).max(1.0), 0.0],
+        _ => [0.0; 4],
     };
     let mut out = [0.0; 28];
-    let groups = [[screen_px[0] as f32, screen_px[1] as f32, 0.0, 0.0], [x0, y0, x1, y1], edge.radii.map(|r| r * ppp), edge.color, edge.color2, par, [0.0; 4]];
+    let groups = [[screen_px[0] as f32, screen_px[1] as f32, 0.0, 0.0], [x0, y0, x1, y1], edge.radii.map(|r| r * ppp), edge.color, edge.color2, par, extra];
     for (to, from) in out.chunks_exact_mut(4).zip(groups) {
         to.copy_from_slice(&from);
     }

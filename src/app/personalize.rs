@@ -575,7 +575,7 @@ const PAGE_FIELDS: &[(PTab, &[&str], &[&str])] = &[
     ),
     (PTab::Text, &["text_color", "text_mode", "text_shadow", "caption_size", "font", "show_captions"], &["name_color", "name_alpha", "caption_lines", "caption_pos", "name_backing"]),
     (PTab::Icons, &["view", "group_by", "icon_size", "icon_spacing", "previews"], &["sel_color"]),
-    (PTab::Hover, &["accent_border", "border_hover_color", "hover_glow", "hover_lift", "hover_zoom", "calm_icons", "title_on_hover"], &["item_hover", "title_hover_pill"]),
+    (PTab::Hover, &["accent_border", "border_hover_color", "hover_glow", "mouse_light", "hover_lift", "hover_zoom", "calm_icons", "title_on_hover"], &["item_hover", "title_hover_pill"]),
     (PTab::Evening, &["night_dim"], &[]),
 ];
 
@@ -1347,6 +1347,7 @@ fn tab_hover(ui: &mut egui::Ui, fence: &mut Fence, more: &mut More) -> bool {
             }
         }
         dirty |= switch_line(ui, t("Glow"), None, &mut fence.hover_glow);
+        dirty |= switch_line(ui, t("Light that follows the mouse"), None, &mut fence.mouse_light);
         dirty |= switch_line(ui, t("Lift the box"), Some(t("A slightly bigger shadow")), &mut fence.hover_lift);
         if icons {
             dirty |= switch_line(ui, t("Make the icon bigger"), None, &mut fence.hover_zoom);

@@ -93,6 +93,7 @@ pub(super) static FR: &[(&str, &str)] = &[
     ("Soft light", "Lumière douce"),
     ("Sunken", "En creux"),
     ("Strength", "Intensité"),
+    ("Light that follows the mouse", "Lumière qui suit la souris"),
     ("View", "Affichage"),
     ("Sort by", "Trier par"),
     ("New tab", "Nouvel onglet"),

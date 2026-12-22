@@ -721,6 +721,17 @@ mod edge_tests {
     }
 
     #[test]
+    fn the_mouse_light_is_on_the_outline_near_the_mouse_only() {
+        let kind = Kind::Light { width: 2.0, at: Pos2::new(32.0, 4.0), radius: 30.0 };
+        let e = Edge { kind, radii: [8.0; 4], color: RED, color2: RED };
+        let Some(p) = draw(1.0, Rect::from_min_max(Pos2::new(4.0, 4.0), Pos2::new(60.0, 60.0)), &[e]) else { return };
+        assert!(pixel(&p, 32, 4)[3] > 240, "under the mouse");
+        assert_eq!(pixel(&p, 32, 6), CLEAR, "inside the border");
+        assert_eq!(pixel(&p, 32, 59), CLEAR, "the far side");
+        assert_eq!(pixel(&p, 32, 32), CLEAR, "centre");
+    }
+
+    #[test]
     fn a_one_point_border_is_one_pixel_at_125_percent() {
         let e = Edge { kind: Kind::Border { width: 1.0 }, radii: [8.0; 4], color: RED, color2: RED };
         let Some(p) = draw(1.25, Rect::from_min_max(Pos2::new(4.0, 4.0), Pos2::new(40.0, 40.0)), &[e]) else { return };
