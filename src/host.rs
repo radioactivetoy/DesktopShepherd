@@ -281,6 +281,12 @@ fn key_of(vk: u32) -> Option<egui::Key> {
     Some(k)
 }
 
+/// A letter key pressed with Ctrl+Alt (what AltGr sends).
+fn is_altgr_letter(key: egui::Key, mods: egui::Modifiers) -> bool {
+    use egui::Key;
+    mods.ctrl && mods.alt && matches!(key, Key::A | Key::C | Key::V | Key::X | Key::Z)
+}
+
 fn ppp_of(h: HWND) -> f32 {
     unsafe { (GetDpiForWindow(h).max(96) as f32) / 96.0 }
 }
@@ -434,6 +440,11 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
                 let pressed = m == WM_KEYDOWN;
                 let repeat = pressed && (lp.0 >> 30) & 1 == 1;
                 let mods = modifiers();
+                // AltGr arrives as Ctrl+Alt: AltGr+letter types a character (WM_CHAR), it is not
+                // copy, paste, select all or undo.
+                if pressed && is_altgr_letter(key, mods) {
+                    return LRESULT(0);
+                }
                 if pressed && mods.command {
                     match key {
                         egui::Key::C => push(egui::Event::Copy),
@@ -1483,3 +1494,18 @@ pub fn move_with_mouse(hwnd: isize, grab: (i32, i32), snap: Option<crate::snap::
     });
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn altgr_letters_are_not_shortcuts() {
+        let mods = |ctrl, alt| egui::Modifiers { ctrl, alt, command: ctrl, ..Default::default() };
+        for key in [egui::Key::A, egui::Key::C, egui::Key::V, egui::Key::X, egui::Key::Z] {
+            assert!(is_altgr_letter(key, mods(true, true)));
+            assert!(!is_altgr_letter(key, mods(true, false)));
+        }
+        assert!(!is_altgr_letter(egui::Key::Enter, mods(true, true)));
+    }
+}
