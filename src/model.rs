@@ -997,7 +997,7 @@ impl LookPreset {
 }
 
 /// The looks that come with the program (not saved in the layout, can't be deleted).
-pub const BUILTIN_LOOK_NAMES: [&str; 14] = [
+pub const BUILTIN_LOOK_NAMES: [&str; 18] = [
     "Glass",
     "Solid dark",
     "Minimal",
@@ -1012,6 +1012,10 @@ pub const BUILTIN_LOOK_NAMES: [&str; 14] = [
     "Dark card",
     "Acrylic",
     "Bright edge",
+    "Frosted",
+    "Neon edge",
+    "Soft well",
+    "Kraft paper",
 ];
 
 pub fn builtin_look_presets() -> Vec<LookPreset> {
@@ -1129,9 +1133,86 @@ pub fn builtin_look_presets() -> Vec<LookPreset> {
         border_color: [255, 255, 255, 255],
         border_width: 1.0,
         border_style: 4,
+        ..base.clone()
+    };
+    // The next four fix their text colour: their tints are chosen so it reads on any wallpaper.
+    // Misted slate glass: strong live blur, fine grain and a soft light round the inner edge.
+    let frosted = Fence {
+        color: [62, 76, 94],
+        alpha: 190,
+        blur: 36,
+        corner: 14.0,
+        border_color: [255, 255, 255, 60],
+        texture: true,
+        texture_strength: 18,
+        inner_glow: 1,
+        inner_glow_color: Some([225, 238, 255]),
+        inner_glow_size: 30,
+        inner_glow_strength: 35,
+        text_mode: 1,
+        ..base.clone()
+    };
+    // Night violet with a pink-to-cyan border, a pink halo all round and a light under the mouse.
+    let neon_edge = Fence {
+        color: [18, 8, 30],
+        alpha: 225,
+        blur: 10,
+        corner: 12.0,
+        border_color: [255, 60, 200, 255],
+        border_gradient: Some([0, 220, 255]),
+        border_width: 2.0,
+        inner_glow: 1,
+        inner_glow_color: Some([255, 60, 200]),
+        inner_glow_size: 30,
+        inner_glow_strength: 45,
+        shadow: true,
+        shadow_from: 1,
+        shadow_color: [255, 60, 200],
+        shadow_dir: 1,
+        shadow_size: 160,
+        shadow_strength: 170,
+        mouse_light: true,
+        title_weight: 1,
+        text_mode: 1,
+        ..base.clone()
+    };
+    // A very round, sunken box with calm grey icons.
+    let soft_well = Fence {
+        color: [40, 45, 55],
+        alpha: 205,
+        blur: 18,
+        corner: 22.0,
+        border_color: [255, 255, 255, 22],
+        inner_glow: 2,
+        inner_glow_size: 70,
+        inner_glow_strength: 80,
+        icon_tint: 1,
+        tab_style: 2,
+        text_mode: 1,
+        ..base.clone()
+    };
+    // Brown wrapping paper with a strong grain, darker towards one corner, and dark ink.
+    let kraft_paper = Fence {
+        color: [212, 186, 146],
+        alpha: 240,
+        blur: 0,
+        corner: 4.0,
+        border_color: [100, 72, 40, 150],
+        texture: true,
+        texture_strength: 45,
+        gradient: Some(Gradient { color2: [150, 116, 76], alpha2: 90, angle: 2, wallpaper: false }),
+        inner_glow: 2,
+        inner_glow_size: 30,
+        inner_glow_strength: 25,
+        shadow: true,
+        shadow_size: 130,
+        header_style: 2,
+        text_color: [44, 30, 18],
+        text_shadow: false,
+        text_mode: 2,
         ..base
     };
-    [glass, solid_dark, minimal, light_frost, accent, paper, neon, soft_shadow, wallpaper, blueprint, glow_edge, dark_card, acrylic, bright_edge]
+    [glass, solid_dark, minimal, light_frost, accent, paper, neon, soft_shadow, wallpaper, blueprint, glow_edge, dark_card, acrylic, bright_edge, frosted, neon_edge, soft_well, kraft_paper]
         .into_iter()
         .zip(BUILTIN_LOOK_NAMES)
         .map(|(f, n)| LookPreset::from_fence(n, &f))
@@ -2271,6 +2352,25 @@ mod move_tests {
         // The built-in Acrylic look is at the maximum.
         let acrylic = builtin_look_presets().into_iter().find(|p| p.name == "Acrylic").unwrap();
         assert!(acrylic.look.uses_wall_blur());
+    }
+
+    #[test]
+    fn newer_looks_read_on_light_and_dark_wallpapers() {
+        let lum = |c: [f32; 3]| {
+            let l = c.map(|v| if v / 255.0 <= 0.04045 { v / 255.0 / 12.92 } else { ((v / 255.0 + 0.055) / 1.055).powf(2.4) });
+            0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2]
+        };
+        for name in ["Frosted", "Neon edge", "Soft well", "Kraft paper"] {
+            let look = builtin_look_presets().into_iter().find(|p| p.name == name).expect("look").look;
+            // Text mode 1: the box's own (light) colour. 2: dark ink.
+            let ink = if look.text_mode == 2 { [20.0; 3] } else { look.text_color.map(f32::from) };
+            let a = look.alpha as f32 / 255.0;
+            for wall in [0.0, 255.0] {
+                let back = lum(look.color.map(|c| c as f32 * a + wall * (1.0 - a)));
+                let (hi, lo) = (back.max(lum(ink)), back.min(lum(ink)));
+                assert!((hi + 0.05) / (lo + 0.05) >= 4.0, "{name} over {wall}");
+            }
+        }
     }
 
     #[test]
