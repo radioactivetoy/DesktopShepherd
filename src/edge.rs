@@ -139,6 +139,11 @@ pub fn rounded_sdf(at: Pos2, rect: Rect, radii: [f32; 4]) -> f32 {
 /// wide just inside the outline covers: the same maths as the pixel shader, for tests.
 #[cfg(test)]
 pub fn coverage(at: Pos2, rect: Rect, radii: [f32; 4], width: f32) -> (f32, f32) {
+    // The shader only runs on the pixels of the box itself: the last 3 % at most of the smoothing, where a
+    // round corner meets a side, would fall just outside it and isn't drawn (too faint to see).
+    if !rect.contains(at) {
+        return (0.0, 0.0);
+    }
     let sd = rounded_sdf(at, rect, radii);
     let half = rect.size() / 2.0;
     let p = at - rect.center();
