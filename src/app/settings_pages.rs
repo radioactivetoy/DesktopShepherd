@@ -59,6 +59,42 @@ fn folder_name(path: &str) -> &str {
     if name.is_empty() || name.ends_with(':') { path } else { name }
 }
 
+/// Something on a settings page that asks before it is done.
+#[derive(Clone, PartialEq)]
+enum Ask {
+    Restore(PathBuf),
+    Remove(PathBuf),
+    Import,
+    ResetRules,
+}
+
+/// The question now on screen, if any.
+fn asked(ctx: &egui::Context) -> Option<Ask> {
+    ctx.data(|d| d.get_temp(egui::Id::new("settings-ask")))
+}
+
+/// Puts a question on screen (None takes it away).
+fn ask(ctx: &egui::Context, what: Option<Ask>) {
+    let id = egui::Id::new("settings-ask");
+    ctx.data_mut(|d| match what {
+        Some(a) => d.insert_temp(id, a),
+        None => d.remove::<Ask>(id),
+    });
+}
+
+/// The question as a line of its own, with the button that does it and Cancel. True once confirmed.
+fn confirm_row(ui: &mut egui::Ui, question: &str, hint: &str, yes: &str) -> bool {
+    let (mut sure, mut cancel) = (false, false);
+    ui_kit::row(ui, Some('\u{E7BA}'), question, Some(hint), |ui| {
+        cancel = ui.button(t("Cancel")).clicked();
+        sure = ui.button(egui::RichText::new(yes).color(crate::theme::warn())).clicked();
+    });
+    if sure || cancel {
+        ask(ui.ctx(), None);
+    }
+    sure
+}
+
 impl DeskApp {
     pub(super) fn show_manager(&mut self, ctx: &egui::Context) {
         if self.screenshot {
@@ -88,6 +124,7 @@ impl DeskApp {
             if close {
                 hosts.close_panel(SETTINGS_PANEL);
                 self.manager_open = false;
+                ask(ctx, None);
             }
             self.hosts = Some(hosts);
         }
@@ -113,6 +150,7 @@ impl DeskApp {
                     if let Some(p) = chosen {
                         self.page = p;
                         ui_kit::clear_query(ctx);
+                        ask(ctx, None);
                     }
                 }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
@@ -182,6 +220,7 @@ impl DeskApp {
             if let Some(e) = picked {
                 self.page = e.page;
                 ui_kit::clear_query(ui.ctx());
+                ask(ui.ctx(), None);
                 ui_kit::jump_to(ui.ctx(), Some(t(e.title)));
                 ui.ctx().request_repaint(); // draw that page now
             }
@@ -1160,10 +1199,13 @@ fn settings_rules(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &Sett
             dirty = true;
         }
         if ui.button(t("Reset to defaults")).clicked() {
-            s.categories = crate::model::default_categories();
-            dirty = true;
+            ask(ui.ctx(), Some(Ask::ResetRules));
         }
     });
+    if asked(ui.ctx()) == Some(Ask::ResetRules) && confirm_row(ui, t("Really reset the sorting rules?"), t("Your tab rules are replaced by the ones DesktopShepherd starts with."), t("Reset to defaults")) {
+        s.categories = crate::model::default_categories();
+        dirty = true;
+    }
     out.dirty |= dirty;
 }
 
@@ -1178,12 +1220,18 @@ fn settings_backup(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &Set
         for b in view.backups.iter().rev().filter(|b| !storage::is_snapshot(b)).take(10) {
             let name = b.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
             row(ui, None, &name, None, |ui| {
-                if view.persist && ui.button(t("Restore")).clicked() {
-                    restore = Some(b.clone());
+                if view.persist && ui.button(t("Restore…")).clicked() {
+                    ask(ui.ctx(), Some(Ask::Restore(b.clone())));
                 }
             });
+            if asked(ui.ctx()) == Some(Ask::Restore(b.clone())) && confirm_row(ui, t("Really restore this copy?"), t("What you have now is kept as a copy first."), t("Restore")) {
+                restore = Some(b.clone());
+            }
         }
     });
+    if view.persist {
+        note(ui, t("Restoring asks first, and keeps a copy of what you have now."), false);
+    }
     if view.persist {
         group_heading(ui, t("Your own snapshots"));
         let mut delete = None;
@@ -1191,13 +1239,19 @@ fn settings_backup(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &Set
             note(ui, t("Save the layout under a name (for example \"Work\") and come back to it any time."), false);
             for b in view.backups.iter().filter(|b| storage::is_snapshot(b)) {
                 row(ui, None, &storage::snapshot_name(b), None, |ui| {
-                    if ui.button(t("Remove")).clicked() {
-                        delete = Some(b.clone());
+                    if ui.button(t("Remove…")).clicked() {
+                        ask(ui.ctx(), Some(Ask::Remove(b.clone())));
                     }
-                    if ui.button(t("Restore")).clicked() {
-                        restore = Some(b.clone());
+                    if ui.button(t("Restore…")).clicked() {
+                        ask(ui.ctx(), Some(Ask::Restore(b.clone())));
                     }
                 });
+                if asked(ui.ctx()) == Some(Ask::Restore(b.clone())) && confirm_row(ui, t("Really restore this copy?"), t("What you have now is kept as a copy first."), t("Restore")) {
+                    restore = Some(b.clone());
+                }
+                if asked(ui.ctx()) == Some(Ask::Remove(b.clone())) && confirm_row(ui, t("Really remove this snapshot?"), t("It can't be brought back."), t("Remove")) {
+                    delete = Some(b.clone());
+                }
             }
             let id = egui::Id::new("snapshot-name");
             let mut name: String = ui.data_mut(|d| d.get_temp(id).unwrap_or_default());
@@ -1217,12 +1271,15 @@ fn settings_backup(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &Set
         if view.persist {
             row(ui, Some('\u{E8A5}'), t("Layout file"), Some(t("Move your boxes to another PC")), |ui| {
                 if ui.button(t("Import…")).on_hover_text(t("Replace the boxes and settings with a saved file (the current ones are backed up first)")).clicked() {
-                    out.import = true;
+                    ask(ui.ctx(), Some(Ask::Import));
                 }
                 if ui.button(t("Export…")).on_hover_text(t("Save all boxes and settings to a file (it includes your agenda links)")).clicked() {
                     out.export = true;
                 }
             });
+        }
+        if asked(ui.ctx()) == Some(Ask::Import) && confirm_row(ui, t("Really replace your boxes with a file's?"), t("What you have now is kept as a copy first."), t("Choose a file…")) {
+            out.import = true;
         }
         match storage::sync_path() {
             Some(p) => {
