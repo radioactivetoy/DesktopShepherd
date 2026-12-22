@@ -1150,6 +1150,12 @@ fn widget_content(
             if let Some(d) = out.repaint_after {
                 ctx.request_repaint_after(d);
             }
+            if let Some(input) = widgets::take_sound_menu() {
+                open_menu(ctx, st, MenuTarget::Fence(fence_id));
+                if let Some(m) = st.menu.as_mut() {
+                    m.page = MenuPage::Devices(input);
+                }
+            }
             if let Some(tasks) = widgets::take_removed_tasks(ctx) {
                 actions.push(Act::TasksRemoved(fence_id, tasks));
             }
