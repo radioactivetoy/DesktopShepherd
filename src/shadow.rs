@@ -94,7 +94,7 @@ mod imp {
         DefWindowProcW(h, m, wp, lp)
     }
 
-    /// Room around the box for the whole soft edge: the wide layer is moved up to 8 and blurred
+    /// Room around the box for the whole soft edge: the wide layer is moved up to 10 and blurred
     /// 3 times with radius 20, so it reaches about 10 + 3 × 20 = 70 (in points × size), and isn't cut off.
     fn margin_for(scale: f32) -> i32 {
         (70.0 * scale).round().max(1.0) as i32
