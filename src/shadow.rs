@@ -258,9 +258,9 @@ mod imp {
         let br = |v: f32| -> usize { if fi == 1 { (v * scale).round().max(1.0) as usize } else { (v * scale / f).round().max(1.0) as usize } };
         let (ux, uy) = super::direction(dir);
         let by = |d: f32| (ux * d * scale / f, uy * d * scale / f);
-        let mut ab = layer(lw, lh, lcx, lcy, lhx, lhy, lr, by(2.0), br(3.0), (0.28 * strength).min(1.0));
+        let mut ab = layer(lw, lh, lcx, lcy, lhx, lhy, lr, by(2.0), br(3.0), (0.40 * strength).min(1.0));
         {
-            let a2 = layer(lw, lh, lcx, lcy, lhx, lhy, lr, by(8.0), br(14.0), (0.22 * strength).min(1.0));
+            let a2 = layer(lw, lh, lcx, lcy, lhx, lhy, lr, by(8.0), br(14.0), (0.32 * strength).min(1.0));
             for (p, q) in ab.iter_mut().zip(a2.iter()) {
                 *p = 1.0 - (1.0 - *p) * (1.0 - *q);
             }
@@ -301,13 +301,13 @@ mod imp {
                         }
                         let a = if fi == 1 { ab[i] } else { sample(&ab, lw, lh, f, x, y) };
                         // The shadow is softened in the first few pixels next to the box, so on a light
-                        // wallpaper it does not read as a black border: about 45 % of its strength at the
+                        // wallpaper it does not read as a black border: about 70 % of its strength at the
                         // edge, rising smoothly to full strength 14 points out (a steeper dip showed as a light
                         // halo between the box and the shadow).
                         let dist = rr_dist(x as f32 + 0.5, y as f32 + 0.5, cx, cy, ihx, ihy, ir).max(0.0);
                         let t = (dist / (14.0 * scale)).clamp(0.0, 1.0);
                         // (A coloured glow is meant to be seen right up to the edge.)
-                        let soften = if rgb == [0; 3] { 0.45 + 0.55 * t * t * (3.0 - 2.0 * t) } else { 1.0 };
+                        let soften = if rgb == [0; 3] { 0.70 + 0.30 * t * t * (3.0 - 2.0 * t) } else { 1.0 };
                         let a = (a * soften * (1.0 - inside)).clamp(0.0, 1.0);
                         px[i] = super::premultiplied(rgb, a);
                     }
