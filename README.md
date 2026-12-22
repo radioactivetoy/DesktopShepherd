@@ -145,23 +145,23 @@ Create a widget from a box's "New" menu, or draw one anywhere.
 | Widget | What it does |
 |---|---|
 | Clock | Time and date (24-hour option), digital or analog face (optional second hand), plus a world clock: other time zones from Windows' list, with your own labels |
-| Sticky note | Free text on a paper-look note, copy and paste work |
-| Drawing pad | Quick sketches |
+| Sticky note | Free text on a paper-look note, with **bold**, bullets and tick boxes; a long note scrolls |
+| Drawing pad | Quick sketches, with colours, three pen widths, an eraser and undo |
 | System monitor | CPU, memory, drive space and network speed (with a graph); the connection and the PC's address. Optional: the Wi-Fi name (needs Windows' Location permission; your location is never read or kept) and the internet address (asks api.ipify.org every 30 minutes) |
 | Computer | For laptops and desktop PCs. Lines you can turn on or off: computer name, signed-in user, time since Windows started, Windows version, processor / memory / graphics, "restart to finish updates" (only when pending), power mode, battery and battery health (laptops), network connection and each network's address, screens, sound output, Bluetooth devices (including Low Energy ones like game controllers) and their batteries |
 | Now playing | Current track with cover, play/pause/next/previous; click or drag the progress bar to seek; volume slider and mute appear when you hover; several players switch with dots. The box menu has "Sound output" to pick the speakers |
 | Weather | Several places (dots to switch), Meteocons icons, feels-like, humidity, wind, chance of rain, sunrise/sunset, UV, hourly strip and 7 days. Looks: Compact, Standard, Detailed or adapts to the box size |
-| Timer | Countdown / Pomodoro timer with a ring that empties; click the timer to type the minutes |
-| Calendar | Month view, week start option |
-| To-do list | Simple checklist |
-| Agenda | Online calendars from iCal (.ics) links such as Google or Outlook, including repeating events. Month, week and list views, with event details; week events wrap, month view shows a preview of the chosen day, and a Today button jumps back |
-| Picture frame | PNG or JPEG, fit or fill; or a slideshow of all the pictures in a folder (changes every 1, 5, 15 or 60 minutes, optional random order) |
-| Recent files | The files and folders you opened lately (Windows' own recent list), newest first, with how long ago; click to open. Read locally, nothing leaves the PC |
-| Countdown | Up to five dates with a title ("12 days", "Tomorrow", "Today"); optional hours. Set in the widget settings |
+| Timer | Countdown / Pomodoro timer with a ring that empties; click the timer to type the minutes. The lengths of work and rest can be changed, and a small note says when the time is up |
+| Calendar | Month view, optional week numbers; days with events from your Agenda widget get dots, click one to see them |
+| To-do list | Checklist: double-click a task to change it, drag to reorder, undo after deleting |
+| Agenda | Online calendars from iCal (.ics) links such as Google or Outlook, including repeating events. Month, week and list views, with event details; week events wrap, month view shows a preview of the chosen day, and a Today button jumps back. Each calendar has its own name and colour, and links in an event open with a click |
+| Picture frame | PNG, JPEG, GIF, WebP, BMP or TIFF, fit or fill; or a slideshow of all the pictures in a folder (changes every 1, 5, 15 or 60 minutes, optional random order; the mouse wheel moves on or back) |
+| Recent files | The files and folders you opened lately (Windows' own recent list), newest first, with how long ago; click to open, Ctrl + click to open its folder; can show one type only. Read locally, nothing leaves the PC |
+| Countdown | Up to five dates with a title ("12 days", "Tomorrow", "Today"); optional hours, dates that repeat every year. Set in the widget settings |
 | Stocks & currency | Prices and the change since yesterday for the stocks, currencies and indexes you type in (for example MSFT, EURUSD=X, ^GSPC), from Yahoo Finance every 15, 30 or 60 minutes. Off until you add the widget and symbols; only the symbols are sent. Unofficial source, for information only |
 | Search box | A quick search of your desktop, right in a box; rounded, with the matching part highlighted, and your recent files shown while it is empty |
 
-Widgets stay clean: no buttons or menus on them. Their options are in the box's right-click
+Widgets stay clean. Their options are in the box's right-click
 menu under **"Widget settings..."**.
 
 <p>
@@ -200,7 +200,7 @@ menu under **"Widget settings..."**.
   made once per wallpaper and kept, so it costs a few MB and no CPU. Turn it on per box in
   Effects ("Blurred wallpaper (acrylic)"); the optional "Grain texture" adds a fine grain.
 - **Widget title icons:** a small icon next to a widget's title, chosen in the widget settings.
-- **Picture behind the icons:** Personalize > Background picture. Choose a PNG or JPEG, say how
+- **Picture behind the icons:** Personalize > Background picture. Choose a picture (PNG, JPEG, GIF, WebP, BMP or TIFF), say how
   dark it should be and whether to soften it; the text turns dark or light to stay readable.
 - Follows the Windows accent colour for highlights.
 - Menus and settings: Light, Dark, or like Windows.

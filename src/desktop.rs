@@ -2183,7 +2183,7 @@ pub fn wait_for_quit_signal(wait: std::time::Duration) -> bool {
     }
 }
 
-/// Windows' file picker for a picture (PNG / JPEG / BMP). Call from a helper thread: it waits for
+/// Windows' file picker for a picture. Call from a helper thread: it waits for
 /// the person.
 pub fn pick_picture() -> Option<String> {
     #[cfg(windows)]
@@ -2196,8 +2196,8 @@ pub fn pick_picture() -> Option<String> {
         let dlg: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
         let _ = dlg.SetOptions(FOS_FILEMUSTEXIST | FOS_FORCEFILESYSTEM);
         let _ = dlg.SetTitle(&windows::core::HSTRING::from(crate::i18n::t("Choose a picture")));
-        let type_name = windows::core::HSTRING::from(crate::i18n::t("Pictures (PNG, JPEG, BMP)"));
-        let types = [COMDLG_FILTERSPEC { pszName: windows::core::PCWSTR(type_name.as_ptr()), pszSpec: w!("*.png;*.jpg;*.jpeg;*.bmp") }];
+        let type_name = windows::core::HSTRING::from(crate::i18n::t("Pictures"));
+        let types = [COMDLG_FILTERSPEC { pszName: windows::core::PCWSTR(type_name.as_ptr()), pszSpec: w!("*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.webp;*.tif;*.tiff") }];
         let _ = dlg.SetFileTypes(&types);
         dlg.Show(None).ok()?;
         let item = dlg.GetResult().ok()?;

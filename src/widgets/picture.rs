@@ -167,7 +167,7 @@ fn slide_wheel(ui: &mut Ui, data: &Value) {
 
 const MAX_QUICK_SKIPS: u8 = 5;
 
-/// The pictures of a folder (PNG, JPEG and BMP, the types the frame accepts), sorted by name.
+/// The pictures of a folder (the types the frame accepts), sorted by name.
 /// None when the folder can't be read.
 fn folder_pictures(folder: &str) -> Option<Vec<String>> {
     let mut v: Vec<String> = std::fs::read_dir(folder)
@@ -175,7 +175,7 @@ fn folder_pictures(folder: &str) -> Option<Vec<String>> {
             rd.flatten()
                 .filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false))
                 .map(|e| e.path())
-                .filter(|p| p.extension().and_then(|x| x.to_str()).map(|x| matches!(x.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "bmp")).unwrap_or(false))
+                .filter(|p| crate::imaging::is_picture(p))
                 .map(|p| p.to_string_lossy().to_string())
                 .collect()
         })
@@ -499,7 +499,7 @@ impl DeskWidget for Picture {
         let folder_mode = data.get("mode").and_then(|v| v.as_str()) == Some("folder");
         if folder_mode {
             let mut folder = data.get("folder").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            ui.label(egui::RichText::new(t("Folder with pictures (PNG, JPEG or BMP)")).strong());
+            ui.label(egui::RichText::new(t("Folder with pictures (PNG, JPEG, GIF, WebP, BMP or TIFF)")).strong());
             ui.horizontal(|ui| {
                 if ui.add(egui::TextEdit::singleline(&mut folder).hint_text("C:\\Users\\…\\Pictures\\Holidays").desired_width(420.0)).changed() {
                     data["folder"] = json!(folder.trim());
@@ -537,7 +537,7 @@ impl DeskWidget for Picture {
         }
         let mut path = data.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
         if !folder_mode {
-            ui.label(egui::RichText::new(t("Picture (PNG, JPEG or BMP)")).strong());
+            ui.label(egui::RichText::new(t("Picture (PNG, JPEG, GIF, WebP, BMP or TIFF)")).strong());
         }
         if !folder_mode { ui.horizontal(|ui| {
             if ui.add(egui::TextEdit::singleline(&mut path).hint_text("C:\\Users\\…\\Pictures\\photo.jpg").desired_width(420.0)).changed() {

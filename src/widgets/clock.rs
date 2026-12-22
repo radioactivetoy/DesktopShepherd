@@ -266,20 +266,16 @@ impl DeskWidget for Clock {
                     ui.add_space(2.0);
                     ui.label(egui::RichText::new(crate::i18n::long_date(now.date_naive())).size(14.0 * sc).color(crate::ink::gray(200)));
                 } else {
-                    // The time grows with the box; a text size chosen in the settings is kept.
-                    let size = if data.get("text_scale").is_some() {
-                        44.0 * sc
-                    } else {
-                        // (Measured with zeros, so the size doesn't change from minute to minute.)
-                        let sample: String = time.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect();
-                        let at_44 = ui.painter().layout_no_wrap(sample, egui::FontId::proportional(44.0), crate::ink::strong()).size();
-                        // The date line and (as many as fit of) the zones keep their room.
-                        let date_h = 14.0 * sc * 1.4 + 8.0;
-                        let row_h = 18.0 * sc;
-                        let rows = zones.len().min(((ui.available_height() - date_h - 50.0) / row_h).floor().max(0.0) as usize);
-                        let extra = if rows > 0 { rows as f32 * row_h + 10.0 } else { 0.0 };
-                        digital_size((at_44.x, at_44.y), (ui.available_width() - 12.0, ui.available_height() - date_h - extra))
-                    };
+                    // The time fills the box; a smaller text size makes it smaller.
+                    // (Measured with zeros, so the size doesn't change from minute to minute.)
+                    let sample: String = time.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect();
+                    let at_44 = ui.painter().layout_no_wrap(sample, egui::FontId::proportional(44.0), crate::ink::strong()).size();
+                    // The date line and (as many as fit of) the zones keep their room.
+                    let date_h = 14.0 * sc * 1.4 + 8.0;
+                    let row_h = 18.0 * sc;
+                    let rows = zones.len().min(((ui.available_height() - date_h - 50.0) / row_h).floor().max(0.0) as usize);
+                    let extra = if rows > 0 { rows as f32 * row_h + 10.0 } else { 0.0 };
+                    let size = digital_size((at_44.x, at_44.y), (ui.available_width() - 12.0, ui.available_height() - date_h - extra)) * sc.min(1.0);
                     crate::ink::halo_label(ui, time, size, crate::ink::strong());
                     ui.label(egui::RichText::new(crate::i18n::long_date(now.date_naive())).size(14.0 * sc).color(crate::ink::gray(200)));
                 }
