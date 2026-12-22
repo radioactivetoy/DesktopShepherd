@@ -516,26 +516,27 @@ pub(super) fn look_card(ui: &mut egui::Ui, look: &Fence, name: &str, selected: b
     let cell_w = (a.content.width() / 3.0).max(1.0);
     let icon = (f.icon_size as f32 * scale).min(cell_w * 0.62).min(a.content.height() * 0.5).max(10.0);
     let clip = p.with_clip_rect(a.content);
+    let c = |x: Color32| fv::tinted(x, style.icon_tint);
     for (n, label) in [t("Photos"), t("Report"), t("Music")].into_iter().enumerate() {
         let cx = a.content.min.x + cell_w * (n as f32 + 0.5);
         let ic = Rect::from_center_size(Pos2::new(cx, a.content.min.y + 3.0 * scale + icon / 2.0), Vec2::splat(icon));
         match n {
             0 => {
-                clip.rect_filled(ic.shrink(icon * 0.06), egui::CornerRadius::same(3), Color32::from_rgb(86, 160, 214));
-                clip.rect_filled(Rect::from_min_max(Pos2::new(ic.min.x + icon * 0.06, ic.center().y + icon * 0.12), ic.max - Vec2::splat(icon * 0.06)), egui::CornerRadius { sw: 3, se: 3, nw: 0, ne: 0 }, Color32::from_rgb(70, 150, 96));
-                clip.circle_filled(Pos2::new(ic.min.x + icon * 0.68, ic.min.y + icon * 0.3), icon * 0.1, Color32::from_rgb(250, 224, 120));
+                clip.rect_filled(ic.shrink(icon * 0.06), egui::CornerRadius::same(3), c(Color32::from_rgb(86, 160, 214)));
+                clip.rect_filled(Rect::from_min_max(Pos2::new(ic.min.x + icon * 0.06, ic.center().y + icon * 0.12), ic.max - Vec2::splat(icon * 0.06)), egui::CornerRadius { sw: 3, se: 3, nw: 0, ne: 0 }, c(Color32::from_rgb(70, 150, 96)));
+                clip.circle_filled(Pos2::new(ic.min.x + icon * 0.68, ic.min.y + icon * 0.3), icon * 0.1, c(Color32::from_rgb(250, 224, 120)));
             }
             1 => {
                 let pg = Rect::from_center_size(ic.center(), Vec2::new(icon * 0.7, icon * 0.92));
-                clip.rect_filled(pg, egui::CornerRadius::same(2), Color32::from_gray(238));
+                clip.rect_filled(pg, egui::CornerRadius::same(2), c(Color32::from_gray(238)));
                 for l in 0..3 {
                     let y = pg.min.y + pg.height() * (0.3 + l as f32 * 0.2);
-                    clip.line_segment([Pos2::new(pg.min.x + pg.width() * 0.18, y), Pos2::new(pg.max.x - pg.width() * 0.18, y)], egui::Stroke::new(1.2_f32, Color32::from_rgb(120, 140, 190)));
+                    clip.line_segment([Pos2::new(pg.min.x + pg.width() * 0.18, y), Pos2::new(pg.max.x - pg.width() * 0.18, y)], egui::Stroke::new(1.2_f32, c(Color32::from_rgb(120, 140, 190))));
                 }
             }
             _ => {
-                clip.rect_filled(Rect::from_min_max(Pos2::new(ic.min.x, ic.min.y + icon * 0.18), ic.max - Vec2::new(0.0, icon * 0.06)), egui::CornerRadius::same(3), Color32::from_rgb(232, 190, 80));
-                clip.rect_filled(Rect::from_min_size(Pos2::new(ic.min.x, ic.min.y + icon * 0.06), Vec2::new(icon * 0.42, icon * 0.2)), egui::CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, Color32::from_rgb(214, 166, 60));
+                clip.rect_filled(Rect::from_min_max(Pos2::new(ic.min.x, ic.min.y + icon * 0.18), ic.max - Vec2::new(0.0, icon * 0.06)), egui::CornerRadius::same(3), c(Color32::from_rgb(232, 190, 80)));
+                clip.rect_filled(Rect::from_min_size(Pos2::new(ic.min.x, ic.min.y + icon * 0.06), Vec2::new(icon * 0.42, icon * 0.2)), egui::CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 }, c(Color32::from_rgb(214, 166, 60)));
             }
         }
         if style.captions {

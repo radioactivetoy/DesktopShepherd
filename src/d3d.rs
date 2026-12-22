@@ -754,3 +754,44 @@ mod edge_tests {
         }
     }
 }
+
+/// Tinted icons (`fence_view::TINT_UV`) drawn for real, on Windows' software DirectX.
+#[cfg(test)]
+mod tint_tests {
+    use super::*;
+    use egui::{Color32, Pos2, Rect};
+
+    /// An 8x8 texture of one colour drawn over an 8x8 picture; None without a WARP device.
+    fn draw(texel: Color32, shift: f32, vertex: Color32) -> Option<[u8; 4]> {
+        let mut r = Renderer::with_drivers(&[D3D_DRIVER_TYPE_WARP]).ok()?;
+        let id = TextureId::Managed(7);
+        let image = egui::ImageData::Color(std::sync::Arc::new(egui::ColorImage::new([8, 8], texel)));
+        r.update_textures(&TexturesDelta { set: vec![(id, egui::epaint::ImageDelta::full(image, egui::TextureOptions::LINEAR))], free: vec![] });
+        let full = Rect::from_min_size(Pos2::ZERO, egui::vec2(8.0, 8.0));
+        let mut mesh = egui::Mesh::with_texture(id);
+        mesh.add_rect_with_uv(full, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)).translate(egui::vec2(shift, 0.0)), vertex);
+        let prims = [ClippedPrimitive { clip_rect: full, primitive: Primitive::Mesh(mesh) }];
+        let p = r.draw_and_read([8, 8], 1.0, &prims).expect("drawing failed");
+        let i = (4 * 8 + 4) * 4;
+        Some([p[i], p[i + 1], p[i + 2], p[i + 3]])
+    }
+
+    fn close(a: [u8; 4], b: [u8; 4]) -> bool {
+        a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 1)
+    }
+
+    #[test]
+    fn a_tinted_picture_is_its_brightness_in_the_tone() {
+        let tint = crate::fence_view::TINT_UV;
+        let red = Color32::from_rgb(255, 0, 0);
+        let Some(plain) = draw(red, 0.0, Color32::WHITE) else { return };
+        assert_eq!(plain, [255, 0, 0, 255], "untinted is unchanged");
+        let grey = draw(red, tint, Color32::WHITE).expect("WARP");
+        assert!(close(grey, [54, 54, 54, 255]), "{grey:?}");
+        let blue = draw(Color32::WHITE, tint, Color32::from_rgb(0, 100, 200)).expect("WARP");
+        assert!(close(blue, [0, 100, 200, 255]), "{blue:?}");
+        // See-through parts stay see-through.
+        let half = draw(Color32::from_rgba_premultiplied(128, 128, 128, 128), tint, Color32::WHITE).expect("WARP");
+        assert!(close(half, [128, 128, 128, 128]), "{half:?}");
+    }
+}

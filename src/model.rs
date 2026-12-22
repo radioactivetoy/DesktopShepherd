@@ -205,6 +205,12 @@ pub struct Fence {
     pub hover_zoom: bool,
     /// Icons slightly dimmed until hovered or selected.
     pub calm_icons: bool,
+    /// Icons in one tone until hovered or selected: 0 as they are, 1 grey, 2 `icon_tint_color`,
+    /// 3 the wallpaper's colour.
+    #[serde(default)]
+    pub icon_tint: u8,
+    #[serde(default = "default_icon_tint_color")]
+    pub icon_tint_color: [u8; 3],
     /// This box's own auto-sort tab rules (None = follow the default list in Settings).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub categories: Option<Vec<CategoryRule>>,
@@ -536,6 +542,8 @@ impl Default for Fence {
             name_backing: false,
             hover_zoom: false,
             calm_icons: false,
+            icon_tint: 0,
+            icon_tint_color: default_icon_tint_color(),
             categories: None,
             kind_tabs: false,
             hide_when_empty: false,
@@ -593,6 +601,10 @@ fn default_frost_colour() -> u8 {
     125
 }
 
+fn default_icon_tint_color() -> [u8; 3] {
+    [140, 200, 255]
+}
+
 impl Fence {
     /// The drop shadow's colour now; `accent` is Windows' accent colour, `wall` the wallpaper's
     /// (black while that is not known yet).
@@ -605,9 +617,9 @@ impl Fence {
         }
     }
 
-    /// True when something about the box takes its colour from the wallpaper (box, border, shadow or colour fade).
+    /// True when something about the box takes its colour from the wallpaper (box, border, shadow, colour fade or icons).
     pub fn uses_wallpaper_colour(&self) -> bool {
-        self.wallpaper_tint || self.wallpaper_border || (self.shadow && self.shadow_from == 3) || self.gradient.as_ref().is_some_and(|g| g.wallpaper)
+        self.wallpaper_tint || self.wallpaper_border || (self.shadow && self.shadow_from == 3) || self.icon_tint == 3 || self.gradient.as_ref().is_some_and(|g| g.wallpaper)
     }
 
     /// True when the box shows the program's blurred wallpaper (Blur at its maximum).
@@ -669,6 +681,8 @@ impl Fence {
         self.name_backing = o.name_backing;
         self.hover_zoom = o.hover_zoom;
         self.calm_icons = o.calm_icons;
+        self.icon_tint = o.icon_tint;
+        self.icon_tint_color = o.icon_tint_color;
         self.bg_image = o.bg_image.clone();
         self.bg_dim = o.bg_dim;
         self.bg_blur = o.bg_blur;
@@ -2046,6 +2060,8 @@ mod move_tests {
         src.shadow_from = 1;
         src.shadow_color = [11, 12, 13];
         src.shadow_dir = 3;
+        src.icon_tint = 2;
+        src.icon_tint_color = [21, 22, 23];
         src.font = "Bahnschrift".into();
         src.title_size = 21.0;
         src.caption_size = 9.5;
