@@ -1873,7 +1873,7 @@ pub fn watch_folders(dirs: impl Fn() -> Vec<(PathBuf, bool)> + Send + 'static, c
     #[cfg(windows)]
     {
         // Windows' own desktop icons are hidden again, if Explorer showed them, on a thread of
-        // their own: opening a watch on an unreachable share can block the watcher for a long time.
+        // their own, so nothing the folder watcher does can hold that up.
         let guard_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         {
             let stop = guard_stop.clone();
@@ -1885,79 +1885,136 @@ pub fn watch_folders(dirs: impl Fn() -> Vec<(PathBuf, bool)> + Send + 'static, c
             });
         }
         let spawned = std::thread::Builder::new().name("folder-watch".into()).spawn(move || unsafe {
-            use windows::core::HSTRING;
             use windows::Win32::Foundation::{BOOL, HANDLE, WAIT_TIMEOUT};
-            use windows::Win32::Storage::FileSystem::{
-                FindCloseChangeNotification, FindFirstChangeNotificationW, FindNextChangeNotification, FILE_NOTIFY_CHANGE,
-                FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME,
-            };
+            use windows::Win32::Storage::FileSystem::FindNextChangeNotification;
             use windows::Win32::System::Threading::WaitForMultipleObjects;
-            // Names only: the reader compares just path and name (app.rs), so a write to a file that
-            // is downloading or being edited (size / date changes) would wake it for nothing.
-            let filter = FILE_NOTIFY_CHANGE(FILE_NOTIFY_CHANGE_FILE_NAME.0 | FILE_NOTIFY_CHANGE_DIR_NAME.0);
-            // One watch per folder, kept open until the folder is no longer wanted: a folder that
+            // When the folders were last reported as changed.
+            let mut last_read: Option<std::time::Instant> = None;
+            // One pair per folder, kept open until the folder is no longer wanted: a folder that
             // can't be opened (drive not plugged in, share away) never disturbs the others, and
-            // no change is lost while it is retried (every 4 s).
-            let mut open: Vec<((PathBuf, bool), HANDLE)> = Vec::new();
-            let close_all = |hs: &mut Vec<((PathBuf, bool), HANDLE)>| {
-                for (_, h) in hs.drain(..) {
-                    let _ = FindCloseChangeNotification(h);
+            // no change is lost while it is retried (every 4 s; network folders once a minute).
+            // Opening and closing a watch on a switched-off network drive can take a long time,
+            // so for network folders a helper thread does both (started for the first one).
+            let mut open: Vec<(WatchKey, [HANDLE; 2], bool)> = Vec::new();
+            let mut helper: Option<NetHelper> = None;
+            // Network folders the helper is opening now, and when one last failed.
+            let mut asked: std::collections::HashSet<WatchKey> = Default::default();
+            let mut failed: HashMap<WatchKey, std::time::Instant> = HashMap::new();
+            let release = |helper: &Option<NetHelper>, hs: [HANDLE; 2], net: bool| match helper {
+                Some((jobs, _)) if net => {
+                    let _ = jobs.send(NetJob::Close(hs.map(|h| h.0 as isize)));
                 }
+                _ => close_watch(hs),
             };
             loop {
                 let mut want = dirs();
                 want.sort();
                 want.dedup();
-                open.retain(|(k, h)| {
+                open.retain(|(k, h, net)| {
                     let keep = want.contains(k);
                     if !keep {
-                        let _ = FindCloseChangeNotification(*h);
+                        release(&helper, *h, *net);
                     }
                     keep
                 });
+                failed.retain(|k, _| want.contains(k));
+                // Watches the helper has opened since the last round (what changed since then
+                // is signalled on them). One for a folder no longer wanted is closed again.
+                while let Some(Ok((k, got))) = helper.as_ref().map(|(_, done)| done.try_recv()) {
+                    asked.remove(&k);
+                    match got {
+                        Some(raw) => {
+                            let hs = raw.map(|h| HANDLE(h as *mut _));
+                            if want.contains(&k) && !open.iter().any(|w| w.0 == k) {
+                                open.push((k, hs, true));
+                            } else {
+                                release(&helper, hs, true);
+                            }
+                        }
+                        None => {
+                            failed.insert(k, std::time::Instant::now());
+                        }
+                    }
+                }
                 for d in &want {
-                    if open.iter().any(|(k, _)| k == d) {
+                    if open.iter().any(|(k, ..)| k == d) {
                         continue;
                     }
-                    // A folder that doesn't exist (yet) is just not watched; the scanner's
-                    // once-a-minute read still covers it.
-                    if let Ok(h) = FindFirstChangeNotificationW(&HSTRING::from(d.0.as_os_str()), BOOL(d.1 as i32), filter) {
-                        if !h.is_invalid() {
-                            open.push((d.clone(), h));
+                    if is_network_folder(&d.0) {
+                        if asked.contains(d) || failed.get(d).is_some_and(|t| t.elapsed() < NET_WATCH_RETRY) {
+                            continue;
                         }
+                        if helper.is_none() {
+                            helper = start_net_helper();
+                        }
+                        if helper.as_ref().is_some_and(|(jobs, _)| jobs.send(NetJob::Open(d.clone())).is_ok()) {
+                            asked.insert(d.clone());
+                        }
+                    } else if let Some(h) = open_watch(d) {
+                        // A folder that doesn't exist (yet) is just not watched; the scanner's
+                        // once-a-minute read still covers it.
+                        open.push((d.clone(), h, false));
                     }
                 }
                 if open.is_empty() {
                     std::thread::sleep(std::time::Duration::from_secs(4));
                     continue;
                 }
-                // At most 64 handles can be waited on at once (far more than needed here).
-                let handles: Vec<HANDLE> = open.iter().take(64).map(|(_, h)| *h).collect();
+                // At most 64 handles can be waited on at once (far more than needed here): the name
+                // watches come first. Just after a read the size and date watches are left out;
+                // what happens meanwhile stays signalled on them, so it is read when they return.
+                let holdoff = content_holdoff(last_read.map(|t| t.elapsed()));
+                let mut handles: Vec<HANDLE> = open.iter().map(|(_, h, _)| h[0]).collect();
+                if holdoff.is_none() {
+                    handles.extend(open.iter().map(|(_, h, _)| h[1]));
+                }
+                handles.truncate(64);
                 let n = handles.len();
-                let r = WaitForMultipleObjects(&handles, BOOL(0), 4000);
+                let wait = holdoff.map_or(4000, |d| (d.as_millis() as u32 + 1).min(4000));
+                let r = WaitForMultipleObjects(&handles, BOOL(0), wait);
                 if r == WAIT_TIMEOUT {
                     continue;
                 }
                 let i = r.0 as usize; // WAIT_OBJECT_0 + i
                 if i >= n {
                     // A handle went bad (folder deleted): open them again next round.
-                    close_all(&mut open);
+                    for (_, h, net) in open.drain(..) {
+                        release(&helper, h, net);
+                    }
                     std::thread::sleep(std::time::Duration::from_millis(500));
                     continue;
                 }
-                let _ = FindNextChangeNotification(handles[i]);
+                // Watches that can't go on (folder or connection gone).
+                let mut lost: Vec<HANDLE> = Vec::new();
+                if FindNextChangeNotification(handles[i]).is_err() {
+                    lost.push(handles[i]);
+                }
                 // Let a burst of changes (a copy of many files) settle, then one read.
                 std::thread::sleep(std::time::Duration::from_millis(300));
-                for h in &handles {
-                    if WaitForMultipleObjects(std::slice::from_ref(h), BOOL(0), 0) != WAIT_TIMEOUT {
-                        let _ = FindNextChangeNotification(*h);
+                for h in open.iter().flat_map(|(_, h, _)| h) {
+                    if WaitForMultipleObjects(std::slice::from_ref(h), BOOL(0), 0) != WAIT_TIMEOUT && FindNextChangeNotification(*h).is_err() {
+                        lost.push(*h);
                     }
                 }
+                // A lost watch stays signalled: close it, or it would wake the thread for ever.
+                open.retain(|(k, h, net)| {
+                    let keep = !h.iter().any(|h| lost.contains(h));
+                    if !keep {
+                        release(&helper, *h, *net);
+                        if *net {
+                            failed.insert(k.clone(), std::time::Instant::now());
+                        }
+                    }
+                    keep
+                });
+                last_read = Some(std::time::Instant::now());
                 if !changed() {
                     break;
                 }
             }
-            close_all(&mut open);
+            for (_, h, net) in open.drain(..) {
+                release(&helper, h, net);
+            }
             guard_stop.store(true, std::sync::atomic::Ordering::Relaxed);
         });
         if let Err(e) = spawned {
@@ -1967,6 +2024,136 @@ pub fn watch_folders(dirs: impl Fn() -> Vec<(PathBuf, bool)> + Send + 'static, c
     #[cfg(not(windows))]
     {
         let _ = (dirs, changed);
+    }
+}
+
+/// A watched folder and whether the folders inside it count too.
+#[cfg(windows)]
+type WatchKey = (PathBuf, bool);
+
+/// How often a network folder that can't be watched is tried again.
+#[cfg(windows)]
+const NET_WATCH_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Opens the two watches of one folder (both, or none), so the two kinds of change can be told
+/// apart: names (new, deleted, renamed), and size and date (a file downloading or being edited,
+/// shown in Details view and date order).
+#[cfg(windows)]
+fn open_watch(d: &WatchKey) -> Option<[windows::Win32::Foundation::HANDLE; 2]> {
+    use windows::core::HSTRING;
+    use windows::Win32::Foundation::BOOL;
+    use windows::Win32::Storage::FileSystem::{
+        FindCloseChangeNotification, FindFirstChangeNotificationW, FILE_NOTIFY_CHANGE, FILE_NOTIFY_CHANGE_DIR_NAME, FILE_NOTIFY_CHANGE_FILE_NAME, FILE_NOTIFY_CHANGE_LAST_WRITE,
+        FILE_NOTIFY_CHANGE_SIZE,
+    };
+    let one = |filter: u32| unsafe { FindFirstChangeNotificationW(&HSTRING::from(d.0.as_os_str()), BOOL(d.1 as i32), FILE_NOTIFY_CHANGE(filter)) }.ok().filter(|h| !h.is_invalid());
+    let names = one(FILE_NOTIFY_CHANGE_FILE_NAME.0 | FILE_NOTIFY_CHANGE_DIR_NAME.0)?;
+    let Some(content) = one(FILE_NOTIFY_CHANGE_SIZE.0 | FILE_NOTIFY_CHANGE_LAST_WRITE.0) else {
+        let _ = unsafe { FindCloseChangeNotification(names) };
+        return None;
+    };
+    Some([names, content])
+}
+
+#[cfg(windows)]
+fn close_watch(hs: [windows::Win32::Foundation::HANDLE; 2]) {
+    for h in hs {
+        let _ = unsafe { windows::Win32::Storage::FileSystem::FindCloseChangeNotification(h) };
+    }
+}
+
+/// Work for the network folder helper (handles go between threads as plain numbers).
+#[cfg(windows)]
+enum NetJob {
+    Open(WatchKey),
+    Close([isize; 2]),
+}
+
+/// The helper's job queue, and what it opened (None: it couldn't).
+#[cfg(windows)]
+type NetHelper = (std::sync::mpsc::Sender<NetJob>, std::sync::mpsc::Receiver<(WatchKey, Option<[isize; 2]>)>);
+
+/// The one long-lived thread that opens and closes watches on network folders, one at a time.
+/// It ends when the watcher drops the queue.
+#[cfg(windows)]
+fn start_net_helper() -> Option<NetHelper> {
+    let (jobs, todo) = std::sync::mpsc::channel::<NetJob>();
+    let (done, results) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new().name("folder-watch-net".into()).spawn(move || {
+        while let Ok(job) = todo.recv() {
+            match job {
+                NetJob::Open(k) => {
+                    let got = open_watch(&k).map(|hs| hs.map(|h| h.0 as isize));
+                    // The watcher has ended meanwhile: nobody else would close it.
+                    if let Err(std::sync::mpsc::SendError((_, Some(raw)))) = done.send((k, got)) {
+                        close_watch(raw.map(|h| windows::Win32::Foundation::HANDLE(h as *mut _)));
+                    }
+                }
+                NetJob::Close(raw) => close_watch(raw.map(|h| windows::Win32::Foundation::HANDLE(h as *mut _))),
+            }
+        }
+    });
+    spawned.ok().map(|_| (jobs, results))
+}
+
+/// Whether a path is spelled as one on another computer (`\\server\share`, `\\?\UNC\...`).
+fn is_unc(path: &str) -> bool {
+    let p = path.replace('/', "\\");
+    match p.strip_prefix(r"\\?\").or_else(|| p.strip_prefix(r"\\.\")) {
+        Some(rest) => rest.to_ascii_uppercase().starts_with("UNC\\"),
+        None => p.starts_with(r"\\"),
+    }
+}
+
+/// The drive a path is on, as `X:\`.
+fn drive_root(path: &str) -> Option<String> {
+    let mut c = path.strip_prefix(r"\\?\").unwrap_or(path).chars();
+    let letter = c.next().filter(char::is_ascii_alphabetic)?;
+    (c.next() == Some(':')).then(|| format!("{letter}:\\"))
+}
+
+/// A network share or a mapped network drive. Neither check touches the network.
+#[cfg(windows)]
+fn is_network_folder(path: &Path) -> bool {
+    use windows::core::HSTRING;
+    use windows::Win32::Storage::FileSystem::GetDriveTypeW;
+    const DRIVE_REMOTE: u32 = 4;
+    let p = path.to_string_lossy();
+    is_unc(&p) || drive_root(&p).is_some_and(|root| unsafe { GetDriveTypeW(&HSTRING::from(root)) } == DRIVE_REMOTE)
+}
+
+/// While files only change size or date (a download, a log), they are read at most this often.
+const CONTENT_READ_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How much longer to leave size and date changes waiting, given the time since the last read
+/// (None: none yet). None: they can be read now.
+fn content_holdoff(since_last_read: Option<std::time::Duration>) -> Option<std::time::Duration> {
+    CONTENT_READ_EVERY.checked_sub(since_last_read?).filter(|d| !d.is_zero())
+}
+
+#[cfg(test)]
+mod watch_tests {
+    use super::{content_holdoff, drive_root, is_unc};
+    use std::time::Duration;
+
+    #[test]
+    fn network_paths() {
+        assert!(is_unc(r"\\server\share\x"));
+        assert!(is_unc("//server/share"));
+        assert!(is_unc(r"\\?\UNC\server\share"));
+        assert!(!is_unc(r"\\?\C:\Users"));
+        assert!(!is_unc(r"C:\Users"));
+        assert_eq!(drive_root(r"z:\files").as_deref(), Some(r"z:\"));
+        assert_eq!(drive_root(r"\\?\C:\x").as_deref(), Some(r"C:\"));
+        assert_eq!(drive_root(r"\\server\share"), None);
+    }
+
+    #[test]
+    fn size_changes_are_read_at_most_every_five_seconds() {
+        assert_eq!(content_holdoff(None), None);
+        assert_eq!(content_holdoff(Some(Duration::from_secs(2))), Some(Duration::from_secs(3)));
+        assert_eq!(content_holdoff(Some(Duration::from_secs(5))), None);
+        assert_eq!(content_holdoff(Some(Duration::from_secs(60))), None);
     }
 }
 
