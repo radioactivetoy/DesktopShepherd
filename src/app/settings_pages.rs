@@ -22,6 +22,25 @@ pub(super) fn clock_box(ui: &mut egui::Ui, minutes: &mut u16) -> bool {
     .changed()
 }
 
+/// Width of the "Contents" column of the Boxes page.
+const CONTENTS_W: f32 = 190.0;
+
+/// What an icon box holds, for the Boxes page; tabs are only mentioned when there are several.
+fn count_text(items: usize, tabs: usize) -> String {
+    match (items, tabs > 1) {
+        (1, false) => t("1 item").to_string(),
+        (n, false) => tf("{} items", &[&n]),
+        (1, true) => tf("1 item in {} tabs", &[&tabs]),
+        (n, true) => tf("{} items in {} tabs", &[&n, &tabs]),
+    }
+}
+
+/// The last part of a folder's path ("C:\\Users\\me\\Music" gives "Music"); a drive stays whole.
+fn folder_name(path: &str) -> &str {
+    let name = path.trim_end_matches(['\\', '/']).rsplit(['\\', '/']).next().unwrap_or("");
+    if name.is_empty() || name.ends_with(':') { path } else { name }
+}
+
 impl DeskApp {
     pub(super) fn show_manager(&mut self, ctx: &egui::Context) {
         if self.screenshot {
@@ -211,7 +230,7 @@ impl DeskApp {
         );
         ui.add_space(8.0);
         let mut dirty = false;
-        ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
             egui::Grid::new("boxes").num_columns(5).spacing([16.0, 8.0]).striped(true).show(ui, |ui| {
                 ui.strong(t("Name"));
                 ui.strong(t("Kind"));
@@ -222,22 +241,29 @@ impl DeskApp {
                 for f in self.layout.fences.iter_mut() {
                     // A fixed size: in a grid, a text field otherwise keeps the column's first
                     // (tiny) width forever.
-                    dirty |= ui.add_sized([200.0, 26.0], egui::TextEdit::singleline(&mut f.name).vertical_align(egui::Align::Center)).changed();
+                    dirty |= ui.add_sized([170.0, 26.0], egui::TextEdit::singleline(&mut f.name).vertical_align(egui::Align::Center)).changed();
                     let kind = match &f.widget {
                         Some(w) => t(widgets::find(&w.kind).map(|k| k.label).unwrap_or("Widget")).to_string(),
                         None if f.auto_sort => t("Auto-sort box").into(),
                         None if f.smart.is_some() => t("Smart box").into(),
+                        None if f.folder.is_some() => t("Folder box").into(),
                         None => t("Box").into(),
                     };
                     ui.label(kind);
-                    if f.widget.is_some() || f.smart.is_some() {
-                        ui.label("—");
-                    } else if f.auto_sort {
-                        ui.label(tf("{} items", &[&unsorted]));
-                    } else {
-                        let n: usize = f.tabs.iter().map(|t| t.items.len()).sum();
-                        ui.label(tf("{} items in {} tab(s)", &[&n, &f.tabs.len()]));
-                    }
+                    // A fixed width, so long explanations and folder names don't widen the table.
+                    ui.vertical(|ui| {
+                        ui.set_width(CONTENTS_W);
+                        if f.widget.is_some() || f.smart.is_some() {
+                            ui.label("—");
+                        } else if let Some(folder) = &f.folder {
+                            ui.add(egui::Label::new(folder_name(folder)).truncate()).on_hover_text(folder.as_str());
+                        } else if f.auto_sort {
+                            ui.label(count_text(unsorted, 1));
+                        } else {
+                            let n: usize = f.tabs.iter().map(|t| t.items.len()).sum();
+                            ui.add(egui::Label::new(count_text(n, f.tabs.len())).wrap());
+                        }
+                    });
                     // Stacked: side by side the two would not fit beside the other columns in German.
                     ui.vertical(|ui| {
                         ui.horizontal(|ui| {
@@ -1352,4 +1378,17 @@ pub(super) fn rules_editor(ui: &mut egui::Ui, salt: &str, rules: &mut Vec<crate:
         dirty = true;
     }
     dirty
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folder_names() {
+        assert_eq!(folder_name("C:\\Users\\me\\Music"), "Music");
+        assert_eq!(folder_name("C:\\Users\\me\\Music\\"), "Music");
+        assert_eq!(folder_name("D:\\"), "D:\\");
+        assert_eq!(folder_name("\\\\server\\share"), "share");
+    }
 }
