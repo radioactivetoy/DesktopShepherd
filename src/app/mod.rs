@@ -497,6 +497,8 @@ pub struct DeskApp {
     sync_check_at: Instant,
     /// The next RestoreBackup comes from the OneDrive copy: keep this PC's agenda links.
     restoring_sync: bool,
+    /// Keeps a layout just loaded from OneDrive from being sent straight back.
+    sync_echo: tick::SyncEcho,
     /// The whole layout was replaced this pass (backup, import, OneDrive): boxes keep their pages.
     layout_replaced: bool,
     /// A short message at the bottom of the main monitor (e.g. a refused rename), with its start time.
@@ -832,6 +834,7 @@ impl DeskApp {
             sync_seen: None,
             sync_check_at: Instant::now() - Duration::from_secs(60),
             restoring_sync: false,
+            sync_echo: Default::default(),
             layout_replaced: false,
             note: None,
             pending_rename: None,
@@ -929,7 +932,11 @@ impl DeskApp {
             self.backups = storage::list_backups();
         }
         if self.layout.settings.sync_onedrive {
-            self.sync_seen = storage::write_sync(&self.layout);
+            // (Only a layout that came from OneDrive needs comparing.)
+            let share = !self.sync_echo.active() || self.sync_echo.share(storage::sync_fingerprint(&self.layout));
+            if share {
+                self.sync_seen = storage::write_sync(&self.layout);
+            }
         }
     }
 

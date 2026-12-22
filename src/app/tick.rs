@@ -842,6 +842,42 @@ enum SyncStep {
     Nothing,
 }
 
+/// A layout loaded from OneDrive is fitted to this PC's monitors and keeps this PC's own settings,
+/// so it differs from the shared file without anybody having changed anything. Writing it back would
+/// make the other PC load it, fit it to its monitors and write it back in turn, for ever. So it is
+/// shared again only once something really changes here.
+#[derive(Default)]
+pub(super) struct SyncEcho {
+    /// Loaded, and not saved here yet.
+    fresh: bool,
+    /// The fingerprint of the layout as first saved here after loading.
+    base: Option<u64>,
+}
+
+impl SyncEcho {
+    /// A layout was loaded from OneDrive.
+    pub(super) fn loaded(&mut self) {
+        *self = SyncEcho { fresh: true, base: None };
+    }
+
+    /// Whether `share` has to be asked.
+    pub(super) fn active(&self) -> bool {
+        self.fresh || self.base.is_some()
+    }
+
+    /// At a save: whether the layout (its fingerprint) goes to OneDrive.
+    pub(super) fn share(&mut self, now: u64) -> bool {
+        if std::mem::take(&mut self.fresh) {
+            self.base = Some(now);
+        }
+        if self.base == Some(now) {
+            return false;
+        }
+        self.base = None;
+        true
+    }
+}
+
 /// The OneDrive sync rule. `shared`: the shared file's time (None = no file yet); `seen`: the shared
 /// time this run last wrote or loaded (None = first check since start, or sync just turned on);
 /// `local`: when this PC's own layout file was last saved.
@@ -868,6 +904,20 @@ fn picture_changed(old: &crate::model::DeskItem, new: &crate::model::DeskItem) -
 mod tests {
     use super::*;
     use std::time::{Duration, SystemTime};
+
+    #[test]
+    fn a_loaded_layout_is_not_sent_back_until_something_changes() {
+        let mut e = SyncEcho::default();
+        assert!(!e.active());
+        assert!(e.share(1));
+        e.loaded();
+        assert!(e.active());
+        assert!(!e.share(2)); // first save after loading: only fitted to this PC
+        assert!(!e.share(2)); // saved again, nothing changed
+        assert!(e.share(3)); // a box was moved here
+        assert!(!e.active());
+        assert!(e.share(2));
+    }
 
     #[test]
     fn sync_newer_copy_wins() {

@@ -346,6 +346,15 @@ pub fn sync_path() -> Option<PathBuf> {
     base.is_dir().then(|| base.join("DesktopShepherd").join("layout.json"))
 }
 
+/// A fingerprint of what would be written to the sync file.
+pub fn sync_fingerprint(layout: &Layout) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    // Through a `Value`, whose keys are in order (maps by box id come out in any order otherwise).
+    serde_json::to_value(layout.for_sync()).map(|v| v.to_string()).unwrap_or_default().hash(&mut h);
+    h.finish()
+}
+
 /// Writes the layout to the sync file if it differs. Returns the file's time after writing (or the
 /// current one if nothing changed).
 pub fn write_sync(layout: &Layout) -> Option<SystemTime> {
