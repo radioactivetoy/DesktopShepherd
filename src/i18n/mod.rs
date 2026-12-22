@@ -373,6 +373,7 @@ mod tests {
         names.extend(crate::app::search_keys());
         names.extend(crate::model::BUILTIN_LOOK_NAMES);
         names.extend(crate::widgets::computer_line_labels());
+        names.extend(crate::app::widget_abouts());
         names.extend(crate::settings_links::LINKS.iter().map(|l| l.0));
         // Key combinations are shown as they are.
         names.extend(crate::runloop::SEARCH_HOTKEYS.iter().map(|h| h.0).filter(|n| !n.contains('+')));

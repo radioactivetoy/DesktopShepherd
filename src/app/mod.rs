@@ -34,6 +34,7 @@ mod fence_logic;
 mod fence_window;
 use fence_window::fence_window;
 mod file_actions;
+mod gallery;
 mod personalize;
 mod rename;
 mod search_ui;
@@ -47,6 +48,11 @@ mod ui_kit;
 #[cfg(test)]
 pub(crate) fn colour_names() -> Vec<&'static str> {
     personalize::colour_names()
+}
+
+#[cfg(test)]
+pub(crate) fn widget_abouts() -> Vec<&'static str> {
+    gallery::abouts()
 }
 
 /// Ids of the program's own panel windows (box ids are small numbers, so these count down from the top).
@@ -70,13 +76,15 @@ pub(crate) mod panel_ids {
     pub const UPDATES_ASK_PANEL: u64 = u64::MAX - 8;
     /// The note toast.
     pub const NOTE_PANEL: u64 = u64::MAX - 9;
+    /// The "Add a widget" gallery.
+    pub const GALLERY_PANEL: u64 = u64::MAX - 10;
 
     #[cfg(test)]
     mod tests {
         #[test]
         fn ids_are_distinct() {
             use super::*;
-            let ids = [MENU_PANEL, SETTINGS_PANEL, SEARCH_PANEL, RENAME_PANEL, PERSONALIZE_PANEL, UNDO_PANEL, UPDATE_PANEL, UPDATES_ASK_PANEL, NOTE_PANEL];
+            let ids = [MENU_PANEL, SETTINGS_PANEL, SEARCH_PANEL, RENAME_PANEL, PERSONALIZE_PANEL, UNDO_PANEL, UPDATE_PANEL, UPDATES_ASK_PANEL, NOTE_PANEL, GALLERY_PANEL];
             let set: std::collections::HashSet<u64> = ids.iter().copied().collect();
             assert_eq!(set.len(), ids.len());
         }
@@ -146,6 +154,8 @@ enum Act {
     MoveToNewFence { path: String },
     NewFence { auto: bool },
     NewWidget(&'static str),
+    /// "Widget…": open the gallery to pick one (it takes the waiting `new_place`).
+    OpenGallery,
     DeleteFence(u64),
     /// Box menu > Group with...: box `join` joins `keep`'s group (a new one if `keep` has none).
     GroupWith { keep: u64, join: u64 },
@@ -389,6 +399,8 @@ pub struct DeskApp {
     panel_force: bool,
     /// Bring the settings window to the front on its next pass (tray "Open" while it's open).
     focus_settings: bool,
+    /// The "Add a widget" gallery, while it is open.
+    gallery: Option<gallery::Gallery>,
     /// The box whose Personalize window is open, and whether to bring that window forward.
     personalize: Option<u64>,
     focus_personalize: bool,
@@ -788,6 +800,7 @@ impl DeskApp {
             hosts,
             panel_force: true,
             focus_settings: false,
+            gallery: None,
             personalize: None,
             focus_personalize: false,
             personalize_tab: personalize::PTab::Looks,
@@ -972,8 +985,7 @@ impl DeskApp {
     /// Where a new box goes: the rectangle just drawn, or next to where the person right-clicked
     /// (box menu / desktop menu), else a free spot near the top-left of the main monitor.
     fn new_fence_rect(&mut self, size: [f32; 2]) -> [f32; 4] {
-        let place = self.ui.new_place.take().filter(|(_, t)| t.elapsed() < Duration::from_secs(120)).map(|(p, _)| p);
-        match place {
+        match fresh_place(self.ui.new_place.take()) {
             Some(NewPlace::Rect(r)) if r.width() >= 120.0 && r.height() >= 60.0 => [r.min.x, r.min.y, r.width(), r.height()],
             Some(NewPlace::Rect(r)) => self.rect_at(r.min, size),
             Some(NewPlace::At(p)) => self.rect_at(p, size),
@@ -1017,6 +1029,7 @@ impl DeskApp {
                 Act::MoveToNewFence { path } => self.act_move_to_new_box(path),
                 Act::NewFence { auto } => self.act_new_box(auto),
                 Act::NewWidget(kind) => self.act_new_widget(kind),
+                Act::OpenGallery => self.open_gallery(),
                 Act::DeleteFence(id) => self.act_delete_box(id),
                 Act::GroupWith { keep, join } => self.act_group_with(keep, join),
                 Act::Ungroup(id) => self.act_ungroup(id),
@@ -1143,6 +1156,16 @@ impl DeskApp {
             }
         }
 
+        // ---- "Add a widget" gallery
+        if self.gallery.is_some() {
+            self.show_gallery();
+        } else {
+            #[cfg(windows)]
+            if let Some(h) = self.hosts.as_mut() {
+                h.close_panel(GALLERY_PANEL);
+            }
+        }
+
         self.handle_shell_menu_results();
         self.drain_background_inboxes();
         let ids_before: HashSet<u64> = self.layout.fences.iter().map(|f| f.id).collect();
@@ -1245,6 +1268,11 @@ pub enum MenuTarget {
     Create,
 }
 
+/// The waiting place for a new box, unless it was decided so long ago that it no longer counts.
+fn fresh_place(waiting: Option<(NewPlace, Instant)>) -> Option<NewPlace> {
+    waiting.filter(|(_, t)| t.elapsed() < Duration::from_secs(120)).map(|(p, _)| p)
+}
+
 /// Where a new box should go (see `DeskApp::new_fence_rect`).
 #[derive(Clone, Copy, Debug)]
 pub enum NewPlace {
@@ -1264,8 +1292,6 @@ pub enum MenuPage {
     MoveToTabs(u64),
     Pages,
     Shortcut,
-    /// The widgets to create (under "New").
-    Widgets,
     /// Sound output devices (media boxes).
     Output,
     /// The box's less used entries.

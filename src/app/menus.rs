@@ -254,7 +254,7 @@ fn parent_page(page: MenuPage) -> Option<MenuPage> {
     match page {
         MenuPage::Main => None,
         MenuPage::View | MenuPage::Sort | MenuPage::New | MenuPage::More | MenuPage::Output | MenuPage::MoveTo => Some(MenuPage::Main),
-        MenuPage::Desktop | MenuPage::Widgets => Some(MenuPage::New),
+        MenuPage::Desktop => Some(MenuPage::New),
         MenuPage::GroupWith | MenuPage::Pages | MenuPage::Shortcut => Some(MenuPage::More),
         MenuPage::MoveToTabs(_) => Some(MenuPage::MoveTo),
     }
@@ -580,7 +580,11 @@ fn fence_menu(ui: &mut egui::Ui, nav: &mut MenuNav, fence: &mut Fence, st: &mut 
                 sub(ui, nav, page, icon::FOLDER, new_files_title(fence), MenuPage::Desktop);
             }
             sep(ui);
-            sub(ui, nav, page, '\u{E71D}', t("Widgets"), MenuPage::Widgets);
+            if row(ui, nav, '\u{E71D}', t("Widget…"), None, true).clicked() {
+                st.new_place = Some((NewPlace::At(st.menu_at), Instant::now()));
+                actions.push(Act::OpenGallery);
+                close = true;
+            }
         }
         // A new folder or file in this box (on the desktop, or in a folder box's folder), named
         // straight away like on the desktop.
@@ -601,16 +605,6 @@ fn fence_menu(ui: &mut egui::Ui, nav: &mut MenuNav, fence: &mut Fence, st: &mut 
             if row(ui, nav, icon::FOLDER, t("Shortcut to a folder…"), None, true).clicked() {
                 actions.push(Act::NewShortcut { folder: true, in_box: fence.id });
                 close = true;
-            }
-        }
-        MenuPage::Widgets => {
-            back(ui, nav, page, t("Widgets"));
-            for k in widgets::REGISTRY {
-                if row(ui, nav, k.icon, t(k.label), None, true).clicked() {
-                    actions.push(Act::NewWidget(k.id));
-                    st.new_place = Some((NewPlace::At(st.menu_at), Instant::now()));
-                    close = true;
-                }
             }
         }
         MenuPage::MoveTo | MenuPage::MoveToTabs(_) => *page = MenuPage::Main,
@@ -634,11 +628,9 @@ fn create_menu(ui: &mut egui::Ui, nav: &mut MenuNav, actions: &mut Vec<Act>) -> 
         close = true;
     }
     sep(ui);
-    for k in widgets::REGISTRY {
-        if row(ui, nav, k.icon, t(k.label), None, true).clicked() {
-            actions.push(Act::NewWidget(k.id));
-            close = true;
-        }
+    if row(ui, nav, '\u{E71D}', t("Widget…"), None, true).clicked() {
+        actions.push(Act::OpenGallery);
+        close = true;
     }
     close
 }
@@ -946,10 +938,10 @@ mod tests {
     fn a_new_page_highlights_the_first_entry_or_the_way_back() {
         let back = RowInfo { enabled: true, opens: None, back: true };
         let entry = RowInfo { enabled: true, opens: None, back: false };
-        let widgets = RowInfo { enabled: true, opens: Some(MenuPage::Widgets), back: false };
+        let new_files = RowInfo { enabled: true, opens: Some(MenuPage::Desktop), back: false };
         let greyed = RowInfo { enabled: false, opens: None, back: false };
-        assert_eq!(landing(&[back, greyed, entry, widgets], Land::First), Some(2));
-        assert_eq!(landing(&[back, entry, widgets], Land::Opener(MenuPage::Widgets)), Some(2));
+        assert_eq!(landing(&[back, greyed, entry, new_files], Land::First), Some(2));
+        assert_eq!(landing(&[back, entry, new_files], Land::Opener(MenuPage::Desktop)), Some(2));
         assert_eq!(landing(&[back, entry], Land::Opener(MenuPage::Pages)), Some(1));
         assert_eq!(landing(&[back, greyed], Land::First), Some(0));
     }
