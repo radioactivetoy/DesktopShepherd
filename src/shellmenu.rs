@@ -17,7 +17,7 @@ use windows::Win32::System::Ole::{OleFlushClipboard, OleInitialize};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-    IContextMenu, IContextMenu2, IContextMenu3, IShellFolder, SHBindToParent, SHParseDisplayName, CMF_NORMAL, CMINVOKECOMMANDINFO,
+    IContextMenu, IContextMenu2, IContextMenu3, IShellFolder, SHBindToParent, SHParseDisplayName, CMF_EXTENDEDVERBS, CMF_NORMAL, CMINVOKECOMMANDINFO,
     CMINVOKECOMMANDINFOEX,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -71,12 +71,15 @@ pub fn take_done() -> Vec<(u32, String)> {
 /// Fallback (the menu server could not start): a one-off helper for `paths` (the first is the
 /// clicked item) with `extras` on top.
 /// Returns false if it couldn't start (the caller then shows its own menu).
-fn spawn_once(paths: &[String], extras: &[Extra]) -> bool {
+fn spawn_once(paths: &[String], extras: &[Extra], extended: bool) -> bool {
     let Ok(exe) = std::env::current_exe() else { return false };
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("--shell-menu");
     if crate::theme::is_light() {
         cmd.arg("--light");
+    }
+    if extended {
+        cmd.arg(EXTENDED);
     }
     cmd.arg("--move-label").arg(crate::i18n::t("Move to"));
     for p in paths {
@@ -176,7 +179,7 @@ pub fn run_helper(args: &[String]) -> i32 {
             return 0;
         };
         mark("window made");
-        let chosen = match show_inner(owner, &paths, &extras, &move_label) {
+        let chosen = match show_inner(owner, &paths, &extras, &move_label, args.iter().any(|a| a == EXTENDED)) {
             Ok(c) => c,
             Err(e) => {
                 crate::storage::log_line(&format!("Windows menu could not be shown: {e:?}"));
@@ -270,10 +273,23 @@ impl Drop for Built {
     }
 }
 
+/// Request argument: Shift was held, so ask for Windows' longer menu ("Copy as path" and others),
+/// as File Explorer does. (A helper that doesn't know an argument skips it.)
+const EXTENDED: &str = "--extended";
+
+/// What Windows is asked to put in the menu.
+fn menu_flags(extended: bool) -> u32 {
+    if extended {
+        CMF_NORMAL | CMF_EXTENDEDVERBS
+    } else {
+        CMF_NORMAL
+    }
+}
+
 /// Builds the menu: DesktopShepherd entries, then Windows' items for `paths` that share the
 /// first one's folder (this is the slow part: every program's menu add-on is asked). None if no
 /// item could be found.
-unsafe fn build(owner: HWND, paths: &[String], extras: &[Extra], move_label: &str) -> windows::core::Result<Option<Built>> {
+unsafe fn build(owner: HWND, paths: &[String], extras: &[Extra], move_label: &str, extended: bool) -> windows::core::Result<Option<Built>> {
     let mut items: Vec<(Pidl, String)> = Vec::new();
     for p in paths {
         let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
@@ -317,7 +333,7 @@ unsafe fn build(owner: HWND, paths: &[String], extras: &[Extra], move_label: &st
         count += 1;
     }
     let tq = std::time::Instant::now();
-    built.cm.QueryContextMenu(menu, count, FIRST, LAST, CMF_NORMAL)?;
+    built.cm.QueryContextMenu(menu, count, FIRST, LAST, menu_flags(extended))?;
     if std::env::var_os("DESKTOPSHEPHERD_DEBUG_MENU").is_some() {
         crate::storage::log_line(&format!("menu helper: Windows' menu items took {} ms", tq.elapsed().as_millis()));
     }
@@ -365,8 +381,8 @@ unsafe fn show_built(owner: HWND, built: &Built) -> windows::core::Result<u32> {
 
 /// Builds the menu, shows it and handles the choice (one-off helper). Returns the
 /// DesktopShepherd entry chosen, or 0.
-unsafe fn show_inner(owner: HWND, paths: &[String], extras: &[Extra], move_label: &str) -> windows::core::Result<u32> {
-    match build(owner, paths, extras, move_label)? {
+unsafe fn show_inner(owner: HWND, paths: &[String], extras: &[Extra], move_label: &str, extended: bool) -> windows::core::Result<u32> {
+    match build(owner, paths, extras, move_label, extended)? {
         Some(b) => show_built(owner, &b),
         None => Ok(0),
     }
@@ -406,10 +422,14 @@ static SERVER: std::sync::Mutex<Option<(std::process::Child, isize)>> = std::syn
 static OUTBOX: std::sync::Mutex<(Option<(usize, Vec<String>)>, bool)> = std::sync::Mutex::new((None, false));
 
 /// The arguments describing one menu (paths, entries, look).
-fn menu_args(paths: &[String], extras: &[Extra]) -> Vec<String> {
+fn menu_args(paths: &[String], extras: &[Extra], extended: bool) -> Vec<String> {
     let mut a = Vec::new();
     if crate::theme::is_light() {
         a.push("--light".to_string());
+    }
+    // (Part of what a menu built ahead is compared by: a short one is never shown for a long one.)
+    if extended {
+        a.push(EXTENDED.to_string());
     }
     a.push("--move-label".into());
     a.push(crate::i18n::t("Move to").to_string());
@@ -427,8 +447,8 @@ fn menu_args(paths: &[String], extras: &[Extra]) -> Vec<String> {
 /// Shows Windows' menu for `paths` (the first is the clicked item) with `extras` on top, through
 /// the menu server (started if needed). False only if nothing could be started (the caller then
 /// shows its own menu).
-pub fn spawn(paths: &[String], extras: &[Extra]) -> bool {
-    send_to_server(REQ_MENU, menu_args(paths, extras)) || spawn_once(paths, extras)
+pub fn spawn(paths: &[String], extras: &[Extra], extended: bool) -> bool {
+    send_to_server(REQ_MENU, menu_args(paths, extras, extended)) || spawn_once(paths, extras, extended)
 }
 
 /// Starts the menu server ahead of the first right-click and lets it load the menu add-ons for
@@ -745,6 +765,7 @@ pub fn run_server(args: &[String]) -> i32 {
             DispatchMessageW(&msg);
             while let Some((kind, req)) = REQUEST.with(|r| r.borrow_mut().take()) {
                 let (paths, extras, move_label, light) = parse_request(&req);
+                let extended = req.iter().any(|a| a == EXTENDED);
                 if kind == REQ_WARM {
                     if let Some(p) = paths.first() {
                         warm(owner, p);
@@ -756,7 +777,7 @@ pub fn run_server(args: &[String]) -> i32 {
                     let same = PREPARED.with(|p| p.borrow().as_ref().map(|(k, at, _)| *k == key && at.elapsed().as_secs() < 60).unwrap_or(false));
                     if !same {
                         PREPARED.with(|p| *p.borrow_mut() = None);
-                        if let Ok(Some(b)) = build(owner, &paths, &extras, &move_label) {
+                        if let Ok(Some(b)) = build(owner, &paths, &extras, &move_label, extended) {
                             PREPARED.with(|p| *p.borrow_mut() = Some((key, std::time::Instant::now(), b)));
                         }
                     }
@@ -773,7 +794,7 @@ pub fn run_server(args: &[String]) -> i32 {
                 });
                 let built = match ready {
                     Some(b) => Ok(Some(b)),
-                    None => build(owner, &paths, &extras, &move_label),
+                    None => build(owner, &paths, &extras, &move_label, extended),
                 };
                 // A newer right-click arrived while the items loaded: show that one instead.
                 if REQUEST.with(|r| r.borrow().as_ref().map(|(k, _)| *k == REQ_MENU).unwrap_or(false)) {
@@ -810,8 +831,8 @@ pub fn run_server(args: &[String]) -> i32 {
 
 /// Builds the menu for `paths` ahead of a right-click (the mouse rests on an icon, or the right
 /// button went down), so it shows at once when the button is released. Nothing is shown.
-pub fn prepare(paths: &[String], extras: &[Extra]) {
-    let _ = send_to_server(REQ_PREPARE, menu_args(paths, extras));
+pub fn prepare(paths: &[String], extras: &[Extra], extended: bool) {
+    let _ = send_to_server(REQ_PREPARE, menu_args(paths, extras, extended));
 }
 
 /// The menu server didn't answer a right-click (the app shows its own menu instead).

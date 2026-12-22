@@ -141,7 +141,7 @@ enum Act {
     NewShortcut { folder: bool, in_box: u64 },
     /// Build Windows' right-click menu for an icon ahead (the mouse rests on it, or the right
     /// button went down), so it opens at once.
-    PrepareMenu { from: u64, path: String },
+    PrepareMenu { from: u64, path: String, extended: bool },
     /// Files dropped onto a program's icon: that program opens them.
     OpenWith { program: String, paths: Vec<String> },
     /// Files dropped on the Recycle Bin: to the Recycle Bin (can be undone).
@@ -191,7 +191,7 @@ enum Act {
     RefreshWatched,
     /// Right-click on an item: Windows' own menu (and the other selected items with it), with
     /// DesktopShepherd' entries on top, shown by a helper process.
-    ItemMenu { from: u64, path: String },
+    ItemMenu { from: u64, path: String, extended: bool },
     /// An icon renamed in place (F2): its path and the new name.
     RenameItem { path: String, name: String },
     Quit,
@@ -222,7 +222,7 @@ struct UiState {
     /// are over in their own box: dropping there puts them into it.
     drag_into: Option<Spot>,
     /// The icon the mouse rests on: path, since when, and whether its menu was prepared.
-    menu_hover: Option<(String, Instant, bool)>,
+    menu_hover: Option<(String, Instant, Option<bool>)>,
     /// Ctrl + wheel movement not yet turned into an icon size step (less than one click).
     zoom_wheel: f32,
     /// Selection rectangle in progress: box id and where it started (window points).
@@ -1065,13 +1065,13 @@ impl DeskApp {
                     self.mark_dirty();
                 }
                 Act::RestoreBackup(p) => self.act_restore_backup(p),
-                Act::ItemMenu { from, path } => self.act_item_menu(from, path),
+                Act::ItemMenu { from, path, extended } => self.act_item_menu(from, path, extended),
                 Act::PasteHere { into, shortcut } => self.paste_files(Some(into), shortcut),
                 Act::Browse { id, to } => self.act_browse(id, to),
                 Act::Undo => self.undo_last(),
                 Act::RecycleFiles(paths) => self.act_recycle(paths),
                 Act::OpenWith { program, paths } => self.act_open_with(program, paths),
-                Act::PrepareMenu { from, path } => self.act_prepare_menu(from, path),
+                Act::PrepareMenu { from, path, extended } => self.act_prepare_menu(from, path, extended),
                 Act::NewFolderBox => self.act_new_folder_box(false),
                 Act::NewSmartBox => self.act_new_folder_box(true),
                 Act::RefreshWatched => self.refresh_watched_paths(),

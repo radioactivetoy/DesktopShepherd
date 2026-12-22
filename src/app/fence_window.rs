@@ -364,17 +364,19 @@ pub(super) fn fence_window(
                         #[cfg(windows)]
                         if resp.hovered() && own_drag.is_none() {
                             let pressed = ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Secondary));
+                            let shift = right_click_shift(ui);
                             let same = st.menu_hover.as_ref().map(|(p, _, _)| p.eq_ignore_ascii_case(&it.path)).unwrap_or(false);
                             if !same {
-                                st.menu_hover = Some((it.path.clone(), Instant::now(), false));
+                                st.menu_hover = Some((it.path.clone(), Instant::now(), None));
                             }
                             if let Some((_, since, sent)) = st.menu_hover.as_mut() {
                                 let rest = Duration::from_millis(500);
-                                if !*sent && (pressed || since.elapsed() >= rest) {
-                                    *sent = true;
-                                    actions.push(Act::PrepareMenu { from: fence.id, path: it.path.clone() });
+                                // (Sent again when the button goes down with Shift changed: the other menu.)
+                                if (sent.is_none() && (pressed || since.elapsed() >= rest)) || (pressed && sent.is_some_and(|s| s != shift)) {
+                                    *sent = Some(shift);
+                                    actions.push(Act::PrepareMenu { from: fence.id, path: it.path.clone(), extended: shift });
                                     wake = true;
-                                } else if !*sent {
+                                } else if sent.is_none() {
                                     ctx.request_repaint_after(rest.saturating_sub(since.elapsed()) + Duration::from_millis(10));
                                 }
                             }
@@ -386,7 +388,7 @@ pub(super) fn fence_window(
                                 st.selection.insert(key.clone());
                             }
                             // Windows' own menu with DesktopShepherd' entries on top (falls back to ours).
-                            actions.push(Act::ItemMenu { from: fence.id, path: it.path.clone() });
+                            actions.push(Act::ItemMenu { from: fence.id, path: it.path.clone(), extended: right_click_shift(ui) });
                         }
                         // Resting on an icon: its name, type, size and date modified, like the desktop.
                         if resp.hovered() {
@@ -491,6 +493,18 @@ fn log_frame_debug(ctx: &egui::Context, fence: &Fence, st: &UiState) {
     if debug_flag(3) && ctx.input(|i| i.pointer.any_pressed() || i.pointer.any_released()) {
         storage::log_line(&format!("box {} pointer pressed={} released={} at {:?} hovered_any={} dragged={:?}", fence.id, ctx.input(|i| i.pointer.any_pressed()), ctx.input(|i| i.pointer.any_released()), ctx.input(|i| i.pointer.interact_pos()), ctx.is_pointer_over_area(), ctx.dragged_id()));
     }
+}
+
+/// Whether Shift is held for a right click: what came with the click itself (as it was at that
+/// moment), else what is held now.
+fn right_click_shift(ui: &egui::Ui) -> bool {
+    ui.input(|i| {
+        let click = i.events.iter().rev().find_map(|e| match e {
+            egui::Event::PointerButton { button: egui::PointerButton::Secondary, modifiers, .. } => Some(modifiers.shift),
+            _ => None,
+        });
+        click.unwrap_or(i.modifiers.shift)
+    })
 }
 
 /// Icons carried from another box are over this one (that box holds the mouse, so this one gets

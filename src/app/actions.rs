@@ -388,11 +388,11 @@ impl DeskApp {
         }
     }
 
-    pub(super) fn act_item_menu(&mut self, from: u64, path: String) {
+    pub(super) fn act_item_menu(&mut self, from: u64, path: String, extended: bool) {
         #[cfg(windows)]
         {
             let (paths, extras, targets) = self.item_menu_parts(from, &path);
-            if crate::shellmenu::spawn(&paths, &extras) {
+            if crate::shellmenu::spawn(&paths, &extras, extended) {
                 self.menu_ctx = Some((path.clone(), paths, targets));
                 self.menu_fallback = Some((from, path.clone()));
             } else {
@@ -402,7 +402,7 @@ impl DeskApp {
             }
         }
         #[cfg(not(windows))]
-        let _ = (from, path);
+        let _ = (from, path, extended);
     }
 
     pub(super) fn act_browse(&mut self, id: u64, to: Option<String>) {
@@ -432,14 +432,14 @@ impl DeskApp {
         let _ = (program, paths);
     }
 
-    pub(super) fn act_prepare_menu(&mut self, from: u64, path: String) {
+    pub(super) fn act_prepare_menu(&mut self, from: u64, path: String, extended: bool) {
         #[cfg(windows)]
         {
             let (paths, extras, _) = self.item_menu_parts(from, &path);
-            crate::shellmenu::prepare(&paths, &extras);
+            crate::shellmenu::prepare(&paths, &extras, extended);
         }
         #[cfg(not(windows))]
-        let _ = (from, path);
+        let _ = (from, path, extended);
     }
 
     pub(super) fn act_new_folder_box(&mut self, smart: bool) {

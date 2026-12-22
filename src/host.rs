@@ -415,12 +415,12 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
                 DefWindowProcW(h, m, wp, lp)
             }
         }
-        WM_RBUTTONDOWN => {
-            button(egui::PointerButton::Secondary, true);
-            LRESULT(0)
-        }
-        WM_RBUTTONUP => {
-            button(egui::PointerButton::Secondary, false);
+        WM_RBUTTONDOWN | WM_RBUTTONUP => {
+            // Shift as the click itself reports it (MK_SHIFT): a box never has the keyboard, so the
+            // thread's own key state can be out of date.
+            let mut mods = modifiers();
+            mods.shift |= wp.0 & 0x4 != 0;
+            push(egui::Event::PointerButton { pos: pos(), button: egui::PointerButton::Secondary, pressed: m == WM_RBUTTONDOWN, modifiers: mods });
             LRESULT(0)
         }
         // The mouse's back / forward side buttons (folder boxes go back with the first, like File

@@ -108,7 +108,8 @@ impl DeskApp {
                     TypedCmd::ItemMenu => {
                         // Shift+F10 / the menu key: the right-click menu of the selected icon.
                         if let (Some(p), Some((from, _, _))) = (self.ui.selected.clone(), self.active_box()) {
-                            self.actions.push(Act::ItemMenu { from, path: p });
+                            // (Shift is part of Shift+F10 itself: the ordinary menu, as in File Explorer.)
+                            self.actions.push(Act::ItemMenu { from, path: p, extended: false });
                         }
                     }
                     TypedCmd::NewFolder => self.create_new(true, 0),
