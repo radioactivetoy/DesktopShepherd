@@ -259,6 +259,8 @@ impl DeskApp {
                             ui.add(egui::Label::new(folder_name(folder)).truncate()).on_hover_text(folder.as_str());
                         } else if f.auto_sort {
                             ui.label(count_text(unsorted, 1));
+                            let hint = egui::RichText::new(t("Auto-sort: gathers everything not in another box")).size(12.0).color(crate::theme::faint());
+                            ui.add(egui::Label::new(hint).wrap());
                         } else {
                             let n: usize = f.tabs.iter().map(|t| t.items.len()).sum();
                             ui.add(egui::Label::new(count_text(n, f.tabs.len())).wrap());
