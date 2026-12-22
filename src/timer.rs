@@ -1,13 +1,44 @@
 //! The timer widget: a countdown (presets or any minutes) and a Pomodoro mode (25 minutes of
-//! work, 5 of rest, a long rest every fourth time). When the time is up it chimes and the widget
-//! flashes until clicked. The end time is saved, so a running timer survives a restart. It only
+//! work, 5 of rest, a long rest every fourth time, unless changed in the settings). When the time
+//! is up it chimes, a note shows on screen and the widget flashes for a minute, then stays red
+//! until clicked. The end time is saved, so a running timer survives a restart. It only
 //! redraws while running (once a second).
 
 use crate::i18n::{t, tf};
 use crate::widgets::{look_settings, text_scale, widget_accent, DeskWidget, WidgetOutput};
 use egui::{Color32, Pos2, Sense, Ui};
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
+
+/// A timer rang and its note on screen is still to be shown: 0 none, 1 a countdown, 2 a Pomodoro
+/// round whose next part is a break, 3 one whose next part is work.
+static RANG: AtomicU8 = AtomicU8::new(0);
+
+/// The text of the note for a timer that rang since the last look (the box may be covered or on
+/// another page, so the chime alone could be missed).
+pub fn take_rang() -> Option<String> {
+    let what = match RANG.swap(0, Ordering::SeqCst) {
+        0 => return None,
+        1 => t("Time's up!").to_string(),
+        n => tf("Time's up! Next: {}", &[&if n == 2 { t("Break") } else { t("Work") }]),
+    };
+    Some(format!("{}: {what}", t("Timer")))
+}
+
+/// The length (ms) of Pomodoro round `round` (even = work, odd = rest, every fourth rest long),
+/// from the lengths chosen in the settings (minutes; default 25, 5 and 15).
+fn pomodoro_len(data: &Value, round: i64) -> i64 {
+    let mins = |key: &str, default: i64| data.get(key).and_then(|v| v.as_i64()).unwrap_or(default).clamp(1, 600);
+    let m = if round % 2 == 0 {
+        mins("work", 25)
+    } else if (round / 2) % 4 == 3 {
+        mins("long", 15)
+    } else {
+        mins("short", 5)
+    };
+    m * 60_000
+}
 
 fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
@@ -41,10 +72,11 @@ fn finish(data: &mut Value) {
     if data["pomodoro"].as_bool().unwrap_or(false) {
         // Next: rest after work (long rest every 4th), work after rest.
         let next_round = data["round"].as_i64().unwrap_or(0).saturating_add(1);
-        let work = next_round % 2 == 0;
-        let next_len = if work { 25 } else if (next_round / 2) % 4 == 3 { 15 } else { 5 } as i64 * 60_000;
         data["round"] = json!(next_round);
-        data["len"] = json!(next_len);
+        data["len"] = json!(pomodoro_len(data, next_round));
+        RANG.store(if next_round % 2 == 0 { 3 } else { 2 }, Ordering::SeqCst);
+    } else {
+        RANG.store(1, Ordering::SeqCst);
     }
 }
 
@@ -230,7 +262,7 @@ impl DeskWidget for Timer {
             data["done"] = json!(false);
             if pomodoro {
                 data["round"] = json!(0);
-                data["len"] = json!(25 * 60_000);
+                data["len"] = json!(pomodoro_len(data, 0));
             }
             out.changed = true;
         }
@@ -272,15 +304,30 @@ impl DeskWidget for Timer {
     fn settings(&self, ui: &mut Ui, data: &mut Value) -> bool {
         let mut changed = false;
         let mut pomodoro = data["pomodoro"].as_bool().unwrap_or(false);
-        if ui.checkbox(&mut pomodoro, t("Pomodoro: 25 minutes of work, 5 of rest, a longer rest every fourth time")).changed() {
+        if ui.checkbox(&mut pomodoro, t("Pomodoro: work and short rests in turn, a longer rest every fourth time")).changed() {
             data["pomodoro"] = json!(pomodoro);
             data["round"] = json!(0);
-            data["len"] = json!(25 * 60_000);
+            data["len"] = json!(pomodoro_len(data, 0));
             data["end"] = json!(0);
             data["paused"] = json!(0);
             changed = true;
         }
-        if !pomodoro {
+        if pomodoro {
+            for (key, default, label) in [("work", 25, t("Work")), ("short", 5, t("Break")), ("long", 15, t("Long break"))] {
+                let mut mins = data[key].as_i64().unwrap_or(default).clamp(1, 600);
+                ui.horizontal(|ui| {
+                    ui.label(label);
+                    if ui.add(egui::DragValue::new(&mut mins).range(1..=600).suffix(" min")).changed() {
+                        data[key] = json!(mins);
+                        // A round that has not started takes the new length at once.
+                        if data["end"].as_i64().unwrap_or(0) == 0 && data["paused"].as_i64().unwrap_or(0) == 0 {
+                            data["len"] = json!(pomodoro_len(data, data["round"].as_i64().unwrap_or(0)));
+                        }
+                        changed = true;
+                    }
+                });
+            }
+        } else {
             let mut p3 = presets(data);
             ui.horizontal(|ui| {
                 ui.label(t("Quick lengths (minutes)"));
@@ -312,6 +359,15 @@ impl DeskWidget for Timer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pomodoro_lengths() {
+        let d = json!({});
+        let mins: Vec<i64> = (0..8).map(|r| pomodoro_len(&d, r) / 60_000).collect();
+        assert_eq!(mins, [25, 5, 25, 5, 25, 5, 25, 15]);
+        let own = json!({"work": 50, "short": 10, "long": 30});
+        assert_eq!((pomodoro_len(&own, 0), pomodoro_len(&own, 1), pomodoro_len(&own, 7)), (3_000_000, 600_000, 1_800_000));
+    }
 
     #[test]
     fn the_alarm_flashes_for_a_minute_at_most() {

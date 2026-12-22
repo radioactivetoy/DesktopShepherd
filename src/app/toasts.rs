@@ -164,6 +164,10 @@ impl DeskApp {
         } else if let Some(h) = self.hosts.as_mut() {
             h.close_panel(UPDATES_ASK_PANEL);
         }
+        // A timer that rang (kept until now if a full-screen app was in front).
+        if let Some(text) = crate::timer::take_rang() {
+            self.note = Some((text, Instant::now()));
+        }
         // A short message (a refused rename…) for 6 seconds.
         if self.note.as_ref().map(|(_, t)| t.elapsed() < Duration::from_secs(6)).unwrap_or(false) {
             self.show_note_toast(ctx);

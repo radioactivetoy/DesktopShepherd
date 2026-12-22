@@ -839,6 +839,9 @@ impl DeskApp {
         if crate::timer::ring_due(&mut timers) {
             self.mark_dirty();
             self.redraw_all = true;
+            // Boxes and toasts were drawn already in this pass: one more, for the note.
+            #[cfg(windows)]
+            crate::runloop::wake_after(Duration::ZERO);
         }
     }
 
