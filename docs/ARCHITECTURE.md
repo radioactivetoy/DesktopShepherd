@@ -32,8 +32,8 @@ There is no eframe, no GL and no main window to draw on any more.
   Windows' shutdown notice (`WM_QUERYENDSESSION` / `WM_ENDSESSION`): on shutdown the app saves
   and puts the desktop icons back.
 - The hidden window also handles two more things, both without any hook:
-  - `WM_HOTKEY` for the quick-search shortcut (`RegisterHotKey`, choices in
-    `runloop::SEARCH_HOTKEYS`, `Settings.search_hotkey`): it only sets a flag, which `app.rs`
+  - `WM_HOTKEY` for the quick-search shortcut (`RegisterHotKey`, chosen by
+    pressing the keys, see `src/shortcuts.rs`): it only sets a flag, which `app.rs`
     reads with `take_search_request`.
   - Type to jump (`Settings.desktop_typing`: 0 nothing, 1 jump (default), 2 quick search). While
     the desktop itself is the foreground window (`desktop::foreground_is_desktop`: Progman/WorkerW)

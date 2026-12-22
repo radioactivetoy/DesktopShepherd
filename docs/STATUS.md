@@ -189,7 +189,7 @@ the unattended install waited for a click. +146 KB.
 installer, so the "Setup" name check failed and Microsoft's silent-install test timed out); winget
 switches are now `--install --silent` (Interactive: `--install`).
 1.0.3: auto-sort tab rules per box (`Fence.categories`, None = the Settings list, which is the
-default; Personalize > "Tabs by kind"); folder boxes can be split into tabs by kind
+default; Personalize > "Sorting rules"); folder boxes can be split into tabs by kind
 (`Fence.kind_tabs`, `Fence::rule_tabs()`; old folder boxes with `auto_sort` convert on load,
 `normalize_kind_tabs`); rules reorder by dragging their handle (`rules_editor`), box tabs by
 dragging the tab (`fence_window`, `model::move_item` / `follow_index`); built-in tab names are

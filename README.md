@@ -58,7 +58,7 @@ These rules decide what goes in and what stays out.
   into tabs by kind (Apps, Files, Pictures…).
 - **Auto-sort box** with your own category rules: by file type, name pattern (`*invoice*`) or age.
   The rules in Settings are the default; any auto-sort or folder box can have its own
-  (Personalize > Tabs by kind).
+  (Personalize > Sorting rules).
 - **Group boxes by dragging:** drop a box's title on another box's title and they become tabs of
   one box (the target lights up blue first). Pull a name off the strip to take its box out again;
   it follows the mouse and can be dropped on the desktop or into a third box. Ctrl+Tab and
