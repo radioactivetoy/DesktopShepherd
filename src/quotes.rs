@@ -144,7 +144,7 @@ fn job() {
             } else {
                 // Nothing came: try again after 2, 4, 8 ... minutes (at most the interval or an hour).
                 s.fails = s.fails.saturating_add(1);
-                                let wait = Duration::from_secs(120u64.saturating_mul(1 << s.fails.min(5))).min(interval.max(Duration::from_secs(120))).min(Duration::from_secs(3600));
+                let wait = Duration::from_secs(120u64.saturating_mul(1 << s.fails.min(5))).min(interval.max(Duration::from_secs(120))).min(Duration::from_secs(3600));
                 s.next_due = Some(Instant::now() + wait);
                 s.trouble = Some(Trouble::after(s.trouble, chrono::Local::now(), wait, offline));
             }

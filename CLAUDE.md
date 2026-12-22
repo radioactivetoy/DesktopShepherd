@@ -128,7 +128,7 @@ smaller, so the debug build, which is opt-level 3, is fine for daily use.)
 - Every visible text goes through `crate::i18n::t("English")` / `tf("… {} …", &[&x])` with
   entries in all six files `src/i18n/{es,ca,fr,de,it,pt}.rs` (ES, CA, FR, DE, IT, PT; a test checks every table has the same keys as ES). Dates:
   `i18n::long_date`, `month_year`, `weekday_short`…
-- New widget → a new file `src/widgets/<name>.rs` plus one line in `REGISTRY` in `src/widgets/mod.rs`. Widget options go in `DeskWidget::settings` (shown in the
+- New widget → a new file `src/widgets/<name>.rs` plus one line in `REGISTRY` in `src/widgets/mod.rs` and a card in `src/app/gallery.rs` (`CARDS`). Times, first weekday and units follow Windows through `src/regional.rs`; lists reorder with `src/reorder.rs`; online trouble is drawn with `widgets::problem_line`. Widget options go in `DeskWidget::settings` (shown in the
   Personalize window's "Widget settings" category, opened from the box menu): **no buttons or edit
   views on the widgets themselves**, and no right-click menus inside them (the box menu takes the
   right-click). Widgets that need the desktop's items (search box) are
