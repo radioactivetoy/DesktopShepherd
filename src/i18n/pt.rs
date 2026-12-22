@@ -638,6 +638,7 @@ pub(super) static PT: &[(&str, &str)] = &[
     ("Unmute", "Repor o som"),
     ("Volume {} %", "Volume {} %"),
     ("Sound output", "Saída de som"),
+    ("Sound input (microphone)", "Entrada de som (microfone)"),
     ("Sound settings…", "Definições de som…"),
     ("Volume slider controls:", "O controlo de volume ajusta:"),
     ("The playing app", "A aplicação que está a tocar"),

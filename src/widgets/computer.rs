@@ -28,6 +28,8 @@ struct LaptopInfo {
     screens: Vec<String>,
     /// Default sound output.
     sound: Option<String>,
+    /// Default sound input (microphone).
+    sound_in: Option<String>,
     /// Battery health in percent (laptops).
     battery_health: Option<u8>,
 }
@@ -215,6 +217,19 @@ fn read_laptop() -> LaptopInfo {
             })
         });
     }
+    if want & 32 != 0 {
+        // One long-lived enumerator on the poller thread; read at most every 30 s.
+        thread_local! {
+            static SOUND_IN: std::cell::RefCell<Option<(std::time::Instant, Option<String>)>> = const { std::cell::RefCell::new(None) };
+        }
+        info.sound_in = SOUND_IN.with(|s| {
+            let mut s = s.borrow_mut();
+            if s.as_ref().map(|(at, _)| at.elapsed() >= Duration::from_secs(30)).unwrap_or(true) {
+                *s = Some((std::time::Instant::now(), crate::sysinfo::sound_input()));
+            }
+            s.as_ref().and_then(|(_, n)| n.clone())
+        });
+    }
     if want & 16 != 0 && read_battery().is_some() {
         // Changes slowly: every 10 minutes is plenty.
         thread_local! {
@@ -277,7 +292,7 @@ fn blank_line(ui: &mut Ui, sc: f32) {
 pub(super) struct Laptop;
 
 /// The Computer widget's lines that can be turned on or off: data key, label, shown by default.
-pub(super) const COMPUTER_LINES: [(&str, &str, bool); 15] = [
+pub(super) const COMPUTER_LINES: [(&str, &str, bool); 16] = [
     ("show_name", "Computer name", true),
     ("show_user", "Signed-in user", false),
     ("show_uptime", "Time since Windows started", true),
@@ -291,19 +306,20 @@ pub(super) const COMPUTER_LINES: [(&str, &str, bool); 15] = [
     ("show_addresses", "Address of each connected network", true),
     ("show_screens", "Screens", false),
     ("show_sound", "Sound output", false),
+    ("show_sound_in", "Sound input (microphone)", false),
     ("show_bluetooth", "Bluetooth", true),
     ("show_bt_batteries", "Bluetooth devices' batteries", true),
 ];
 
 /// Which slower readings the shown Computer widgets want (bits: 1 restart, 2 power, 4 screens,
-/// 8 sound, 16 battery health), so lines that are off cost nothing. There can be several widgets
+/// 8 sound, 16 battery health, 32 sound input), so lines that are off cost nothing. There can be several widgets
 /// with different lines on, so each bit remembers when any of them last asked for it.
-static COMPUTER_WANT: std::sync::Mutex<Wanted> = std::sync::Mutex::new(Wanted([None; 5]));
+static COMPUTER_WANT: std::sync::Mutex<Wanted> = std::sync::Mutex::new(Wanted([None; 6]));
 
 /// A wish lasts this long after the last widget drew with it (a shown one draws every 5 s).
 const WANT_FOR: Duration = Duration::from_secs(20);
 
-struct Wanted([Option<std::time::Instant>; 5]);
+struct Wanted([Option<std::time::Instant>; 6]);
 
 impl Wanted {
     /// A widget drawn at `now` wants `bits`. True if one of them was not wanted until now.
@@ -391,7 +407,7 @@ impl DeskWidget for Laptop {
     fn ui(&self, ui: &mut Ui, data: &mut Value) -> WidgetOutput {
         let on = |key: &str| COMPUTER_LINES.iter().find(|l| l.0 == key).map(|l| data_bool(data, key, l.2)).unwrap_or(true);
         // Tell the reader which optional lines are wanted (bits as in COMPUTER_WANT).
-        let want = [("show_restart", 1u32), ("show_power", 2), ("show_screens", 4), ("show_sound", 8), ("show_battery_health", 16)].iter().filter(|(k, _)| on(k)).fold(0, |a, (_, b)| a | b);
+        let want = [("show_restart", 1u32), ("show_power", 2), ("show_screens", 4), ("show_sound", 8), ("show_battery_health", 16), ("show_sound_in", 32)].iter().filter(|(k, _)| on(k)).fold(0, |a, (_, b)| a | b);
         let new_line = COMPUTER_WANT.lock().map(|mut w| w.ask(want, std::time::Instant::now())).unwrap_or(false);
         let info = laptop_now(new_line);
         let sc = text_scale(data);
@@ -470,6 +486,9 @@ impl DeskWidget for Laptop {
         }
         if let (true, Some(name)) = (on("show_sound"), &info.sound) {
             status_line(ui, '\u{E767}', name, "", blue, sc);
+        }
+        if let (true, Some(name)) = (on("show_sound_in"), &info.sound_in) {
+            status_line(ui, '\u{E720}', name, "", blue, sc);
         }
         // Each device once: one that reports its battery shows with it (below), the others as
         // "connected" here.
@@ -662,7 +681,7 @@ mod tests {
     fn two_widgets_add_up_and_old_wishes_fade() {
         let start = std::time::Instant::now();
         let at = |s| start + Duration::from_secs(s);
-        let mut w = Wanted([None; 5]);
+        let mut w = Wanted([None; 6]);
         assert!(w.ask(1 | 4, at(0)));
         assert!(w.ask(2, at(1)));
         assert_eq!(w.bits(at(1)), 1 | 2 | 4);

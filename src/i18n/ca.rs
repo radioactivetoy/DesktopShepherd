@@ -638,6 +638,7 @@ pub(super) static CA: &[(&str, &str)] = &[
     ("Unmute", "Activa el so"),
     ("Volume {} %", "Volum {} %"),
     ("Sound output", "Sortida de so"),
+    ("Sound input (microphone)", "Entrada de so (micròfon)"),
     ("Sound settings…", "Configuració del so…"),
     ("Volume slider controls:", "El control de volum ajusta:"),
     ("The playing app", "L'aplicació que sona"),

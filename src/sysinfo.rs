@@ -127,8 +127,17 @@ pub fn hardware_summary() -> String {
 /// The default sound output's name ("Speakers (Realtek)"). Call on the poller thread only: the
 /// audio device list is made once there and kept.
 pub fn sound_output() -> Option<String> {
+    default_sound_device(false)
+}
+
+/// The default sound input's name ("Microphone (USB Audio)"); same rules as `sound_output`.
+pub fn sound_input() -> Option<String> {
+    default_sound_device(true)
+}
+
+fn default_sound_device(input: bool) -> Option<String> {
     use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
-    use windows::Win32::Media::Audio::{eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
+    use windows::Win32::Media::Audio::{eCapture, eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
     use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED, STGM_READ};
     thread_local! {
         static DEVICES: std::cell::RefCell<Option<IMMDeviceEnumerator>> = const { std::cell::RefCell::new(None) };
@@ -143,7 +152,7 @@ pub fn sound_output() -> Option<String> {
         }
         let e = d.as_ref()?;
         unsafe {
-            let dev = e.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
+            let dev = e.GetDefaultAudioEndpoint(if input { eCapture } else { eRender }, eConsole).ok()?;
             let store = dev.OpenPropertyStore(STGM_READ).ok()?;
             let v = store.GetValue(&PKEY_Device_FriendlyName).ok()?;
             let s = windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc(&v).ok()?;
@@ -275,6 +284,7 @@ mod probe {
         println!("user: {}", super::user_name());
         println!("hardware: {}", super::hardware_summary());
         println!("sound: {:?}", super::sound_output());
+        println!("sound input: {:?}", super::sound_input());
         println!("screens: {:?}", super::screens());
         println!("battery health: {:?}", super::battery_health());
     }
