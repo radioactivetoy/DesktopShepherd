@@ -25,15 +25,28 @@ impl DeskWidget for Note {
             let (a, b2) = (Pos2::new(full.max.x - f, full.max.y), Pos2::new(full.max.x, full.max.y - f));
             p.add(egui::Shape::convex_polygon(vec![a, b2, full.max], tone(if custom.is_some() { 90 } else { 30 }), Stroke::NONE));
         }
-        let r = ui.add_sized(
-            ui.available_size(),
-            egui::TextEdit::multiline(&mut text)
-                .hint_text(t("Type a note…"))
-                .frame(false)
-                .margin(egui::Margin::symmetric(12, 8))
-                .font(egui::FontId::proportional(egui::TextStyle::Body.resolve(ui.style()).size * sc))
-                .text_color(crate::ink::gray(235)),
-        );
+        // A long note scrolls (the wheel, and the cursor stays in view while typing); the bar only
+        // shows when it doesn't fit. All ids are per box: every box's widget has the same egui ids.
+        let bid = current_box(ui.ctx());
+        let area = ui.available_size();
+        let r = egui::ScrollArea::vertical()
+            .id_salt(("note-scroll", bid))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.add(
+                    egui::TextEdit::multiline(&mut text)
+                        .id(egui::Id::new(("note-text", bid)))
+                        .hint_text(t("Type a note…"))
+                        .frame(false)
+                        .margin(egui::Margin::symmetric(12, 8))
+                        .desired_width(f32::INFINITY)
+                        .desired_rows(1)
+                        .min_size(area)
+                        .font(egui::FontId::proportional(egui::TextStyle::Body.resolve(ui.style()).size * sc))
+                        .text_color(crate::ink::gray(235)),
+                )
+            })
+            .inner;
         let mut out = WidgetOutput::default();
         if r.changed() {
             data["text"] = json!(text);
