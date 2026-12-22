@@ -41,8 +41,32 @@ pub enum Target {
     Program(String),
     /// Onto the Recycle Bin: deleted (to the Recycle Bin).
     RecycleBin,
-    /// Not here (widgets).
+    /// The Links widget: web addresses (and .url files) are added to its list.
+    Links,
+    /// Not here (other widgets).
     Refuse,
+}
+
+/// The box a web address is being dragged over (for the widget that can take it).
+static LINK_DRAG: Mutex<Option<u64>> = Mutex::new(None);
+/// Addresses dropped on a Links widget, waiting for it: box, (name, address).
+static LINKS: Mutex<Option<(u64, Links)>> = Mutex::new(None);
+/// Dropped addresses as (name, address).
+type Links = Vec<(String, String)>;
+
+/// While a drag that carries a web address is over box `id`.
+pub fn link_hover(id: u64) -> bool {
+    LINK_DRAG.lock().is_ok_and(|l| *l == Some(id))
+}
+
+/// The addresses dropped on box `id`'s Links widget (taken once).
+pub fn take_links(id: u64) -> Option<Links> {
+    let mut l = LINKS.lock().ok()?;
+    if l.as_ref().is_some_and(|(b, _)| *b == id) {
+        l.take().map(|(_, links)| links)
+    } else {
+        None
+    }
 }
 
 /// The box an OLE drag is over and the mouse position in it (box points).
@@ -134,6 +158,8 @@ struct Dragging {
     ids_only: bool,
     /// Shortcuts dragged out of the Start menu: copied, never moved (the app must stay in Start).
     from_start: bool,
+    /// Carries a web address (or .url files): the Links widget takes it.
+    link: bool,
 }
 
 /// The menu shown after a drag with the right mouse button, like File Explorer's: Move here,
@@ -249,11 +275,17 @@ impl BoxDropTarget_Impl {
     /// Where the files would go now, and what dropping would do.
     fn decide(&self, keys: u32) -> (Option<DropOp>, Option<crate::app::Spot>) {
         let s = self.state.borrow();
+        let target = target_of(self.id);
+        if target == Target::Links {
+            // Never "move": nothing of the other program's is taken away.
+            let op = if !s.link { None } else if s.allowed & DROPEFFECT_LINK.0 != 0 { Some(DropOp::Link) } else if s.allowed & DROPEFFECT_COPY.0 != 0 { Some(DropOp::Copy) } else { None };
+            return (op, None);
+        }
         if !s.accepts {
             return (None, None);
         }
-        let (dest, folder) = match target_of(self.id) {
-            Target::Refuse => return (None, None),
+        let (dest, folder) = match target {
+            Target::Refuse | Target::Links => return (None, None),
             Target::Folder(f) => (f.clone(), Some(crate::app::Spot::Folder(f))),
             // The pointer says "move", as when dragging onto the Recycle Bin on the desktop.
             Target::RecycleBin => {
@@ -281,6 +313,11 @@ impl BoxDropTarget_Impl {
 
     fn hover(&self, pt: &POINTL) {
         let p = self.local(pt);
+        if self.state.borrow().link {
+            if let Ok(mut l) = LINK_DRAG.lock() {
+                *l = Some(self.id);
+            }
+        }
         let changed = HOVER.lock().map(|mut h| h.replace((self.id, p)) != Some((self.id, p))).unwrap_or(false);
         if changed {
             (self.wake)();
@@ -288,6 +325,11 @@ impl BoxDropTarget_Impl {
     }
 
     fn leave(&self) {
+        if let Ok(mut l) = LINK_DRAG.lock() {
+            if *l == Some(self.id) {
+                *l = None;
+            }
+        }
         if let Ok(mut h) = HOVER.lock() {
             if h.map(|(b, _)| b == self.id).unwrap_or(false) {
                 *h = None;
@@ -311,6 +353,7 @@ impl IDropTarget_Impl for BoxDropTarget_Impl {
         // Before the button is released archive tools only name their unpack folder.
         let files = if has_files { data.map(files_of).unwrap_or_default() } else { Vec::new() };
         let allowed = if effect.is_null() { DROPEFFECT_COPY.0 } else { unsafe { (*effect).0 } };
+        let link = files.iter().any(|f| is_url_file(f)) || data.is_some_and(|d| url_of(d).is_some());
         *self.state.borrow_mut() = Dragging {
             accepts,
             from_temp: files.iter().any(|f| in_temp(f) || in_temp_folder_itself(f)),
@@ -319,6 +362,7 @@ impl IDropTarget_Impl for BoxDropTarget_Impl {
             right: false,
             ids_only: has_ids,
             from_start: files.iter().any(|f| in_start_menu(f)),
+            link,
         };
         self.DragOver(keys, pt, effect)
     }
@@ -345,6 +389,23 @@ impl IDropTarget_Impl for BoxDropTarget_Impl {
     fn Drop(&self, data: Option<&IDataObject>, keys: MODIFIERKEYS_FLAGS, pt: &POINTL, effect: *mut DROPEFFECT) -> Result<()> {
         self.hover(pt);
         let (mut op, folder) = self.decide(keys.0);
+        if target_of(self.id) == Target::Links {
+            let links = match (op, data) {
+                (Some(_), Some(d)) => links_of(d),
+                _ => Vec::new(),
+            };
+            if !effect.is_null() {
+                unsafe { *effect = effect_of(if links.is_empty() { None } else { op }) };
+            }
+            self.leave();
+            if !links.is_empty() {
+                if let Ok(mut l) = LINKS.lock() {
+                    *l = Some((self.id, links));
+                }
+                (self.wake)();
+            }
+            return Ok(());
+        }
         // Dragged with the right button: ask, like File Explorer (the usual action in bold).
         let (right, allowed) = { let s = self.state.borrow(); (s.right, s.allowed) };
         let to_program = matches!(folder, Some(crate::app::Spot::Program(_)) | Some(crate::app::Spot::RecycleBin));
@@ -388,6 +449,81 @@ impl IDropTarget_Impl for BoxDropTarget_Impl {
     }
 }
 
+// ---- web addresses in a drag (browsers give no files, only these) -----------------------------
+
+/// The bytes of one format of the drag, at most 64 KB.
+fn bytes_of(data: &IDataObject, format: u16) -> Option<Vec<u8>> {
+    use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    let format = FORMATETC { cfFormat: format, ptd: std::ptr::null_mut(), dwAspect: DVASPECT_CONTENT.0, lindex: -1, tymed: TYMED_HGLOBAL.0 as u32 };
+    if format.cfFormat == 0 {
+        return None;
+    }
+    unsafe {
+        let mut medium = data.GetData(&format).ok()?;
+        let mem = medium.u.hGlobal;
+        let base = GlobalLock(mem) as *const u8;
+        let bytes = (!base.is_null()).then(|| std::slice::from_raw_parts(base, GlobalSize(mem).min(64 * 1024)).to_vec());
+        if bytes.is_some() {
+            let _ = GlobalUnlock(mem);
+        }
+        ReleaseStgMedium(&mut medium);
+        bytes
+    }
+}
+
+fn named_format(name: &str) -> u16 {
+    unsafe { windows::Win32::System::DataExchange::RegisterClipboardFormatW(&windows::core::HSTRING::from(name)) as u16 }
+}
+
+/// UTF-16 text up to its end mark.
+fn wide_text(bytes: &[u8]) -> String {
+    let units: Vec<u16> = bytes.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).take_while(|c| *c != 0).collect();
+    String::from_utf16_lossy(&units)
+}
+
+/// The web address the drag carries: the address format of browsers, else text that is one.
+fn url_of(data: &IDataObject) -> Option<String> {
+    const CF_UNICODETEXT: u16 = 13;
+    [named_format("UniformResourceLocatorW"), CF_UNICODETEXT].into_iter().find_map(|f| bytes_of(data, f).and_then(|b| crate::widgets::web_address(&wide_text(&b))))
+}
+
+/// The page title, when the drag offers the link as a file "Title.url" too (FILEGROUPDESCRIPTORW:
+/// a count, then per file 72 bytes of details and its name, 260 wide characters).
+fn title_in_descriptor(bytes: &[u8]) -> Option<String> {
+    let count = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?);
+    let name = bytes.get(76..76 + 520).or_else(|| bytes.get(76..))?;
+    let name = wide_text(name);
+    let stem = name.len().checked_sub(4).filter(|i| count > 0 && name.get(*i..).is_some_and(|e| e.eq_ignore_ascii_case(".url")))?;
+    Some(name[..stem].to_string()).filter(|s| !s.trim().is_empty())
+}
+
+fn is_url_file(p: &std::path::Path) -> bool {
+    p.extension().is_some_and(|e| e.eq_ignore_ascii_case("url"))
+}
+
+/// What a drop on the Links widget adds, as (name, address): from .url files, else the address
+/// dragged from a browser, with the page's title when the drag has one.
+fn links_of(data: &IDataObject) -> Links {
+    let from_files: Links = files_of(data)
+        .into_iter()
+        .filter(|f| is_url_file(f))
+        .take(30)
+        .filter_map(|f| {
+            use std::io::Read;
+            let mut bytes = Vec::new();
+            std::fs::File::open(&f).ok()?.take(64 * 1024).read_to_end(&mut bytes).ok()?;
+            let name = f.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            Some((name, crate::widgets::url_in_shortcut(&bytes)?))
+        })
+        .collect();
+    if !from_files.is_empty() {
+        return from_files;
+    }
+    let Some(url) = url_of(data) else { return Vec::new() };
+    let title = bytes_of(data, named_format("FileGroupDescriptorW")).and_then(|b| title_in_descriptor(&b)).unwrap_or_default();
+    vec![(title, url)]
+}
+
 /// Lets box window `hwnd` (box `id`) receive drops this way. False = not possible (the caller
 /// keeps the older WM_DROPFILES way). `wake`: redraw the box (the mouse moved over it).
 pub fn register(hwnd: HWND, id: u64, on_drop: Box<dyn Fn(Vec<PathBuf>)>, wake: Box<dyn Fn()>) -> bool {
@@ -419,6 +555,18 @@ mod tests {
         assert!(!super::in_temp(&t.join("a.txt")), "an ordinary file in the temporary folder");
         assert!(!super::in_temp(&t.join("other").join("a.txt")));
         assert!(!super::in_temp(std::path::Path::new(r"C:\Users\x\Documents\a.txt")));
+    }
+
+    #[test]
+    fn the_page_title_comes_from_the_dragged_file_name() {
+        let mut d = vec![0u8; 76];
+        d[0] = 1;
+        d.extend("My page.url\0".encode_utf16().flat_map(u16::to_le_bytes));
+        assert_eq!(super::title_in_descriptor(&d).as_deref(), Some("My page"));
+        d.truncate(76);
+        d.extend("photo.jpg\0".encode_utf16().flat_map(u16::to_le_bytes));
+        assert_eq!(super::title_in_descriptor(&d), None);
+        assert_eq!(super::title_in_descriptor(&[1, 0]), None);
     }
 
     #[test]

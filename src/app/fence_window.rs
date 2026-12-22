@@ -31,7 +31,11 @@ pub(super) fn fence_window(
     let ole_hover = crate::droptarget::hover_in(fence.id);
     #[cfg(not(windows))]
     let ole_hover: Option<Pos2> = None;
-    let hovering_files = ole_hover.is_some() && fence.widget.is_none();
+    #[cfg(windows)]
+    let link_for_widget = links_room(fence) && crate::droptarget::link_hover(fence.id);
+    #[cfg(not(windows))]
+    let link_for_widget = false;
+    let hovering_files = ole_hover.is_some() && (fence.widget.is_none() || link_for_widget);
     // The folder icon under those files (filled in by the icon grid below).
     let mut drop_folder: Option<Spot> = None;
 
@@ -565,13 +569,21 @@ fn take_ole_drops(ctx: &egui::Context, fence: &Fence, actions: &mut Vec<Act>) ->
     false
 }
 
+/// A Links widget with room for another link.
+#[cfg(windows)]
+fn links_room(fence: &Fence) -> bool {
+    fence.widget.as_ref().is_some_and(|w| w.kind == "links" && !crate::widgets::links_full(&w.data))
+}
+
 /// Files from another program over this box: tell the drop where they would go (the pointer
 /// then shows move / copy / shortcut for that place).
 fn report_drop_target(fence: &Fence, ole_hover: Option<Pos2>, drop_folder: Option<Spot>) {
     #[cfg(windows)]
     if ole_hover.is_some() {
         use crate::droptarget::Target;
-        let target = if fence.widget.is_some() {
+        let target = if links_room(fence) {
+            Target::Links
+        } else if fence.widget.is_some() {
             Target::Refuse
         } else if drop_folder == Some(Spot::RecycleBin) {
             Target::RecycleBin
