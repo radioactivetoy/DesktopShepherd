@@ -66,11 +66,108 @@ struct Slide {
     fails: u8,
     /// Waiting for the folder to be listed: the number of that request and when it was made.
     asked: Option<(u64, std::time::Instant)>,
+    /// The pictures shown before this one (a random order can only go back by remembering).
+    before: Vec<String>,
+    /// Part of a mouse wheel notch not used yet (touchpads scroll in small steps).
+    wheel: f32,
+}
+
+const MAX_BEFORE: usize = 50;
+
+impl Slide {
+    fn show(&mut self, next: String) {
+        if !self.current.is_empty() && self.current != next {
+            self.before.push(std::mem::take(&mut self.current));
+            if self.before.len() > MAX_BEFORE {
+                self.before.remove(0);
+            }
+        }
+        self.current = next;
+    }
+}
+
+/// Adds this frame's wheel movement (in notches, down is negative) and says where to go: 1 the next
+/// picture, -1 the previous one, 0 nowhere. While a picture is still being read (`busy`) the wheel
+/// is ignored, so turning it fast never queues up pictures to decode.
+fn wheel_step(acc: &mut f32, notches: f32, busy: bool) -> i8 {
+    if busy {
+        *acc = 0.0;
+        return 0;
+    }
+    *acc += notches;
+    if acc.abs() < 1.0 {
+        return 0;
+    }
+    let step = if *acc < 0.0 { 1 } else { -1 };
+    *acc = 0.0;
+    step
+}
+
+/// The picture before `current`: by name, or (random) the one shown before it.
+fn previous_picture(files: &[String], current: &str, random: bool, before: &mut Vec<String>) -> Option<String> {
+    if random {
+        while let Some(p) = before.pop() {
+            if files.contains(&p) {
+                return Some(p);
+            }
+        }
+        return None;
+    }
+    let pos = files.iter().position(|f| f == current).unwrap_or(0);
+    files.get((pos + files.len().checked_sub(1)?) % files.len()).cloned()
+}
+
+/// The mouse wheel over a slideshow: on to the next or previous picture, from the list already read.
+fn slide_wheel(ui: &mut Ui, data: &Value) {
+    let notches: f32 = ui.input(|i| {
+        i.events
+            .iter()
+            .map(|e| match e {
+                egui::Event::MouseWheel { delta, modifiers, .. } if !modifiers.ctrl => delta.y,
+                _ => 0.0,
+            })
+            .sum()
+    });
+    if notches == 0.0 || !ui.rect_contains_pointer(ui.max_rect()) {
+        return;
+    }
+    let sid = ui.make_persistent_id("picture-slide");
+    let folder = data.get("folder").and_then(|v| v.as_str()).unwrap_or("").trim();
+    let Some(mut s) = ui.ctx().data(|d| d.get_temp::<Slide>(sid)).filter(|s| s.folder == folder) else { return };
+    let tid = super::texture_id(ui.ctx(), "picture-tex");
+    let on_show = ui.ctx().data(|d| d.get_temp::<(String, egui::TextureHandle)>(tid)).is_some_and(|(p, _)| p == s.current);
+    let failed = PICTURES.lock().is_ok_and(|g| g.as_ref().is_some_and(|m| matches!(m.get(&s.current), Some(Err(_)))));
+    let step = wheel_step(&mut s.wheel, notches, s.asked.is_some() || !(on_show || failed));
+    if step != 0 {
+        let files = LISTS.lock().ok().and_then(|g| g.as_ref().and_then(|m| m.get(folder)).map(|l| l.files.clone())).unwrap_or_default();
+        let random = data_bool(data, "random", false);
+        let moved = if step > 0 {
+            let next = next_picture(&files, &s.current, random);
+            let moved = !next.is_empty() && next != s.current;
+            if moved {
+                s.show(next);
+            }
+            moved
+        } else {
+            match previous_picture(&files, &s.current, random, &mut s.before) {
+                Some(p) if p != s.current => {
+                    s.current = p;
+                    true
+                }
+                _ => false,
+            }
+        };
+        if moved {
+            // The new one gets its full time.
+            (s.since, s.due, s.fails) = (std::time::Instant::now(), false, 0);
+        }
+    }
+    ui.ctx().data_mut(|d| d.insert_temp(sid, s));
 }
 
 const MAX_QUICK_SKIPS: u8 = 5;
 
-/// The pictures of a folder (PNG and JPEG, the types the frame accepts), sorted by name.
+/// The pictures of a folder (PNG, JPEG and BMP, the types the frame accepts), sorted by name.
 /// None when the folder can't be read.
 fn folder_pictures(folder: &str) -> Option<Vec<String>> {
     let mut v: Vec<String> = std::fs::read_dir(folder)
@@ -78,7 +175,7 @@ fn folder_pictures(folder: &str) -> Option<Vec<String>> {
             rd.flatten()
                 .filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false))
                 .map(|e| e.path())
-                .filter(|p| p.extension().and_then(|x| x.to_str()).map(|x| matches!(x.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg")).unwrap_or(false))
+                .filter(|p| p.extension().and_then(|x| x.to_str()).map(|x| matches!(x.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "bmp")).unwrap_or(false))
                 .map(|p| p.to_string_lossy().to_string())
                 .collect()
         })
@@ -193,7 +290,7 @@ fn slide_current(ui: &mut Ui, data: &Value, out: &mut WidgetOutput) -> Option<St
     }
     let now = std::time::Instant::now();
     // A new folder starts from nothing.
-    let mut s = state.filter(|s| s.folder == folder).unwrap_or_else(|| Slide { folder: folder.clone(), random, current: String::new(), since: now, due: true, fails: 0, asked: None });
+    let mut s = state.filter(|s| s.folder == folder).unwrap_or_else(|| Slide { folder: folder.clone(), random, current: String::new(), since: now, due: true, fails: 0, asked: None, before: Vec::new(), wheel: 0.0 });
     // Time to move on (or the picture could not be read): list the folder now.
     if s.asked.is_none() && (s.random != random || s.due || now.duration_since(s.since) >= every) {
         s.random = random;
@@ -202,7 +299,8 @@ fn slide_current(ui: &mut Ui, data: &Value, out: &mut WidgetOutput) -> Option<St
     if let Some((number, at)) = s.asked {
         match listed(&folder, number) {
             Ok(Some(files)) => {
-                s.current = if s.current.is_empty() && !random { files.first().cloned().unwrap_or_default() } else { next_picture(&files, &s.current, random) };
+                let next = if s.current.is_empty() && !random { files.first().cloned().unwrap_or_default() } else { next_picture(&files, &s.current, random) };
+                s.show(next);
                 (s.since, s.due, s.asked) = (now, false, None);
             }
             Ok(None) => {
@@ -267,6 +365,7 @@ impl DeskWidget for Picture {
         let mut out = WidgetOutput::default();
         let folder_mode = data.get("mode").and_then(|v| v.as_str()) == Some("folder");
         let path = if folder_mode {
+            slide_wheel(ui, data);
             match slide_current(ui, data, &mut out) {
                 Some(p) => p,
                 None => {
@@ -400,7 +499,7 @@ impl DeskWidget for Picture {
         let folder_mode = data.get("mode").and_then(|v| v.as_str()) == Some("folder");
         if folder_mode {
             let mut folder = data.get("folder").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            ui.label(egui::RichText::new(t("Folder with pictures (PNG or JPEG)")).strong());
+            ui.label(egui::RichText::new(t("Folder with pictures (PNG, JPEG or BMP)")).strong());
             ui.horizontal(|ui| {
                 if ui.add(egui::TextEdit::singleline(&mut folder).hint_text("C:\\Users\\…\\Pictures\\Holidays").desired_width(420.0)).changed() {
                     data["folder"] = json!(folder.trim());
@@ -438,7 +537,7 @@ impl DeskWidget for Picture {
         }
         let mut path = data.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
         if !folder_mode {
-            ui.label(egui::RichText::new(t("Picture (PNG or JPEG)")).strong());
+            ui.label(egui::RichText::new(t("Picture (PNG, JPEG or BMP)")).strong());
         }
         if !folder_mode { ui.horizontal(|ui| {
             if ui.add(egui::TextEdit::singleline(&mut path).hint_text("C:\\Users\\…\\Pictures\\photo.jpg").desired_width(420.0)).changed() {
@@ -486,6 +585,29 @@ impl DeskWidget for Picture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_picture_per_wheel_notch_and_none_while_reading() {
+        let mut acc = 0.0;
+        assert_eq!(wheel_step(&mut acc, -1.0, false), 1);
+        assert_eq!(wheel_step(&mut acc, 1.0, false), -1);
+        assert_eq!(wheel_step(&mut acc, -3.0, false), 1);
+        assert_eq!(wheel_step(&mut acc, -0.5, false), 0);
+        assert_eq!(wheel_step(&mut acc, -0.5, false), 1);
+        assert_eq!(wheel_step(&mut acc, -1.0, true), 0);
+        assert_eq!(acc, 0.0);
+    }
+
+    #[test]
+    fn going_back_a_picture() {
+        let files: Vec<String> = ["a", "b", "c"].map(String::from).to_vec();
+        let mut before = vec!["c".to_string(), "gone".to_string()];
+        assert_eq!(previous_picture(&files, "a", false, &mut before).as_deref(), Some("c"));
+        assert_eq!(previous_picture(&files, "c", false, &mut before).as_deref(), Some("b"));
+        assert_eq!(previous_picture(&files, "a", true, &mut before).as_deref(), Some("c"));
+        assert_eq!(previous_picture(&files, "c", true, &mut before), None);
+        assert_eq!(previous_picture(&[], "a", false, &mut before), None);
+    }
 
     #[test]
     fn an_unreadable_folder_is_not_an_empty_one() {

@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::sync::{mpsc, Mutex, OnceLock};
 
 const MAX_LINKS: usize = 30;
+const MAX_URL: usize = 2000;
 
 pub(super) struct Links;
 
@@ -221,6 +222,63 @@ fn icon_texture(ctx: &egui::Context, url: &str, waiting: &mut bool) -> Option<eg
     Some(tex)
 }
 
+// ---- addresses dropped on the widget (src/droptarget.rs reads them out of the drag) ------------
+
+/// A dragged text that is a web address. Unlike a typed one it must say http or https itself,
+/// so ordinary dragged words never become links.
+pub(crate) fn web_address(text: &str) -> Option<String> {
+    let s = text.trim().trim_end_matches('\0').trim();
+    let lower = s.get(..8).unwrap_or(s).to_ascii_lowercase();
+    if !(lower.starts_with("https://") || lower.starts_with("http://")) || s.len() > MAX_URL {
+        return None;
+    }
+    normalize_url(s)
+}
+
+/// The address in an Internet shortcut (.url) file.
+pub(crate) fn url_in_shortcut(bytes: &[u8]) -> Option<String> {
+    let text = match bytes.strip_prefix(&[0xFF, 0xFE]) {
+        Some(wide) => String::from_utf16_lossy(&wide.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect::<Vec<_>>()),
+        None => String::from_utf8_lossy(bytes).into_owned(),
+    };
+    let mut inside = false;
+    for line in text.trim_start_matches('\u{feff}').lines().map(str::trim) {
+        if line.starts_with('[') {
+            inside = line.eq_ignore_ascii_case("[InternetShortcut]");
+        } else if inside {
+            if let Some((key, value)) = line.split_once('=') {
+                if key.trim().eq_ignore_ascii_case("URL") {
+                    return web_address(value);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Whether the list has no room for another link.
+pub(crate) fn links_full(data: &Value) -> bool {
+    data.get("items").and_then(|v| v.as_array()).is_some_and(|a| a.len() >= MAX_LINKS)
+}
+
+/// Adds dropped (name, address) pairs; ones already in the list are left out. True if any was added.
+fn add_dropped(data: &mut Value, dropped: Vec<(String, String)>) -> bool {
+    let mut added = false;
+    for (name, url) in dropped {
+        if links_full(data) || entries(data).iter().any(|e| e.1 == url) {
+            continue;
+        }
+        let name: String = name.trim().chars().take(40).collect();
+        let entry = json!({ "name": name, "url": url });
+        match data.get_mut("items").and_then(|v| v.as_array_mut()) {
+            Some(a) => a.push(entry),
+            None => data["items"] = json!([entry]),
+        }
+        added = true;
+    }
+    added
+}
+
 fn icons_on(data: &Value) -> bool {
     data.get("icons").and_then(|v| v.as_bool()).unwrap_or(false)
 }
@@ -239,11 +297,15 @@ impl DeskWidget for Links {
 
     fn ui(&self, ui: &mut Ui, data: &mut Value) -> WidgetOutput {
         let sc = text_scale(data);
+        #[cfg(windows)]
+        let changed = crate::droptarget::take_links(current_box(ui.ctx())).is_some_and(|dropped| add_dropped(data, dropped));
+        #[cfg(not(windows))]
+        let changed = false;
         let list = entries(data);
         if list.is_empty() {
             ui.add_space(10.0);
             ui.label(egui::RichText::new(t("No links yet. Add them in this widget's settings.")).size(13.0 * sc).color(crate::ink::soft()));
-            return WidgetOutput::default();
+            return WidgetOutput { changed, repaint_after: None };
         }
         let accent = widget_accent(data, crate::app::accent());
         let icons = icons_on(data);
@@ -314,7 +376,7 @@ impl DeskWidget for Links {
                 }
             }
         });
-        WidgetOutput { changed: false, repaint_after: waiting.then(|| Duration::from_millis(700)) }
+        WidgetOutput { changed, repaint_after: waiting.then(|| Duration::from_millis(700)) }
     }
 
     fn has_settings(&self) -> bool {
@@ -356,7 +418,7 @@ impl DeskWidget for Links {
                 }
                 if edited {
                     name.truncate(name.char_indices().nth(40).map(|x| x.0).unwrap_or(name.len()));
-                    url.truncate(url.char_indices().nth(500).map(|x| x.0).unwrap_or(url.len()));
+                    url.truncate(url.char_indices().nth(MAX_URL).map(|x| x.0).unwrap_or(url.len()));
                     *e = json!({ "name": name, "url": url });
                     changed = true;
                 }
@@ -426,6 +488,37 @@ mod tests {
         assert!(origin_of("file:///c:/x").is_none());
         assert_eq!(cache_name("https://a.b:80"), "https___a.b_80.png");
         assert!(!cache_name("https://../..\\x").contains(['/', '\\', ':']));
+    }
+
+    #[test]
+    fn dragged_text_must_be_a_web_address() {
+        assert_eq!(web_address(" https://a.com/x\0").as_deref(), Some("https://a.com/x"));
+        assert_eq!(web_address("HTTP://a.com").as_deref(), Some("HTTP://a.com"));
+        for bad in ["a.com", "hello world", "https://a.com and more", "file:///c:/x", "ftp://a.com", "ñññññññññ"] {
+            assert!(web_address(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn reads_internet_shortcuts() {
+        let file = b"\xEF\xBB\xBF[InternetShortcut]\r\nIDList=\r\nURL=https://example.com/a?b=c\r\n";
+        assert_eq!(url_in_shortcut(file).as_deref(), Some("https://example.com/a?b=c"));
+        let wide: Vec<u8> = [0xFF, 0xFE].into_iter().chain("[InternetShortcut]\nURL=http://b.org\n".encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        assert_eq!(url_in_shortcut(&wide).as_deref(), Some("http://b.org"));
+        assert!(url_in_shortcut(b"[InternetShortcut]\nURL=file:///c:/x.exe\n").is_none());
+        assert!(url_in_shortcut(b"[Other]\nURL=https://a.com\n").is_none());
+    }
+
+    #[test]
+    fn dropped_links_are_added_once_and_only_while_there_is_room() {
+        let mut data = json!({});
+        let pair = |n: usize| (format!("n{n}"), format!("https://a{n}.com"));
+        assert!(add_dropped(&mut data, vec![pair(1), pair(1)]));
+        assert_eq!(entries(&data), [pair(1)]);
+        assert!(!add_dropped(&mut data, vec![pair(1)]));
+        add_dropped(&mut data, (2..50).map(pair).collect());
+        assert_eq!(entries(&data).len(), MAX_LINKS);
+        assert!(links_full(&data));
     }
 
     #[test]

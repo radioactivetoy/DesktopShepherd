@@ -45,6 +45,75 @@ struct State {
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 static POLL: Poller = Poller::new();
 
+/// Where a symbol's price is asked for.
+fn chart_url(symbol: &str) -> String {
+    format!("https://query1.finance.yahoo.com/v8/finance/chart/{}?range=1d&interval=15m", crate::net::url_encode(symbol))
+}
+
+// ---- Checking a symbol as it is added -----------------------------------------------------------
+
+/// What the price service said about a new symbol.
+#[derive(Clone, Debug, PartialEq)]
+enum Checked {
+    /// It exists; its name ("" when the service gives none).
+    Found(String),
+    NotFound,
+    /// No connection, or an answer that says neither: added as it is, its price is read later.
+    Unknown,
+}
+
+/// Reads the answer to a check. The service says "no such symbol" with an error status.
+fn checked(answer: Result<Vec<u8>, crate::net::NetError>) -> Checked {
+    match answer {
+        Ok(body) => parse_chart(&String::from_utf8_lossy(&body)).map(|q| Checked::Found(q.name)).unwrap_or(Checked::Unknown),
+        Err(crate::net::NetError::Status(_, _, 400 | 404 | 422)) => Checked::NotFound,
+        Err(_) => Checked::Unknown,
+    }
+}
+
+/// The symbol being added from a widget's settings (one at a time).
+#[derive(Clone)]
+struct Check {
+    box_id: u64,
+    symbol: String,
+    name: String,
+    asked: Instant,
+    /// None while the answer is awaited.
+    result: Option<Checked>,
+}
+
+static CHECK: Mutex<Option<Check>> = Mutex::new(None);
+
+/// Asks about `symbol` once, on a helper thread. False when it couldn't be started.
+fn start_check(box_id: u64, symbol: String, name: String) -> bool {
+    let asked = Instant::now();
+    let Ok(mut g) = CHECK.lock() else { return false };
+    *g = Some(Check { box_id, symbol: symbol.clone(), name, asked, result: None });
+    drop(g);
+    std::thread::Builder::new()
+        .name("quote-check".into())
+        .spawn(move || {
+            let result = std::panic::catch_unwind(|| checked(crate::net::fetch(&chart_url(&symbol), 200 * 1024, Duration::from_secs(20), false))).unwrap_or(Checked::Unknown);
+            if let Ok(mut g) = CHECK.lock() {
+                // (Not when another symbol has been asked about since.)
+                if let Some(c) = g.as_mut().filter(|c| c.asked == asked) {
+                    c.result = Some(result);
+                }
+            }
+            #[cfg(windows)]
+            crate::runloop::wake_after(Duration::ZERO);
+        })
+        .is_ok()
+}
+
+fn add_symbol(data: &mut Value, symbol: &str, name: &str) {
+    let entry = json!({ "symbol": symbol, "name": name });
+    match data.get_mut("symbols").and_then(|v| v.as_array_mut()) {
+        Some(a) => a.push(entry),
+        None => data["symbols"] = json!([entry]),
+    }
+}
+
 /// A symbol as Yahoo wants it: letters, digits and . - ^ = only (stocks "SAN.MC", currencies
 /// "EURUSD=X", indexes "^GSPC"); None for anything else.
 pub fn clean_symbol(s: &str) -> Option<String> {
@@ -121,8 +190,7 @@ fn job() {
         if i > 0 {
             std::thread::sleep(Duration::from_secs(1));
         }
-        let url = format!("https://query1.finance.yahoo.com/v8/finance/chart/{}?range=1d&interval=15m", crate::net::url_encode(sym));
-        let answer = crate::net::fetch(&url, 200 * 1024, Duration::from_secs(20), false);
+        let answer = crate::net::fetch(&chart_url(sym), 200 * 1024, Duration::from_secs(20), false);
         offline &= answer.as_ref().is_err_and(|e| e.offline());
         let q = answer.ok().and_then(|b| parse_chart(&String::from_utf8_lossy(&b)));
         got.push((sym.clone(), q));
@@ -330,23 +398,65 @@ impl DeskWidget for Quotes {
                 }
             }
         }
+        // The answer about a symbol added from this box. An old one (the window was closed before it
+        // came) is forgotten.
+        let bid = crate::widgets::current_box(ui.ctx());
+        let mut waiting = CHECK.lock().ok().and_then(|g| g.clone()).filter(|c| c.box_id == bid);
+        let mut done = false;
+        if let Some(c) = &waiting {
+            if c.asked.elapsed() > Duration::from_secs(120) {
+                done = true;
+            } else {
+                match &c.result {
+                    Some(Checked::Found(found)) => {
+                        let name = if c.name.is_empty() { found.chars().take(40).collect() } else { c.name.clone() };
+                        add_symbol(data, &c.symbol, &name);
+                        (changed, done) = (true, true);
+                    }
+                    Some(Checked::Unknown) => {
+                        add_symbol(data, &c.symbol, &c.name);
+                        (changed, done) = (true, true);
+                    }
+                    Some(Checked::NotFound) => {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(egui::RichText::new(tf("\"{}\" was not found.", &[&c.symbol])).color(crate::theme::warn()));
+                            if ui.button(t("Add anyway")).clicked() {
+                                add_symbol(data, &c.symbol, &c.name);
+                                (changed, done) = (true, true);
+                            }
+                            if ui.button(t("Cancel")).clicked() {
+                                done = true;
+                            }
+                        });
+                    }
+                    None => {
+                        ui.label(egui::RichText::new(tf("Checking {}…", &[&c.symbol])).weak());
+                    }
+                }
+            }
+        }
+        if done {
+            if let Ok(mut g) = CHECK.lock() {
+                *g = None;
+            }
+            waiting = None;
+        }
         let count = symbols_of(data).len();
         if count < MAX_SYMBOLS {
             let sid = ui.make_persistent_id("quotes-add");
             let mut sym: String = ui.ctx().data(|d| d.get_temp(sid)).unwrap_or_default();
             let mut name: String = ui.ctx().data(|d| d.get_temp(sid.with("name"))).unwrap_or_default();
+            let checking = waiting.as_ref().is_some_and(|c| c.result.is_none());
             ui.horizontal(|ui| {
                 ui.add(egui::TextEdit::singleline(&mut sym).hint_text(t("Symbol")).desired_width(110.0));
                 ui.add(egui::TextEdit::singleline(&mut name).hint_text(t("Name (optional)")).desired_width(150.0));
                 name.truncate(name.char_indices().nth(24).map(|x| x.0).unwrap_or(name.len()));
-                if ui.add_enabled(clean_symbol(&sym).is_some(), egui::Button::new(t("Add"))).clicked() {
+                if ui.add_enabled(!checking && clean_symbol(&sym).is_some(), egui::Button::new(t("Add"))).clicked() {
                     if let Some(s) = clean_symbol(&sym) {
-                        let entry = json!({ "symbol": s, "name": name.trim() });
-                        match data.get_mut("symbols").and_then(|v| v.as_array_mut()) {
-                            Some(a) => a.push(entry),
-                            None => data["symbols"] = json!([entry]),
+                        if !start_check(bid, s.clone(), name.trim().to_string()) {
+                            add_symbol(data, &s, name.trim());
+                            changed = true;
                         }
-                        changed = true;
                         sym.clear();
                         name.clear();
                     }
@@ -400,6 +510,16 @@ mod tests {
         assert_eq!(q.prev_close, Some(8.0));
         assert!(parse_chart(r#"{"chart":{"result":null,"error":{"code":"Not Found"}}}"#).is_none());
         assert!(parse_chart("not json").is_none());
+    }
+
+    #[test]
+    fn a_new_symbol_is_found_missing_or_left_for_later() {
+        use crate::net::NetError;
+        assert_eq!(checked(Ok(SAMPLE.as_bytes().to_vec())), Checked::Found("EUR/USD".into()));
+        assert_eq!(checked(Err(NetError::Status("h".into(), "/".into(), 404))), Checked::NotFound);
+        assert_eq!(checked(Err(NetError::Status("h".into(), "/".into(), 429))), Checked::Unknown);
+        assert_eq!(checked(Err(NetError::Connect("h".into()))), Checked::Unknown);
+        assert_eq!(checked(Ok(b"<html>".to_vec())), Checked::Unknown);
     }
 
     #[test]
