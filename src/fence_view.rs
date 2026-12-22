@@ -1,6 +1,7 @@
 //! Drawing one box (fence): background, title, tabs, icon grid. Used both by the box's own
 //! window (interactive) and by the layout preview (scaled, read-only).
 
+use crate::edge::{self, Edge};
 use crate::icons::IconCache;
 use crate::model::{tab_name_for, CategoryRule, DeskItem, Fence, SortKind, TabPos, TitlePos};
 use egui::{self, text::LayoutJob, Align, Color32, CornerRadius, FontId, Pos2, Rect, Stroke, Vec2};
@@ -444,6 +445,11 @@ pub fn paint_border(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f
             return;
         }
     }
+    let radii = scaled_radii(fence, scale);
+    let line = |rect: Rect, radii: [f32; 4], width: f32| {
+        let color = edge::floats(stroke.color);
+        edge::paint(painter, rect, Edge { kind: edge::Kind::Border { width }, radii, color, color2: color });
+    };
     match fence.border_style {
         4 => paint_glass_edge(painter, fence, rect, scale, w, stroke.color),
         1 | 2 => {
@@ -467,41 +473,20 @@ pub fn paint_border(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f
             // Two thin lines with a little gap: the outer on the edge, the inner inside it.
             let t = (w * 0.4).max(scale);
             let gap = (t * 1.2).max(1.5 * scale);
-            let thin = Stroke::new(t, stroke.color);
-            painter.rect_stroke(rect, corner_cr(fence, scale, 0.0), thin, egui::StrokeKind::Inside);
+            line(rect, radii, t);
             let inset = t + gap;
-            painter.rect_stroke(rect.shrink(inset), corner_cr(fence, scale, inset), thin, egui::StrokeKind::Inside);
+            line(rect.shrink(inset), radii.map(|r| (r - inset).max(0.0)), t);
         }
-        _ => {
-            painter.rect_stroke(rect, corner_cr(fence, scale, 0.0), stroke, egui::StrokeKind::Inside);
-        }
+        _ => line(rect, radii, w),
     }
 }
 
-/// The solid border as two rings of a mesh whose colour runs from `c1` (top left) to `c2` (bottom
-/// right), keeping `c1`'s opacity.
+/// The solid border with its colour running from `c1` (top left) to `c2` (bottom right), keeping
+/// `c1`'s opacity.
 fn paint_gradient_border(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f32, width: f32, c1: Color32, c2: [u8; 3]) {
-    let radii = scaled_radii(fence, scale);
-    const N: usize = 10;
-    let outer = glow_ring(rect, radii, 0.0, N);
-    let inner = glow_ring(rect, radii, width.min(rect.width().min(rect.height()) / 2.0), N);
-    let [r1, g1, b1, a] = c1.to_srgba_unmultiplied();
-    let colour_at = |p: Pos2| {
-        let t = (((p.x - rect.min.x) / rect.width().max(1.0) + (p.y - rect.min.y) / rect.height().max(1.0)) / 2.0).clamp(0.0, 1.0);
-        let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
-        Color32::from_rgba_unmultiplied(mix(r1, c2[0]), mix(g1, c2[1]), mix(b1, c2[2]), a)
-    };
-    let n = outer.len() as u32;
-    let mut mesh = egui::Mesh::default();
-    for p in outer.iter().chain(inner.iter()) {
-        mesh.colored_vertex(*p, colour_at(*p));
-    }
-    for j in 0..n {
-        let jn = (j + 1) % n;
-        mesh.add_triangle(j, jn, n + j);
-        mesh.add_triangle(jn, n + jn, n + j);
-    }
-    painter.add(egui::Shape::mesh(mesh));
+    let a = c1.to_srgba_unmultiplied()[3];
+    let color2 = edge::floats(Color32::from_rgba_unmultiplied(c2[0], c2[1], c2[2], a));
+    edge::paint(painter, rect, Edge { kind: edge::Kind::Border { width }, radii: scaled_radii(fence, scale), color: edge::floats(c1), color2 });
 }
 
 /// The "glass" edge, drawn like the cut edge of a pane of crystal: a clear hairline on the very
@@ -509,59 +494,15 @@ fn paint_gradient_border(painter: &egui::Painter, fence: &Fence, rect: Rect, sca
 /// it, and a short soft glow that fades into the glass. The light comes from the top left, with a
 /// weaker reflection from the bottom right; how bright a point is depends on which way the edge
 /// faces there (so corners catch the light as a curve, not as a straight gradient), and a faint
-/// minimum keeps the whole outline visible. One static mesh, no animation: nothing repaints for it.
+/// minimum keeps the whole outline visible. No dark outline: it read as a black border on light
+/// wallpapers. Nothing moves in it, so nothing repaints for it.
 fn paint_glass_edge(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f32, width: f32, base: Color32) {
-    const N: usize = 20;
-    let radii = scaled_radii(fence, scale);
-    let hair = 1.3 * scale;
-    let rim = width.clamp(1.2 * scale, 1.8 * scale);
-    let band = 4.0 * scale;
-    let limit = rect.width().min(rect.height()) / 2.0;
-    let ring = |inset: f32| glow_ring(rect, radii, inset.min(limit), N);
-    let (r0, r1, r2, r3) = (ring(0.0), ring(hair), ring(hair + rim), ring(hair + rim + band));
     // Light colours only: the border colour pushed almost to white.
     let [cr, cg, cb, ca] = base.to_srgba_unmultiplied();
-    let mix = |c: u8| (c as f32 + (255.0 - c as f32) * 0.92).round() as u8;
-    let (lr, lg, lb) = (mix(cr), mix(cg), mix(cb));
+    let mix = |c: u8| (c as f32 + (255.0 - c as f32) * 0.92).round() / 255.0;
     let strength = (ca as f32 / 255.0).clamp(0.6, 1.0);
-    // Brightness (0.0 .. 1.0) of the edge at a point, from the way it faces (outward normal).
-    let light = |outer: Pos2, inner: Pos2| {
-        let n = (outer - inner).normalized();
-        let n = if n.x.is_finite() && n.y.is_finite() { n } else { egui::vec2(0.0, -1.0) };
-        let key = (n.dot(egui::vec2(-0.6, -0.8))).max(0.0).powf(2.4);
-        let back = (n.dot(egui::vec2(0.6, 0.8))).max(0.0).powf(3.0) * 0.18;
-        (0.10 + key + back).min(1.0)
-    };
-    let n = r0.len() as u32;
-    let mut mesh = egui::Mesh::default();
-    let mut add_ring = |pts: &[Pos2], col: &dyn Fn(usize) -> Color32| -> u32 {
-        let first = mesh.vertices.len() as u32;
-        for (i, p) in pts.iter().enumerate() {
-            mesh.colored_vertex(*p, col(i));
-        }
-        first
-    };
-    // No dark outline: it read as a black border on light wallpapers. The outer hairline band stays
-    // clear, so the bright line starts a little inside the window edge and keeps its smooth edge.
-    let shadow = Color32::TRANSPARENT;
-    let spec = |i: usize, k: f32| {
-        let l = light(r1[i], r2[i]);
-        Color32::from_rgba_unmultiplied(lr, lg, lb, (255.0 * strength * l * k).round().clamp(0.0, 255.0) as u8)
-    };
-    let a0 = add_ring(&r0, &|_| Color32::TRANSPARENT);
-    let a1 = add_ring(&r1, &|_| shadow);
-    let b1 = add_ring(&r1, &|i| spec(i, 1.0));
-    let b2 = add_ring(&r2, &|i| spec(i, 0.9));
-    let c2 = add_ring(&r2, &|i| spec(i, 0.30));
-    let c3 = add_ring(&r3, &|_| Color32::TRANSPARENT);
-    for (o, i) in [(a0, a1), (b1, b2), (c2, c3)] {
-        for j in 0..n {
-            let jn = (j + 1) % n;
-            mesh.add_triangle(o + j, o + jn, i + j);
-            mesh.add_triangle(o + jn, i + jn, i + j);
-        }
-    }
-    painter.add(egui::Shape::mesh(mesh));
+    let kind = edge::Kind::Glass { hair: 1.3 * scale, rim: width.clamp(1.2 * scale, 1.8 * scale), band: 4.0 * scale };
+    edge::paint(painter, rect, Edge { kind, radii: scaled_radii(fence, scale), color: [mix(cr), mix(cg), mix(cb), strength], color2: [0.0; 4] });
 }
 
 /// A soft glow just inside the border while the mouse is over the box (`Fence.hover_glow`), in
@@ -575,56 +516,9 @@ pub fn paint_hover_glow(painter: &egui::Painter, fence: &Fence, rect: Rect, scal
     if k <= 0.0 {
         return;
     }
-    let col = crate::ink::accent_or(crate::app::accent());
-    // One smooth fade from the border inwards: rings of the same outline at growing insets, each
-    // with its own opacity, joined into one mesh so the GPU blends between them (no visible steps).
-    let width = 12.0 * scale;
-    let radii = scaled_radii(fence, scale);
-    const RINGS: [(f32, f32); 6] = [(0.0, 1.0), (0.1, 0.72), (0.25, 0.42), (0.45, 0.18), (0.7, 0.05), (1.0, 0.0)];
-    const N: usize = 10;
-    let mut mesh = egui::Mesh::default();
-    let mut per_ring = 0u32;
-    for (t, strength) in RINGS {
-        let a = (150.0 * k * strength).round().clamp(0.0, 255.0) as u8;
-        let c = Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), a);
-        let pts = glow_ring(rect, radii, t * width, N);
-        per_ring = pts.len() as u32;
-        for p in pts {
-            mesh.colored_vertex(p, c);
-        }
-    }
-    for ring in 0..RINGS.len() as u32 - 1 {
-        let (o, i) = (ring * per_ring, (ring + 1) * per_ring);
-        for j in 0..per_ring {
-            let jn = (j + 1) % per_ring;
-            mesh.add_triangle(o + j, o + jn, i + j);
-            mesh.add_triangle(o + jn, i + jn, i + j);
-        }
-    }
-    painter.add(egui::Shape::mesh(mesh));
-}
-
-/// The box outline shrunk by `inset`, always `n` points per corner (square corners repeat their
-/// point), so rings at different insets match point for point.
-fn glow_ring(r: Rect, radii: [f32; 4], inset: f32, n: usize) -> Vec<Pos2> {
-    let r = r.shrink(inset);
-    let lim = (r.width() / 2.0).min(r.height() / 2.0).max(0.0);
-    let pi = std::f32::consts::PI;
-    let mut pts = Vec::with_capacity(4 * n);
-    for (k, start) in [pi, 1.5 * pi, 0.0, 0.5 * pi].into_iter().enumerate() {
-        let rad = (radii[k] - inset).min(lim).max(0.0);
-        let c = match k {
-            0 => Pos2::new(r.min.x + rad, r.min.y + rad),
-            1 => Pos2::new(r.max.x - rad, r.min.y + rad),
-            2 => Pos2::new(r.max.x - rad, r.max.y - rad),
-            _ => Pos2::new(r.min.x + rad, r.max.y - rad),
-        };
-        for i in 0..n {
-            let a = start + 0.5 * pi * i as f32 / (n - 1) as f32;
-            pts.push(Pos2::new(c.x + rad * a.cos(), c.y + rad * a.sin()));
-        }
-    }
-    pts
+    let [r, g, b, _] = edge::floats(crate::ink::accent_or(crate::app::accent()));
+    let kind = edge::Kind::Glow { width: 12.0 * scale };
+    edge::paint(painter, rect, Edge { kind, radii: scaled_radii(fence, scale), color: [r, g, b, 150.0 / 255.0 * k], color2: [0.0; 4] });
 }
 
 /// The box's tint colour over what is behind it (used above the program's own blurred wallpaper;

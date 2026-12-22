@@ -1,6 +1,6 @@
-# Compiles src\shaders\egui.hlsl into src\shaders\egui_vs.cso and egui_ps.cso (shader model 4.0
+# Compiles src\shaders\egui.hlsl and edge.hlsl into the .cso files beside them (shader model 4.0
 # bytecode, the same for every graphics card). Uses d3dcompiler_47.dll, which is part of Windows,
-# so no Windows SDK is needed. Run it after changing egui.hlsl and commit the two .cso files.
+# so no Windows SDK is needed. Run it after changing a .hlsl file and commit the .cso files.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $dir = Join-Path $root 'src\shaders'
@@ -34,9 +34,9 @@ public static class ShaderCompiler {
 }
 "@
 
-$src = [System.IO.File]::ReadAllBytes((Join-Path $dir 'egui.hlsl'))
-foreach ($job in @(@('vs', 'vs_4_0', 'egui_vs.cso'), @('ps', 'ps_4_0', 'egui_ps.cso'))) {
-    $bytes = [ShaderCompiler]::Compile($src, $job[0], $job[1])
-    [System.IO.File]::WriteAllBytes((Join-Path $dir $job[2]), $bytes)
-    "{0}: {1} bytes" -f $job[2], $bytes.Length
+foreach ($job in @(@('egui.hlsl', 'vs', 'vs_4_0', 'egui_vs.cso'), @('egui.hlsl', 'ps', 'ps_4_0', 'egui_ps.cso'), @('edge.hlsl', 'vs', 'vs_4_0', 'edge_vs.cso'), @('edge.hlsl', 'ps', 'ps_4_0', 'edge_ps.cso'))) {
+    $src = [System.IO.File]::ReadAllBytes((Join-Path $dir $job[0]))
+    $bytes = [ShaderCompiler]::Compile($src, $job[1], $job[2])
+    [System.IO.File]::WriteAllBytes((Join-Path $dir $job[3]), $bytes)
+    "{0}: {1} bytes" -f $job[3], $bytes.Length
 }

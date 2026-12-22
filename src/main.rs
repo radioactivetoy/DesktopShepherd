@@ -20,6 +20,7 @@ mod appicon;
 #[cfg(windows)]
 mod backdrop;
 mod ink;
+mod edge;
 #[cfg(windows)]
 mod d3d;
 #[cfg(windows)]
