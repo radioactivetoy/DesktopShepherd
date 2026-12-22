@@ -259,6 +259,10 @@ fn take_picked(slot: &std::sync::Mutex<Option<(u64, String)>>, bid: u64) -> Opti
 pub(super) struct Picture;
 
 impl DeskWidget for Picture {
+    fn needs_setup(&self) -> bool {
+        true
+    }
+
     fn ui(&self, ui: &mut Ui, data: &mut Value) -> WidgetOutput {
         let mut out = WidgetOutput::default();
         let folder_mode = data.get("mode").and_then(|v| v.as_str()) == Some("folder");

@@ -175,6 +175,10 @@ fn interval_minutes(data: &Value) -> u64 {
 pub struct Quotes;
 
 impl DeskWidget for Quotes {
+    fn needs_setup(&self) -> bool {
+        true
+    }
+
     fn ui(&self, ui: &mut Ui, data: &mut Value) -> WidgetOutput {
         let sc = text_scale(data);
         let syms = symbols_of(data);

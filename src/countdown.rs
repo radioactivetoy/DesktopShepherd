@@ -63,6 +63,10 @@ pub fn parse_entry(e: &Value) -> Option<(String, NaiveDateTime)> {
 pub struct Countdown;
 
 impl DeskWidget for Countdown {
+    fn needs_setup(&self) -> bool {
+        true
+    }
+
     fn ui(&self, ui: &mut Ui, data: &mut Value) -> WidgetOutput {
         let sc = text_scale(data);
         let with_hours = data.get("hours").and_then(|v| v.as_bool()).unwrap_or(false);

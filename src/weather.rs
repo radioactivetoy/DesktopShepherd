@@ -281,6 +281,10 @@ fn places(data: &mut Value) -> Vec<(String, f64, f64)> {
 pub struct Weather;
 
 impl DeskWidget for Weather {
+    fn needs_setup(&self) -> bool {
+        true
+    }
+
     fn ui(&self, ui: &mut Ui, data: &mut Value) -> WidgetOutput {
         let sc = crate::widgets::text_scale(data);
         let bar_col = crate::widgets::widget_accent(data, Color32::from_rgb(255, 196, 90));

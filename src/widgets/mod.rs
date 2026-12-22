@@ -48,6 +48,11 @@ pub struct WidgetOutput {
 
 pub trait DeskWidget {
     fn ui(&self, ui: &mut Ui, data: &mut Value) -> WidgetOutput;
+    /// A new one is empty until something is chosen in its settings (a place, a link, a picture…):
+    /// they open straight away.
+    fn needs_setup(&self) -> bool {
+        false
+    }
     /// Whether the widget has options for the settings window (Personalize > Widget settings).
     fn has_settings(&self) -> bool {
         false

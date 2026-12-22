@@ -185,6 +185,12 @@ impl DeskApp {
                 ..Fence::default()
             });
             self.mark_dirty();
+            // One that shows nothing yet opens its Widget settings.
+            if (k.make)().needs_setup() {
+                self.personalize = Some(id);
+                self.personalize_tab = personalize::PTab::Widget;
+                self.focus_personalize = true;
+            }
         }
     }
 
