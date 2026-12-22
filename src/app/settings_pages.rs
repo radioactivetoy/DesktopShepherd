@@ -106,10 +106,14 @@ impl DeskApp {
                 ui.add_space(10.0);
                 ui_kit::search_box(ui);
                 ui.add_space(8.0);
-                let items = PAGES.map(|p| Some((p, t(page_name(p)))));
-                if nav_list(ui, &items, &mut self.page) {
-                    // Choosing a page leaves the search.
-                    ctx.data_mut(|d| d.insert_temp(egui::Id::new("settings-search"), String::new()));
+                let items = PAGES.map(|p| Some((Some(p), t(page_name(p)))));
+                // While searching no page is marked, and a click on any of them leaves the search.
+                let mut chosen = ui_kit::query(ctx).is_empty().then_some(self.page);
+                if nav_list(ui, &items, &mut chosen) {
+                    if let Some(p) = chosen {
+                        self.page = p;
+                        ui_kit::clear_query(ctx);
+                    }
                 }
                 ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                     let counts = tf("Boxes: {} · Items: {}", &[&self.layout.fences.len(), &self.items.len()]);
@@ -117,19 +121,9 @@ impl DeskApp {
                 });
             });
             egui::CentralPanel::default().frame(egui::Frame::new().fill(crate::theme::deep()).inner_margin(egui::Margin { left: 24, right: 24, top: 14, bottom: 10 })).show(ctx, |ui| {
-                let searching = !ui_kit::query(ctx).is_empty();
-                if searching {
-                    ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                        ui_kit::page_title(ui, t("Search results"));
-                        for page in PAGES {
-                            if !matches!(page, Page::Boxes | Page::Rules) {
-                                self.page_settings(ui, page);
-                            }
-                        }
-                        self.broken_shortcuts_section(ui);
-                        ui.add_space(10.0);
-                        ui.label(egui::RichText::new(t("The search looks through the settings pages, not the boxes, layout or sorting rules.")).size(12.0).color(crate::theme::faint()));
-                    });
+                let query = ui_kit::query(ctx);
+                if !query.is_empty() {
+                    self.search_results(ui, &query);
                     return;
                 }
                 let page = self.page;
@@ -137,6 +131,7 @@ impl DeskApp {
                     // Its list scrolls on its own, under the buttons.
                     ui_kit::page_title(ui, t(page_name(page)));
                     self.page_boxes(ui);
+                    ui_kit::jump_to(ctx, None);
                     return;
                 }
                 // Longer than the window: scroll. Each page remembers its own place.
@@ -150,8 +145,47 @@ impl DeskApp {
                         self.broken_shortcuts_section(ui);
                     }
                 });
+                // A search result's line that this page doesn't have now is not waited for.
+                ui_kit::jump_to(ctx, None);
             });
         }
+    }
+
+    /// "Find a setting": the matching lines of every page; a click goes there.
+    fn search_results(&mut self, ui: &mut egui::Ui, query: &str) {
+        ScrollArea::vertical().id_salt("settings-results").auto_shrink([false, false]).show(ui, |ui| {
+            ui_kit::page_title(ui, &tf("Results for “{}”", &[&query]));
+            // Matched again only when the text or the language changes.
+            let id = egui::Id::new("settings-found");
+            let key = (query.to_string(), crate::i18n::lang() as u8);
+            let found = match ui.data(|d| d.get_temp::<((String, u8), Vec<usize>)>(id)) {
+                Some((k, f)) if k == key => f,
+                _ => {
+                    let f = settings_find::find(query, crate::store::is_packaged());
+                    ui.data_mut(|d| d.insert_temp(id, (key, f.clone())));
+                    f
+                }
+            };
+            if found.is_empty() {
+                ui.label(egui::RichText::new(t("Nothing found")).color(crate::theme::soft()));
+                return;
+            }
+            let mut picked = None;
+            ui_kit::section(ui, |ui| {
+                for e in found.iter().filter_map(|i| settings_find::ENTRIES.get(*i)) {
+                    if ui_kit::result_row(ui, e.shown_title(), t(page_name(e.page))) {
+                        picked = Some(e);
+                    }
+                }
+            });
+            ui.label(egui::RichText::new(t("Click a result to go to its page. Accents and capitals don't matter.")).size(12.0).color(crate::theme::faint()));
+            if let Some(e) = picked {
+                self.page = e.page;
+                ui_kit::clear_query(ui.ctx());
+                ui_kit::jump_to(ui.ctx(), Some(t(e.title)));
+                ui.ctx().request_repaint(); // draw that page now
+            }
+        });
     }
 
     pub(super) fn page_boxes(&mut self, ui: &mut egui::Ui) {
@@ -911,7 +945,7 @@ fn settings_appearance(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: 
     use ui_kit::*;
     let mut dirty = false;
     let label = |text: &'static str| t(text).trim_end_matches(':');
-    if shown(ui.ctx(), &[t("Menus and settings"), t("Like Windows"), t("Dark"), t("Light")]) {
+    {
         group_heading(ui, t("Menus and settings"));
         let mut idx = (s.theme as usize).min(2);
         if picture_cards(ui, &[t("Like Windows"), t("Dark"), t("Light")], &mut idx, paint_theme_picture) {
@@ -921,7 +955,7 @@ fn settings_appearance(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: 
         ui.add_space(6.0);
     }
     // Ready-made looks for boxes: pick one, make it the look new boxes start with, or give it to every box.
-    if query(ui.ctx()).is_empty() {
+    {
         group_heading(ui, t("Looks for boxes"));
         note(ui, t("Pick a look to make it the default for new boxes, or give it to every box. A single box is changed in its own Personalize window."), false);
         ui.add_space(4.0);
@@ -1179,7 +1213,6 @@ fn settings_backup(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &Set
         out.delete_snapshot = delete;
     }
     group_heading(ui, t("File and OneDrive"));
-    search_group(ui, t("Sync"));
     section(ui, |ui| {
         if view.persist {
             row(ui, Some('\u{E8A5}'), t("Layout file"), Some(t("Move your boxes to another PC")), |ui| {
@@ -1206,7 +1239,6 @@ fn settings_backup(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &Set
             }
         }
     });
-    search_group(ui, "");
     out.restore = restore;
     out.dirty |= dirty;
 }

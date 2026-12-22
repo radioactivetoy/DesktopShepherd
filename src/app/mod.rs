@@ -36,6 +36,7 @@ mod file_actions;
 mod personalize;
 mod rename;
 mod search_ui;
+mod settings_find;
 mod settings_pages;
 mod style;
 mod toasts;
@@ -92,6 +93,8 @@ use fence_logic::{drop_items_decision, typed_command, DropDecision, TypedCmd};
 use rename::{rename_in_place, RenameState};
 use search_ui::{recent_widget, search_widget, SearchCache, SearchState};
 use settings_pages::rules_editor;
+#[cfg(test)]
+pub(crate) use settings_find::search_keys;
 
 const SAVE_DELAY: Duration = Duration::from_millis(1500);
 /// After a save that failed (disk full, file held by another program), the next try.

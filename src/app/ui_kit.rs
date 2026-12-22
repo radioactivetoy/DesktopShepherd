@@ -1,16 +1,40 @@
 //! Building blocks of the Settings window: a big page title, small section headings, one rounded
 //! card per setting (icon, name, small hint, the control at the right), real on/off switches,
-//! drop-down rows, theme cards and the "Find a setting" search. Drawing only: nothing here starts
+//! drop-down rows, theme cards and the "Find a setting" box. Drawing only: nothing here starts
 //! a thread or asks for repaints (the switch animates for 0.12 s, then rests).
 
 use super::*;
 
 const SEARCH_KEY: &str = "settings-search";
-const GROUP_KEY: &str = "settings-group";
+/// The line a clicked search result wants in view (see `jump_to`).
+const JUMP_KEY: &str = "settings-jump";
 
-/// What is typed in the "Find a setting" box (lower case, trimmed; empty = not searching).
+/// What is typed in the "Find a setting" box (trimmed; empty = not searching).
 pub(super) fn query(ctx: &egui::Context) -> String {
-    ctx.data(|d| d.get_temp::<String>(egui::Id::new(SEARCH_KEY))).unwrap_or_default().trim().to_lowercase()
+    ctx.data(|d| d.get_temp::<String>(egui::Id::new(SEARCH_KEY))).unwrap_or_default().trim().to_string()
+}
+
+/// Leaves the search.
+pub(super) fn clear_query(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::new(SEARCH_KEY), String::new()));
+}
+
+/// Asks the page about to be drawn to scroll to the line (or heading) called `title`; None
+/// forgets an earlier wish.
+pub(super) fn jump_to(ctx: &egui::Context, title: Option<&str>) {
+    let id = egui::Id::new(JUMP_KEY);
+    ctx.data_mut(|d| match title {
+        Some(t) => d.insert_temp(id, t.trim_end_matches([':', ' ']).to_string()),
+        None => d.remove::<String>(id),
+    });
+}
+
+fn jump_here(ui: &mut egui::Ui, title: &str, rect: Rect) {
+    let wanted = ui.data(|d| d.get_temp::<String>(egui::Id::new(JUMP_KEY)));
+    if wanted.is_some_and(|w| w == title.trim_end_matches([':', ' '])) {
+        ui.scroll_to_rect(rect, Some(egui::Align::Center));
+        jump_to(ui.ctx(), None);
+    }
 }
 
 /// The search box at the top of the side list.
@@ -24,13 +48,6 @@ pub(super) fn search_box(ui: &mut egui::Ui) {
     }
 }
 
-/// Whether a setting with these texts is shown now (always, unless a search is typed).
-pub(super) fn shown(ctx: &egui::Context, texts: &[&str]) -> bool {
-    let q = query(ctx);
-    let group = ctx.data(|d| d.get_temp::<String>(egui::Id::new(GROUP_KEY))).unwrap_or_default();
-    q.is_empty() || texts.iter().chain([&group.as_str()]).any(|t| t.to_lowercase().contains(&q))
-}
-
 /// The big title of a page.
 pub(super) fn page_title(ui: &mut egui::Ui, text: &str) {
     ui.add_space(2.0);
@@ -38,34 +55,26 @@ pub(super) fn page_title(ui: &mut egui::Ui, text: &str) {
     ui.add_space(8.0);
 }
 
-/// A short bold heading above a group of cards (hidden while searching).
+/// A short bold heading above a group of cards.
 pub(super) fn group_heading(ui: &mut egui::Ui, text: &str) {
-    if !query(ui.ctx()).is_empty() {
-        return;
-    }
     ui.add_space(12.0);
-    ui.label(egui::RichText::new(text).size(15.0).strong().color(crate::theme::strong()));
+    let r = ui.label(egui::RichText::new(text).size(15.0).strong().color(crate::theme::strong()));
+    jump_here(ui, text, r.rect);
     ui.add_space(5.0);
 }
 
-/// Names the group whose lines follow, so a search for the group ("sync") finds them; "" ends it.
-pub(super) fn search_group(ui: &egui::Ui, name: &str) {
-    ui.data_mut(|d| d.insert_temp(egui::Id::new(GROUP_KEY), name.to_string()));
-}
-
 /// A line that belongs to the one above (its value, such as the gap or grid size): no divider in
-/// between, so it reads as part of it. While searching it is an ordinary line.
+/// between, so it reads as part of it.
 pub(super) fn detail_row(ui: &mut egui::Ui, title: &str, control: impl FnOnce(&mut egui::Ui)) {
     let id = egui::Id::new("kit-detail");
-    let plain = query(ui.ctx()).is_empty(); // read first: asking inside data_mut would deadlock
-    ui.data_mut(|d| d.insert_temp(id, plain));
+    ui.data_mut(|d| d.insert_temp(id, true));
     row(ui, None, title, None, control);
     ui.data_mut(|d| d.remove::<bool>(id));
 }
 
 /// A card (a group of settings). Inside it every `row`, `toggle_row`, `choice_row`, `radio_row` and
 /// `note` is one line of the same card, separated by thin dividers; a card with nothing to show
-/// (the search hides every line) is not drawn at all. A row used outside a card makes its own.
+/// is not drawn at all. A row used outside a card makes its own.
 pub(super) fn section(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     let id = egui::Id::new("kit-lines");
     if ui.data(|d| d.get_temp::<usize>(id)).is_some() {
@@ -102,13 +111,10 @@ const TEXT_X: f32 = 40.0;
 /// One width for every drop-down of the settings.
 pub(super) const COMBO_W: f32 = 260.0;
 
-/// One line of a card. `title` and `hint` are the texts (the search looks at them), `glyph` a
+/// One line of a card. `title` and `hint` are the texts, `glyph` a
 /// Segoe Fluent icon character (none: the text is simply indented, for a detail of the line
 /// above). `control` is drawn at the right edge, centred. Everything is centred on the line.
 pub(super) fn row(ui: &mut egui::Ui, glyph: Option<char>, title: &str, hint: Option<&str>, control: impl FnOnce(&mut egui::Ui)) {
-    if !shown(ui.ctx(), &[title, hint.unwrap_or("")]) {
-        return;
-    }
     if !in_section(ui) {
         section(ui, |ui| row(ui, glyph, title, hint, control));
         return;
@@ -123,6 +129,7 @@ pub(super) fn row(ui: &mut egui::Ui, glyph: Option<char>, title: &str, hint: Opt
     let detail = ui.data(|d| d.get_temp::<bool>(egui::Id::new("kit-detail"))).unwrap_or(false);
     let height = block.max(24.0) + if detail { 14.0 } else { 20.0 };
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, height), Sense::hover());
+    jump_here(ui, title, rect);
     if before > 0 && !detail {
         painter.hline(rect.x_range(), rect.top(), egui::Stroke::new(1.0_f32, crate::theme::line()));
     }
@@ -141,12 +148,9 @@ pub(super) fn row(ui: &mut egui::Ui, glyph: Option<char>, title: &str, hint: Opt
     control(&mut child);
 }
 
-/// A small note (hidden while searching). Inside a card it is a quiet line under the row above,
+/// A small note. Inside a card it is a quiet line under the row above,
 /// lined up with the texts; outside, a plain label.
 pub(super) fn note(ui: &mut egui::Ui, text: &str, warn: bool) {
-    if !query(ui.ctx()).is_empty() {
-        return;
-    }
     let c = if warn { crate::theme::warn() } else { crate::theme::faint() };
     if !in_section(ui) {
         ui.label(egui::RichText::new(text).size(12.0).color(c));
@@ -157,6 +161,39 @@ pub(super) fn note(ui: &mut egui::Ui, text: &str, warn: bool) {
     let g = ui.painter().layout(text.to_owned(), FontId::proportional(12.0), c, (w - TEXT_X).max(60.0));
     let (rect, _) = ui.allocate_exact_size(Vec2::new(w, g.size().y + if before == 0 { 20.0 } else { 12.0 }), Sense::hover());
     ui.painter().galley(Pos2::new(rect.left() + TEXT_X, rect.center().y - g.size().y / 2.0 + if before == 0 { 0.0 } else { -2.0 }), g, c);
+}
+
+/// One result of "Find a setting": the line's name and, below, the page it is on. Returns true
+/// when clicked.
+pub(super) fn result_row(ui: &mut egui::Ui, title: &str, page: &str) -> bool {
+    let before = count_line(ui);
+    let w = ui.available_width();
+    let painter = ui.painter().clone();
+    let tg = painter.layout(title.to_owned(), FontId::proportional(14.5), crate::theme::text(), (w - 16.0).max(60.0));
+    let pg = painter.layout(format!("{page} ›"), FontId::proportional(12.0), accent_text(), (w - 16.0).max(60.0));
+    let block = tg.size().y + 3.0 + pg.size().y;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, block + 18.0), Sense::click());
+    if resp.hovered() {
+        painter.rect_filled(rect, egui::CornerRadius::same(5), crate::theme::hover());
+    }
+    if before > 0 {
+        painter.hline(rect.x_range(), rect.top(), egui::Stroke::new(1.0_f32, crate::theme::line()));
+    }
+    let top = rect.center().y - block / 2.0;
+    let title_h = tg.size().y;
+    painter.galley(Pos2::new(rect.left() + 8.0, top), tg, crate::theme::text());
+    painter.galley(Pos2::new(rect.left() + 8.0, top + title_h + 3.0), pg, accent_text());
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+/// The accent colour, dark enough to read as text on a light card.
+fn accent_text() -> Color32 {
+    let a = accent();
+    if crate::theme::is_light() {
+        Color32::from_rgb((a.r() as f32 * 0.55) as u8, (a.g() as f32 * 0.55) as u8, (a.b() as f32 * 0.55) as u8)
+    } else {
+        a
+    }
 }
 
 fn card_frame() -> egui::Frame {

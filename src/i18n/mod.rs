@@ -341,6 +341,7 @@ mod tests {
     fn listed_names_are_translated() {
         let mut names: Vec<&str> = crate::widgets::REGISTRY.iter().map(|k| k.label).collect();
         names.extend(crate::app::colour_names());
+        names.extend(crate::app::search_keys());
         names.extend(crate::model::BUILTIN_LOOK_NAMES);
         names.extend(crate::widgets::computer_line_labels());
         names.extend(crate::settings_links::LINKS.iter().map(|l| l.0));
