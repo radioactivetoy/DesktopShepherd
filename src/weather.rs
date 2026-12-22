@@ -303,13 +303,15 @@ impl DeskWidget for Weather {
         }
         // Several places: dots at the bottom switch between them.
         let sid = ui.make_persistent_id("weather-place");
-        let mut idx: usize = ui.ctx().data(|d| d.get_temp(sid)).unwrap_or(0).min(list.len() - 1);
+        // (Remembered by where it is, not by its number, so it stays when the list is reordered.)
+        let shown: Option<(f64, f64)> = ui.ctx().data(|d| d.get_temp(sid));
+        let mut idx = shown.and_then(|s| list.iter().position(|p| (p.1, p.2) == s)).unwrap_or(0);
         if list.len() > 1 {
             let full = ui.max_rect();
             let names: Vec<String> = list.iter().map(|(n, _, _)| n.clone()).collect();
             if let Some(i) = crate::widgets::page_dots(ui, full.center().x, full.max.y - 6.0, idx, &names, ui.id().with("weather-dot")) {
                 idx = i;
-                ui.ctx().data_mut(|d| d.insert_temp(sid, i));
+                ui.ctx().data_mut(|d| d.insert_temp(sid, (list[i].1, list[i].2)));
                 ui.ctx().request_repaint();
             }
         }
@@ -553,14 +555,14 @@ impl DeskWidget for Weather {
         ui.label(egui::RichText::new(t("Places")).strong());
         let list = places(data);
         let mut remove = None;
-        for (i, (name, _, _)) in list.iter().enumerate() {
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new(name).size(14.0));
-                if ui.small_button(t("Remove")).clicked() {
-                    remove = Some(i);
-                }
-            });
-        }
+        let id = ui.make_persistent_id("weather-places");
+        let moved = crate::reorder::rows(ui, id, list.len(), |ui, i| {
+            ui.label(egui::RichText::new(&list[i].0).size(14.0));
+            if ui.small_button(t("Remove")).clicked() {
+                remove = Some(i);
+            }
+        });
+        changed |= crate::reorder::apply(data, "places", moved);
         if let Some(i) = remove {
             if let Some(a) = data["places"].as_array_mut() {
                 if i < a.len() {

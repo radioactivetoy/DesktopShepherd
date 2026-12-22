@@ -338,35 +338,38 @@ impl DeskWidget for Links {
         let mut remove: Option<usize> = None;
         let mut swap: Option<(usize, usize)> = None;
         let n = data["items"].as_array().map(|a| a.len()).unwrap_or(0);
+        let list_id = ui.make_persistent_id("links-list");
         if let Some(arr) = data.get_mut("items").and_then(|v| v.as_array_mut()) {
-            for (i, e) in arr.iter_mut().enumerate() {
+            let moved = crate::reorder::rows(ui, list_id, arr.len(), |ui, i| {
+                let e = &mut arr[i];
                 let mut name = e["name"].as_str().unwrap_or("").to_string();
                 let mut url = e["url"].as_str().unwrap_or("").to_string();
                 let valid = url.trim().is_empty() || normalize_url(&url).is_some();
                 let mut edited = false;
-                ui.horizontal(|ui| {
-                    edited |= ui.add(egui::TextEdit::singleline(&mut name).hint_text(t("Name")).desired_width(110.0)).changed();
-                    let mut field = egui::TextEdit::singleline(&mut url).hint_text("example.com").desired_width(180.0);
-                    if !valid {
-                        field = field.text_color(Color32::from_rgb(235, 110, 90));
-                    }
-                    edited |= ui.add(field).changed();
-                    if ui.add_enabled(i > 0, egui::Button::new("↑").small()).clicked() {
-                        swap = Some((i, i - 1));
-                    }
-                    if ui.add_enabled(i + 1 < n, egui::Button::new("↓").small()).clicked() {
-                        swap = Some((i, i + 1));
-                    }
-                    if ui.small_button(t("Remove")).clicked() {
-                        remove = Some(i);
-                    }
-                });
+                edited |= ui.add(egui::TextEdit::singleline(&mut name).hint_text(t("Name")).desired_width(110.0)).changed();
+                let mut field = egui::TextEdit::singleline(&mut url).hint_text("example.com").desired_width(180.0);
+                if !valid {
+                    field = field.text_color(Color32::from_rgb(235, 110, 90));
+                }
+                edited |= ui.add(field).changed();
+                if ui.add_enabled(i > 0, egui::Button::new("↑").small()).clicked() {
+                    swap = Some((i, i - 1));
+                }
+                if ui.add_enabled(i + 1 < n, egui::Button::new("↓").small()).clicked() {
+                    swap = Some((i, i + 1));
+                }
+                if ui.small_button(t("Remove")).clicked() {
+                    remove = Some(i);
+                }
                 if edited {
                     name.truncate(name.char_indices().nth(40).map(|x| x.0).unwrap_or(name.len()));
                     url.truncate(url.char_indices().nth(500).map(|x| x.0).unwrap_or(url.len()));
                     *e = json!({ "name": name, "url": url });
                     changed = true;
                 }
+            });
+            if let Some((from, to)) = moved {
+                changed |= crate::model::move_item(arr, from, to);
             }
             if let Some((a, b)) = swap {
                 if a < arr.len() && b < arr.len() {

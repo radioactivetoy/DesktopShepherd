@@ -5,6 +5,7 @@ mod agenda;
 mod countdown;
 mod recent;
 mod regional;
+mod reorder;
 mod quotes;
 mod audio;
 mod apps;

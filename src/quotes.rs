@@ -309,14 +309,16 @@ impl DeskWidget for Quotes {
         changed |= look_settings(ui, data, false);
         ui.label(egui::RichText::new(t("Symbols (stocks like MSFT or SAN.MC, currencies like EURUSD=X, indexes like ^GSPC)")).strong());
         let mut remove: Option<usize> = None;
-        for (i, (sym, name)) in symbols_of(data).iter().enumerate() {
-            ui.horizontal(|ui| {
-                if ui.small_button(t("Remove")).clicked() {
-                    remove = Some(i);
-                }
-                ui.label(if name.is_empty() { sym.clone() } else { format!("{name}  ({sym})") });
-            });
-        }
+        let syms = symbols_of(data);
+        let list_id = ui.make_persistent_id("quotes-symbols");
+        let moved = crate::reorder::rows(ui, list_id, syms.len(), |ui, i| {
+            let (sym, name) = &syms[i];
+            if ui.small_button(t("Remove")).clicked() {
+                remove = Some(i);
+            }
+            ui.label(if name.is_empty() { sym.clone() } else { format!("{name}  ({sym})") });
+        });
+        changed |= crate::reorder::apply(data, "symbols", moved);
         if let Some(i) = remove {
             if let Some(arr) = data.get_mut("symbols").and_then(|v| v.as_array_mut()) {
                 if i < arr.len() {

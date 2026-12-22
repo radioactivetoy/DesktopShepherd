@@ -1315,9 +1315,6 @@ fn settings_backup(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &Set
     out.dirty |= dirty;
 }
 
-/// Drag payload of one tab-rule row (which rule, and which editor it belongs to).
-struct RuleDrag(usize, egui::Id);
-
 /// One height for every control of a rule: fields, numbers, drop-downs and buttons.
 fn same_height(ui: &mut egui::Ui) {
     ui.spacing_mut().interact_size.y = 26.0;
@@ -1518,17 +1515,7 @@ pub(super) fn rules_editor(ui: &mut egui::Ui, name: &str, rules: &mut Vec<crate:
         ui.painter().rect_filled(line, egui::CornerRadius::same(7), fill);
         let handle = egui::Rect::from_min_size(line.min + egui::vec2(4.0, 4.0), egui::vec2(18.0, 26.0));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(handle));
-        child
-            .dnd_drag_source(editor_id.with(i), RuleDrag(i, editor_id), |ui| {
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(18.0, 26.0), egui::Sense::hover());
-                let c = crate::theme::soft();
-                for k in 0..3 {
-                    let y = rect.center().y + (k as f32 - 1.0) * 4.0;
-                    ui.painter().line_segment([egui::pos2(rect.left() + 3.0, y), egui::pos2(rect.right() - 3.0, y)], egui::Stroke::new(1.5_f32, c));
-                }
-            })
-            .response
-            .on_hover_text(t("Drag to change the order"));
+        crate::reorder::handle(&mut child, editor_id, i, 26.0);
         // Up, down and remove at the right, then the live count.
         let right = egui::Rect::from_min_max(egui::pos2(line.center().x, line.top()), line.right_bottom() - egui::vec2(4.0, 0.0));
         let mut buttons = ui.new_child(egui::UiBuilder::new().max_rect(right).layout(egui::Layout::right_to_left(egui::Align::Center)));
@@ -1600,22 +1587,7 @@ pub(super) fn rules_editor(ui: &mut egui::Ui, name: &str, rules: &mut Vec<crate:
         ui.add_space(2.0);
     }
     // Drag and drop: where would the rule go, show a line there, move it on release.
-    let ctx = ui.ctx().clone();
-    if let (Some(p), Some(pos)) = (egui::DragAndDrop::payload::<RuleDrag>(&ctx), ctx.pointer_interact_pos()) {
-        if p.1 == editor_id && !rects.is_empty() {
-            let area = rects.iter().skip(1).fold(rects[0], |a, r| a.union(*r)).expand2(egui::vec2(60.0, 24.0));
-            if area.contains(pos) {
-                let at = rects.iter().filter(|r| r.center().y < pos.y).count();
-                let (x0, x1) = (rects[0].left(), rects[0].right().max(rects[rects.len() - 1].right()));
-                let y = if at < rects.len() { rects[at].top() - 3.0 } else { rects[rects.len() - 1].bottom() + 3.0 };
-                ui.painter().line_segment([egui::pos2(x0, y), egui::pos2(x1, y)], egui::Stroke::new(2.0_f32, ui.visuals().selection.stroke.color));
-                if ctx.input(|i| i.pointer.any_released()) {
-                    moved = Some((p.0, if at > p.0 { at - 1 } else { at }));
-                    egui::DragAndDrop::clear_payload(&ctx);
-                }
-            }
-        }
-    }
+    moved = crate::reorder::drop_at(ui, editor_id, &rects).or(moved);
     if let Some((from, to)) = moved {
         if crate::model::move_item(rules, from, to) {
             open = open.map(|o| index_after_move(o, from, to));

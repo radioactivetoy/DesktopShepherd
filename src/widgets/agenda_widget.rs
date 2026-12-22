@@ -55,7 +55,8 @@ impl DeskWidget for Agenda {
         let view = data.get("view").and_then(|v| v.as_u64()).unwrap_or(2).min(2) as usize;
         let full = ui.max_rect();
         let content = egui::Rect::from_min_max(full.min, Pos2::new(full.max.x, full.max.y - 16.0));
-        let did = ui.make_persistent_id("agenda-details");
+        // (The details hold calendar numbers: a changed or reordered list of links starts afresh.)
+        let did = ui.make_persistent_id(("agenda-details", &urls));
         let details: Option<AgendaDetails> = ui.ctx().data(|d| d.get_temp(did));
         let mut open: Option<AgendaDetails> = None;
         let mut close_details = false;
@@ -119,20 +120,21 @@ fn agenda_edit(ui: &mut Ui, data: &mut Value, urls: &[String], cals: &[crate::ag
     egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
             ui.label(egui::RichText::new(t("Calendar links (iCal / .ics)")).strong());
             let mut remove = None;
-            for (i, u) in urls.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 16.0), Sense::hover());
-                    ui.painter().circle_filled(r.center(), 3.5, CAL_COLORS[i % CAL_COLORS.len()]);
-                    let name = cals.get(i).and_then(|c| c.name.clone()).unwrap_or_else(|| {
-                        // The server name is enough to tell links apart (the rest is a secret).
-                        u.split("://").nth(1).and_then(|r| r.split('/').next()).unwrap_or(u).to_string()
-                    });
-                    ui.add(egui::Label::new(name).truncate()).on_hover_text(t("The full link stays on this PC only: in your layout file and its backups."));
-                    if ui.small_button(t("Remove")).clicked() {
-                        remove = Some(i);
-                    }
+            let id = ui.make_persistent_id("agenda-links");
+            let moved = crate::reorder::rows(ui, id, urls.len(), |ui, i| {
+                let u = &urls[i];
+                let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 16.0), Sense::hover());
+                ui.painter().circle_filled(r.center(), 3.5, CAL_COLORS[i % CAL_COLORS.len()]);
+                let name = cals.get(i).and_then(|c| c.name.clone()).unwrap_or_else(|| {
+                    // The server name is enough to tell links apart (the rest is a secret).
+                    u.split("://").nth(1).and_then(|r| r.split('/').next()).unwrap_or(u).to_string()
                 });
-            }
+                ui.add(egui::Label::new(name).truncate()).on_hover_text(t("The full link stays on this PC only: in your layout file and its backups."));
+                if ui.small_button(t("Remove")).clicked() {
+                    remove = Some(i);
+                }
+            });
+            out.changed |= crate::reorder::apply(data, "urls", moved);
             if let Some(i) = remove {
                 if let Some(a) = data.get_mut("urls").and_then(|v| v.as_array_mut()) {
                     if i < a.len() {

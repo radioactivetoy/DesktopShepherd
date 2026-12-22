@@ -306,19 +306,21 @@ impl DeskWidget for Clock {
         ui.add_space(6.0);
         ui.label(egui::RichText::new(t("Other time zones")).strong());
         let mut remove: Option<usize> = None;
+        let mut moved = None;
         if let Some(arr) = data.get("zones").and_then(|z| z.as_array()) {
-            for (i, z) in arr.iter().enumerate() {
+            let list_id = ui.make_persistent_id("clock-zones");
+            moved = crate::reorder::rows(ui, list_id, arr.len(), |ui, i| {
+                let z = &arr[i];
                 let id = z.get("id").and_then(|v| v.as_str()).unwrap_or("");
                 let label = z.get("label").and_then(|v| v.as_str()).unwrap_or("").trim();
                 let shown = tz::list().iter().find(|x| x.key == id).map(|x| x.display.clone()).unwrap_or_else(|| id.to_string());
-                ui.horizontal(|ui| {
-                    if ui.small_button(t("Remove")).clicked() {
-                        remove = Some(i);
-                    }
-                    ui.label(if label.is_empty() { shown } else { format!("{label}  ({shown})") });
-                });
-            }
+                if ui.small_button(t("Remove")).clicked() {
+                    remove = Some(i);
+                }
+                ui.label(if label.is_empty() { shown } else { format!("{label}  ({shown})") });
+            });
         }
+        changed |= crate::reorder::apply(data, "zones", moved);
         if let Some(i) = remove {
             if let Some(arr) = data.get_mut("zones").and_then(|z| z.as_array_mut()) {
                 if i < arr.len() {

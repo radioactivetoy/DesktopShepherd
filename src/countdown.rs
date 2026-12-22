@@ -137,32 +137,34 @@ impl DeskWidget for Countdown {
             data["items"] = json!([]);
         }
         let mut remove: Option<usize> = None;
+        let list_id = ui.make_persistent_id("countdown-dates");
+        let mut moved = None;
         if let Some(arr) = data.get_mut("items").and_then(|v| v.as_array_mut()) {
-            for (i, e) in arr.iter_mut().enumerate() {
+            moved = crate::reorder::rows(ui, list_id, arr.len(), |ui, i| {
+                let e = &mut arr[i];
                 let mut title = e.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
                 let mut date = e.get("date").and_then(|v| v.as_str()).unwrap_or("").to_string();
                 let mut time = e.get("time").and_then(|v| v.as_str()).unwrap_or("").to_string();
                 let valid = parse_entry(e).is_some();
                 let mut edited = false;
-                ui.horizontal(|ui| {
-                    edited |= ui.add(egui::TextEdit::singleline(&mut title).hint_text(t("Title")).desired_width(150.0)).changed();
-                    let mut field = egui::TextEdit::singleline(&mut date).hint_text("2027-01-31").desired_width(90.0);
-                    if !valid {
-                        field = field.text_color(Color32::from_rgb(235, 110, 90));
-                    }
-                    edited |= ui.add(field).changed();
-                    edited |= ui.add(egui::TextEdit::singleline(&mut time).hint_text("HH:MM").desired_width(52.0)).changed();
-                    if ui.small_button(t("Remove")).clicked() {
-                        remove = Some(i);
-                    }
-                });
+                edited |= ui.add(egui::TextEdit::singleline(&mut title).hint_text(t("Title")).desired_width(150.0)).changed();
+                let mut field = egui::TextEdit::singleline(&mut date).hint_text("2027-01-31").desired_width(90.0);
+                if !valid {
+                    field = field.text_color(Color32::from_rgb(235, 110, 90));
+                }
+                edited |= ui.add(field).changed();
+                edited |= ui.add(egui::TextEdit::singleline(&mut time).hint_text("HH:MM").desired_width(52.0)).changed();
+                if ui.small_button(t("Remove")).clicked() {
+                    remove = Some(i);
+                }
                 if edited {
                     title.truncate(title.char_indices().nth(40).map(|x| x.0).unwrap_or(title.len()));
                     *e = json!({ "title": title, "date": date, "time": time });
                     changed = true;
                 }
-            }
+            });
         }
+        changed |= crate::reorder::apply(data, "items", moved);
         if let Some(i) = remove {
             if let Some(arr) = data.get_mut("items").and_then(|v| v.as_array_mut()) {
                 if i < arr.len() {
