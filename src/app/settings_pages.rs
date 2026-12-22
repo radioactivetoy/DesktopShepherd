@@ -43,7 +43,9 @@ impl DeskApp {
                 if pctx.input(|i| i.viewport().close_requested()) {
                     close = true;
                 }
+                crate::runloop::capture_frame_begin();
                 self.manager_contents(pctx);
+                crate::runloop::capture_frame_end();
             });
             if std::mem::take(&mut self.focus_settings) {
                 hosts.apply(SETTINGS_PANEL, &ViewportCommand::Focus);
@@ -540,6 +542,7 @@ impl DeskApp {
                 hotkey_ok: self.hotkey_ok,
                 hide_hotkey_ok: self.hide_hotkey_ok,
                 reveal_hotkey_ok: self.reveal_hotkey_ok,
+                box_keys: self.layout.fences.iter().filter(|f| (1..=9).contains(&f.hotkey)).map(|f| (if f.name.trim().is_empty() { t("(no name)").to_string() } else { f.name.clone() }, f.hotkey)).collect(),
                 persist: self.persist,
                 monitors: &self.monitors,
                 fence_monitors: self.layout.fences.iter().map(|f| (f.monitor_role, f.monitor_name.as_str())).collect(),
@@ -639,6 +642,8 @@ struct SettingsView<'a> {
     hotkey_ok: bool,
     hide_hotkey_ok: bool,
     reveal_hotkey_ok: bool,
+    /// Boxes with their own shortcut: (name, number; Ctrl+Alt+F<number + 1>).
+    box_keys: Vec<(String, u8)>,
     persist: bool,
     monitors: &'a [desktop::Monitor],
     /// (monitor_role, monitor_name) of every box, to count the boxes on each monitor.
@@ -942,26 +947,14 @@ fn settings_desktop(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &Se
     dirty |= toggle_row(ui, Some('\u{E713}'), t("Quick search also finds Windows settings"), None, &mut s.search_settings);
     #[cfg(windows)]
     {
-        let names: Vec<&str> = crate::runloop::SEARCH_HOTKEYS.iter().map(|(l, _, _)| t(l)).collect();
-        let warn = t("That shortcut is already used by another program: pick another one.");
-        dirty |= choice_row(ui, Some('\u{E765}'), label("Quick search shortcut:"), None, &names, &mut s.search_hotkey);
-        if !view.hotkey_ok {
-            note(ui, warn, true);
-        }
-        dirty |= choice_row(ui, Some('\u{E765}'), label("Hide / show all boxes:"), None, &names, &mut s.hide_hotkey);
-        if !view.hide_hotkey_ok {
-            note(ui, warn, true);
-        }
-        dirty |= choice_row(ui, Some('\u{E7B3}'), label("Quick reveal (boxes above the windows for a moment):"), None, &names, &mut s.reveal_hotkey);
-        if !view.reveal_hotkey_ok {
-            note(ui, warn, true);
-        }
+        dirty |= super::shortcuts_ui::shortcut_rows(ui, s, [view.hotkey_ok, view.hide_hotkey_ok, view.reveal_hotkey_ok]);
         let typing = [t("Does nothing"), t("Jumps to the icon that starts with it"), t("Starts a quick search")];
         let mut at = (s.desktop_typing as usize).min(2);
         if choice_row(ui, Some('\u{E765}'), label("Typing on the desktop:"), Some(t("Click an empty part of the desktop, then type: the same letter again goes to the next match, Enter opens it.")), &typing, &mut at) {
             s.desktop_typing = at as u8;
             dirty = true;
         }
+        super::shortcuts_ui::box_shortcut_rows(ui, &view.box_keys);
     }
     });
     out.dirty |= dirty;

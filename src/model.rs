@@ -656,6 +656,14 @@ impl Fence {
     }
 }
 
+/// A key combination: modifier bits as in `shortcuts` and a Windows virtual-key code.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KeyCombo {
+    pub mods: u32,
+    pub vk: u32,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -696,6 +704,14 @@ pub struct Settings {
     pub hide_hotkey: usize,
     /// Quick Reveal shortcut (boxes above the windows for a moment): index into `runloop::SEARCH_HOTKEYS`, 0 = off.
     pub reveal_hotkey: usize,
+    /// Shortcuts the person pressed themselves; they win over the three indexes above, which stay
+    /// valid for an older version of the program.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub search_keys: Option<KeyCombo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hide_keys: Option<KeyCombo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reveal_keys: Option<KeyCombo>,
     /// Remember box positions separately for each monitor setup (laptop alone, docked, …).
     pub per_setup: bool,
     /// With no auto-sort box, desktop items in no box (new downloads, installer shortcuts...)
@@ -776,6 +792,9 @@ impl Default for Settings {
             desktop_typing: 1,
             hide_hotkey: 5,
             reveal_hotkey: 0,
+            search_keys: None,
+            hide_keys: None,
+            reveal_keys: None,
             per_setup: false,
             default_box: None,
             hide_shortcut_ext: true,

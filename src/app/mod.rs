@@ -37,6 +37,8 @@ mod personalize;
 mod rename;
 mod search_ui;
 mod settings_pages;
+#[cfg(windows)]
+mod shortcuts_ui;
 mod style;
 mod toasts;
 mod ui_kit;
@@ -431,17 +433,17 @@ pub struct DeskApp {
     /// The icon whose Windows menu was asked for (box, path): DesktopShepherd's own menu opens for it
     /// if the menu helper does not answer.
     menu_fallback: Option<(u64, String)>,
-    /// The quick-search shortcut registered with Windows (index into SEARCH_HOTKEYS) and
+    /// The quick-search shortcut registered with Windows (modifiers and key; None = register again) and
     /// whether Windows accepted it.
-    hotkey_applied: usize,
+    hotkey_applied: Option<(u32, u32)>,
     hotkey_ok: bool,
     /// The hide/show shortcut registered (index), whether Windows accepted it, and whether the
     /// boxes are hidden right now.
-    hide_hotkey_applied: usize,
+    hide_hotkey_applied: Option<(u32, u32)>,
     hide_hotkey_ok: bool,
-    /// Quick Reveal: the shortcut registered (index) and accepted, and since when the boxes are
+    /// Quick Reveal: the shortcut registered (modifiers and key) and accepted, and since when the boxes are
     /// above the windows (None = normal).
-    reveal_hotkey_applied: usize,
+    reveal_hotkey_applied: Option<(u32, u32)>,
     reveal_hotkey_ok: bool,
     revealed: Option<Instant>,
     group_redraw_at: Option<Instant>,
@@ -800,11 +802,11 @@ impl DeskApp {
             picked_folder: Arc::new(Mutex::new(None)),
             tear: None,
             pasted: Arc::new(Mutex::new(Vec::new())),
-            hotkey_applied: usize::MAX,
+            hotkey_applied: None,
             hotkey_ok: true,
-            hide_hotkey_applied: usize::MAX,
+            hide_hotkey_applied: None,
             hide_hotkey_ok: true,
-            reveal_hotkey_applied: usize::MAX,
+            reveal_hotkey_applied: None,
             reveal_hotkey_ok: true,
             revealed: None,
             group_redraw_at: None,

@@ -29,16 +29,30 @@ impl DeskApp {
                 storage::log_line(if paused { "paused: full-screen app" } else { "resumed" });
                 crate::runloop::set_hotkeys_paused(paused);
                 if !paused {
-                    // Register everything again as configured.
-                    self.hotkey_applied = usize::MAX;
-                    self.hide_hotkey_applied = usize::MAX;
-                    self.reveal_hotkey_applied = usize::MAX;
-                    self.page_hotkeys_set = false;
-                    self.cfg_fp = None;
+                    self.register_hotkeys_again();
                     ctx.request_repaint();
                 }
             }
+            // Waiting for a new shortcut ends with the settings window; then everything is
+            // registered as configured again.
+            if crate::runloop::capturing() != 0 && !self.manager_open {
+                crate::runloop::end_capture();
+            }
+            if crate::runloop::take_register_again() {
+                self.register_hotkeys_again();
+                self.redraw_all = true; // the settings window shows whether Windows accepted them
+            }
         }
+    }
+
+    /// Every global shortcut was given back: register them all as configured on this pass.
+    fn register_hotkeys_again(&mut self) {
+        self.hotkey_applied = None;
+        self.hide_hotkey_applied = None;
+        self.reveal_hotkey_applied = None;
+        self.page_hotkeys_set = false;
+        self.box_hotkeys_applied = None;
+        self.cfg_fp = None;
     }
 
     /// Desktop reads from the background thread; true when the items changed.
@@ -377,10 +391,10 @@ impl DeskApp {
         // Hide/show all boxes (shortcut or tray).
         #[cfg(windows)]
         if self.persist {
-            let want = self.layout.settings.hide_hotkey;
-            if self.hide_hotkey_applied != want {
+            let want = crate::runloop::keys_of(self.layout.settings.hide_hotkey, self.layout.settings.hide_keys);
+            if self.hide_hotkey_applied != Some(want) {
                 self.hide_hotkey_ok = crate::runloop::set_hide_hotkey(want);
-                self.hide_hotkey_applied = want;
+                self.hide_hotkey_applied = Some(want);
             }
             if crate::runloop::take_hide_request() || std::mem::take(&mut self.ui.toggle_hidden) {
                 self.set_boxes_hidden(!self.boxes_hidden);
@@ -406,10 +420,10 @@ impl DeskApp {
         const REVEAL_SECS: u64 = 8;
         #[cfg(windows)]
         if self.persist {
-            let want = self.layout.settings.reveal_hotkey;
-            if self.reveal_hotkey_applied != want {
+            let want = crate::runloop::keys_of(self.layout.settings.reveal_hotkey, self.layout.settings.reveal_keys);
+            if self.reveal_hotkey_applied != Some(want) {
                 self.reveal_hotkey_ok = crate::runloop::set_reveal_hotkey(want);
-                self.reveal_hotkey_applied = want;
+                self.reveal_hotkey_applied = Some(want);
             }
             let pressed = crate::runloop::take_reveal_request() | std::mem::take(&mut self.ui.toggle_reveal);
             let other_window = desktop::take_other_foreground();
@@ -459,10 +473,10 @@ impl DeskApp {
         // the search window.
         #[cfg(windows)]
         if self.persist {
-            let want = self.layout.settings.search_hotkey;
-            if self.hotkey_applied != want {
+            let want = crate::runloop::keys_of(self.layout.settings.search_hotkey, self.layout.settings.search_keys);
+            if self.hotkey_applied != Some(want) {
                 self.hotkey_ok = crate::runloop::set_search_hotkey(want);
-                self.hotkey_applied = want;
+                self.hotkey_applied = Some(want);
             }
             if crate::runloop::take_search_request() {
                 if self.search.is_some() {
