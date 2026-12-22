@@ -60,13 +60,43 @@ fn shortcut_path() -> Option<PathBuf> {
     dirs::data_dir().map(|d| d.join("Microsoft\\Windows\\Start Menu\\Programs").join(format!("{APP}.lnk")))
 }
 
+/// True while a copy of the program (this name or the old DeskBoxes one) runs.
+fn is_running() -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+    let mutexes = [w!("Local\\DesktopShepherd.SingleInstance"), w!("Local\\DeskBoxes.SingleInstance")];
+    unsafe {
+        mutexes.iter().any(|m| match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, *m) {
+            Ok(h) => {
+                let _ = CloseHandle(h);
+                true
+            }
+            Err(_) => false,
+        })
+    }
+}
+
+/// Starts the installed copy.
+fn start_installed(exe: &Path, dir: &Path) -> std::io::Result<()> {
+    std::process::Command::new(exe).current_dir(dir).env("DESKTOPSHEPHERD_INSTALLED", "1").spawn().map(|_| ())
+}
+
+/// Starts the installed copy again after the setup stopped a running program and no message will
+/// say so (silent setup, or a setup that failed). Nothing when there is no copy to start.
+fn start_again(exe: &Path, dir: &Path) {
+    if exe.exists() {
+        if let Err(e) = start_installed(exe, dir) {
+            crate::storage::log_line(&format!("setup: could not start the program again: {e}"));
+        }
+    }
+}
+
 /// Asks a running copy (this name or the old DeskBoxes one) to quit cleanly and waits up to 8 s
 /// for it to be gone. Returns false if one is still running.
 fn stop_running() -> bool {
     use windows::Win32::Foundation::CloseHandle;
-    use windows::Win32::System::Threading::{OpenEventW, OpenMutexW, SetEvent, EVENT_MODIFY_STATE, SYNCHRONIZATION_SYNCHRONIZE};
+    use windows::Win32::System::Threading::{OpenEventW, SetEvent, EVENT_MODIFY_STATE};
     let events = [w!("Local\\DesktopShepherd.Quit"), w!("Local\\DeskBoxes.Quit")];
-    let mutexes = [w!("Local\\DesktopShepherd.SingleInstance"), w!("Local\\DeskBoxes.SingleInstance")];
     unsafe {
         for e in events {
             if let Ok(h) = OpenEventW(EVENT_MODIFY_STATE, false, e) {
@@ -76,14 +106,7 @@ fn stop_running() -> bool {
         }
         let start = Instant::now();
         loop {
-            let running = mutexes.iter().any(|m| match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, *m) {
-                Ok(h) => {
-                    let _ = CloseHandle(h);
-                    true
-                }
-                Err(_) => false,
-            });
-            if !running {
+            if !is_running() {
                 return true;
             }
             if start.elapsed() > Duration::from_secs(8) {
@@ -164,13 +187,21 @@ pub fn run_setup(silent: bool) -> i32 {
     if !silent && !ask(&q, MB_YESNO | MB_ICONQUESTION) {
         return 0;
     }
+    // Noted before stopping it: what was running is started again.
+    let was_running = is_running();
     if !stop_running() {
         say(silent, &tf("{} is still running and didn't close. Quit it from its tray icon, then run the setup again.", &[&APP]), MB_ICONWARNING);
         return 1;
     }
-    let Ok(me) = std::env::current_exe() else { return 1 };
-    if let Err(e) = std::fs::create_dir_all(&dir).and_then(|_| std::fs::copy(&me, &exe).map(|_| ())) {
+    let installed = std::env::current_exe().and_then(|me| {
+        std::fs::create_dir_all(&dir)?;
+        std::fs::copy(&me, &exe)
+    });
+    if let Err(e) = installed {
         say(silent, &tf("Could not copy the program to\n{}\n\n{}", &[&dir.display(), &e]), MB_ICONWARNING);
+        if was_running {
+            start_again(&exe, &dir);
+        }
         return 1;
     }
     if let Some(lnk) = shortcut_path() {
@@ -207,8 +238,12 @@ pub fn run_setup(silent: bool) -> i32 {
         }
     }
     if silent {
-        // No window and the program is not started: winget expects no UI.
+        // No window (winget expects no UI). The program is only started if it was running before
+        // (an upgrade must not leave the desktop without its boxes).
         crate::storage::log_line("setup (silent): installed");
+        if was_running {
+            start_again(&exe, &dir);
+        }
         return 0;
     }
     // Said before starting it: the starting program would close this message right away.
@@ -218,7 +253,7 @@ pub fn run_setup(silent: bool) -> i32 {
         tf("{} is installed. It starts when you press OK; its icon is in the tray (next to the clock).", &[&APP])
     };
     tell(&done, MB_ICONINFORMATION);
-    if let Err(e) = std::process::Command::new(&exe).current_dir(&dir).env("DESKTOPSHEPHERD_INSTALLED", "1").spawn() {
+    if let Err(e) = start_installed(&exe, &dir) {
         tell(&tf("{} is installed but did not start: {}", &[&APP, &e]), MB_ICONWARNING);
     }
     0
