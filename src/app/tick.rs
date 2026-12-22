@@ -636,6 +636,11 @@ impl DeskApp {
 
     /// Commands from the tray icon menu.
     pub(super) fn handle_tray_commands(&mut self) {
+        // The language may have changed (Settings, or a restored layout).
+        #[cfg(windows)]
+        if let Some(t) = self.tray.as_mut() {
+            t.follow_language();
+        }
         let cmds: Vec<TrayCmd> = self.tray_cmds.lock().map(|mut v| std::mem::take(&mut *v)).unwrap_or_default();
         for c in cmds {
             match c {
@@ -648,6 +653,7 @@ impl DeskApp {
                 TrayCmd::HideShow => self.ui.toggle_hidden = true,
                 TrayCmd::Reveal => self.ui.toggle_reveal = true,
                 TrayCmd::NextPage => self.ui.page_step += 1,
+                TrayCmd::PrevPage => self.ui.page_step -= 1,
                 TrayCmd::DrawBox => self.ui.start_draw = true,
                 TrayCmd::UndoDelete => {
                     if let Some((f, _)) = self.deleted.last() {

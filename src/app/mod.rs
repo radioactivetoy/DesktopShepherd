@@ -371,7 +371,7 @@ pub struct DeskApp {
     screenshot: bool,
     tray_cmds: Arc<Mutex<Vec<TrayCmd>>>,
     #[cfg(windows)]
-    _tray: Option<tray_icon::TrayIcon>,
+    tray: Option<style::Tray>,
     icons_hidden: bool,
     backups: Vec<PathBuf>,
     /// When the last automatic backup was made or looked at (so a save doesn't list the folder).
@@ -769,7 +769,7 @@ impl DeskApp {
             screenshot: screenshot.is_some(),
             tray_cmds,
             #[cfg(windows)]
-            _tray: tray,
+            tray,
             icons_hidden: icons_hidden_early,
             backups: storage::list_backups(),
             backup_checked: storage::last_auto_backup(),

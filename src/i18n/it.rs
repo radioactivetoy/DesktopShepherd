@@ -805,6 +805,7 @@ pub(super) static IT: &[(&str, &str)] = &[
     ("Sorting rules", "Regole di ordinamento"),
     ("Computer and sync", "Computer e sincronizzazione"),
     ("Updates and backups", "Aggiornamenti e copie"),
+    ("Previous page of boxes", "Pagina precedente di riquadri"),
     ("Boxes: {} · Items: {}", "Scatole: {} · Elementi: {}"),
     ("The search looks through the General and Appearance pages for now.", "Per ora la ricerca guarda nelle pagine Generale e Aspetto."),
     ("Menus and settings", "Menu e impostazioni"),

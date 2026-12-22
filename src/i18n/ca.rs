@@ -805,6 +805,7 @@ pub(super) static CA: &[(&str, &str)] = &[
     ("Sorting rules", "Regles d'ordre"),
     ("Computer and sync", "Equip i sincronització"),
     ("Updates and backups", "Actualitzacions i còpies"),
+    ("Previous page of boxes", "Pàgina anterior de caixes"),
     ("Boxes: {} · Items: {}", "Caixes: {} · Elements: {}"),
     ("The search looks through the General and Appearance pages for now.", "Per ara la cerca mira a les pàgines General i Aparença."),
     ("Menus and settings", "Menús i ajustos"),
