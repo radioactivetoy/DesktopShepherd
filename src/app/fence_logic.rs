@@ -10,6 +10,8 @@ use std::collections::HashSet;
 pub(super) enum DropDecision {
     /// Into the folder a folder box shows (moved or copied like in File Explorer).
     IntoFolder(String),
+    /// Onto a Shelf widget: only their paths are put on its list (nothing is copied or moved).
+    IntoShelf(u64),
     /// Nothing changes.
     Ignore,
     /// Into this box and tab.
@@ -34,6 +36,9 @@ pub(super) fn drop_items_decision(fences: &[Fence], from: u64, at: (f32, f32), h
         if let Some(dir) = folder_box.and_then(|f| f.shown_folder().cloned()) {
             return DropDecision::IntoFolder(dir);
         }
+    }
+    if let Some(shelf) = fences.iter().find(|f| f.id != from && box_contains(f, at) && f.widget.as_ref().is_some_and(|w| w.kind == "shelf")) {
+        return DropDecision::IntoShelf(shelf.id);
     }
     let target = fences.iter().find(|f| box_contains(f, at)).map(|f| (f.id, f.auto_sort, f.widget.is_some() || f.folder.is_some(), f.sel_tab));
     match target {
@@ -576,8 +581,13 @@ mod tests {
         widget.widget = Some(crate::model::WidgetConfig { kind: "clock".into(), data: serde_json::json!({}) });
         let mut plain = fbox(2, 100.0, false);
         plain.sel_tab = 1;
-        let fences = vec![fbox(1, 0.0, false), plain, fbox(5, 200.0, true), folder, widget];
+        let mut shelf = fbox(6, 600.0, false);
+        shelf.widget = Some(crate::model::WidgetConfig { kind: "shelf".into(), data: serde_json::json!({}) });
+        let fences = vec![fbox(1, 0.0, false), plain, fbox(5, 200.0, true), folder, widget, shelf];
         let d = |from, x, hide, auto, folders| drop_items_decision(&fences, from, (x, 50.0), hide, auto, folders);
+        // Onto a Shelf: their paths go on it; the shelf itself ignores its own icons.
+        assert_eq!(d(1, 650.0, false, true, true), IntoShelf(6));
+        assert_eq!(d(6, 650.0, false, true, true), Ignore);
         // Onto the source itself, a widget, or a folder box without folder support: nothing.
         assert_eq!(d(1, 50.0, false, true, true), Ignore);
         assert_eq!(d(1, 450.0, false, true, true), Ignore);

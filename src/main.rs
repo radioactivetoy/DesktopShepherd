@@ -4,6 +4,7 @@
 mod agenda;
 mod countdown;
 mod recent;
+mod shelf;
 mod regional;
 mod reorder;
 mod quotes;
