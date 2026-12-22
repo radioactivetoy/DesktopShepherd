@@ -354,7 +354,8 @@ pub(super) fn search_widget(ui: &mut egui::Ui, id: u64, desk: &DeskState, icons:
     let px = (20.0 * ui.ctx().pixels_per_point()).round() as u32;
     for (i, it) in results.iter().enumerate() {
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::click());
-        if resp.hovered() {
+        // The mouse takes the choice only when it moves, so the arrow keys work while it rests.
+        if resp.hovered() && ui.input(|inp| inp.pointer.delta() != Vec2::ZERO) {
             sel = i;
         }
         if i == sel {
