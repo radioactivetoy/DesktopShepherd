@@ -84,6 +84,64 @@ pub struct CalView {
     pub truncated: bool,
 }
 
+/// The calendars of the agenda widgets there are now, with their colours (the Calendar widget
+/// marks their events).
+static LINKED: Mutex<Vec<(String, [u8; 3])>> = Mutex::new(Vec::new());
+
+/// A download brought different events: boxes that show them must be drawn again.
+static CHANGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn take_changed() -> bool {
+    CHANGED.swap(false, std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Says which calendars the agenda widgets hold now. True when that is new.
+pub fn set_linked(links: Vec<(String, [u8; 3])>) -> bool {
+    let Ok(mut g) = LINKED.lock() else { return false };
+    let new = *g != links;
+    if new {
+        *g = links;
+    }
+    new
+}
+
+/// What the agenda has loaded so far, per linked calendar with its colour. Never downloads.
+pub fn loaded() -> Vec<([u8; 3], std::sync::Arc<Vec<Occurrence>>)> {
+    let Ok(linked) = LINKED.lock() else { return Vec::new() };
+    let Ok(g) = STATE.lock() else { return Vec::new() };
+    let Some(map) = g.as_ref() else { return Vec::new() };
+    linked.iter().filter_map(|(url, colour)| map.get(url).map(|st| (*colour, st.events.clone()))).collect()
+}
+
+/// The events touching each of `count` days from `first`, each with its calendar's mark, built in
+/// one pass over the events: all-day ones first, then by start time, then title.
+pub fn by_day<'a, K: Copy>(calendars: impl Iterator<Item = (K, &'a [Occurrence])>, first: NaiveDate, count: usize) -> Vec<Vec<(K, &'a Occurrence)>> {
+    let mut days: Vec<Vec<(K, &'a Occurrence)>> = vec![Vec::new(); count];
+    if count == 0 {
+        return days;
+    }
+    let last = first + CDuration::days(count as i64 - 1);
+    for (mark, events) in calendars {
+        for e in events {
+            // Only the days the event can touch (and that are shown), each checked exactly.
+            let mut day = e.start.date().max(first);
+            let hi = e.end.date().max(e.start.date()).min(last);
+            while day <= hi {
+                let (d0, d1) = (day.and_time(NaiveTime::MIN), (day + CDuration::days(1)).and_time(NaiveTime::MIN));
+                let touches = if e.all_day { e.start < d1 && e.end > d0 } else { (e.start >= d0 && e.start < d1) || (e.start < d0 && e.end > d0) };
+                if touches {
+                    days[(day - first).num_days() as usize].push((mark, e));
+                }
+                day += CDuration::days(1);
+            }
+        }
+    }
+    for v in days.iter_mut() {
+        v.sort_by(|a, b| b.1.all_day.cmp(&a.1.all_day).then(a.1.start.cmp(&b.1.start)).then(a.1.title.cmp(&b.1.title)));
+    }
+    days
+}
+
 /// Starts downloads that are due (never twice at once) and returns what is known now, in the
 /// order of `urls`. `force` downloads everything again (Refresh now).
 pub fn view(urls: &[String], force: bool) -> Vec<CalView> {
@@ -130,6 +188,9 @@ fn start_download(url: String) {
                 Ok((name, events, truncated)) => {
                     st.name = name;
                     st.truncated = truncated;
+                    if *st.events != events {
+                        CHANGED.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
                     st.events = std::sync::Arc::new(events);
                     st.error = None;
                     st.trouble = None;
@@ -743,7 +804,17 @@ pub fn parse_capped(text: &str, from: NaiveDate, to: NaiveDate) -> (Option<Strin
         };
         let title = cap(get("SUMMARY").map(|p| unescape(&p.value)).filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "(no title)".into()), 300);
         let location: std::sync::Arc<str> = cap(get("LOCATION").map(|p| unescape(&p.value)).unwrap_or_default(), 2000).trim().into();
-        let description: std::sync::Arc<str> = cap(get("DESCRIPTION").map(|p| unescape_text(&p.value, true)).unwrap_or_default(), 2000).trim().into();
+        let mut description = cap(get("DESCRIPTION").map(|p| unescape_text(&p.value, true)).unwrap_or_default(), 2000).trim().to_string();
+        // The event's own web or meeting link, when the text doesn't carry it, so it can be clicked.
+        for link in ["URL", "X-GOOGLE-CONFERENCE"].iter().filter_map(|n| get(n)).map(|p| p.value.trim()) {
+            if (link.starts_with("https://") || link.starts_with("http://")) && link.len() <= 2000 && !description.contains(link) && !location.contains(link) {
+                if !description.is_empty() {
+                    description.push('\n');
+                }
+                description.push_str(link);
+            }
+        }
+        let description: std::sync::Arc<str> = description.into();
         let uid = get("UID").map(|p| p.value.clone()).unwrap_or_default();
         let starts = match (get("RRULE").and_then(|p| parse_rule(&p.value)), get("RECURRENCE-ID")) {
             (Some(rule), None) => {
@@ -861,6 +932,13 @@ mod tests {
         let (_, ev) = parse(cal, d(2026, 11, 1), d(2026, 11, 30));
         assert_eq!(&*ev[0].location, "Calle Mayor 5, Madrid");
         assert_eq!(&*ev[0].description, "Bring the card.\nAsk about the bill.");
+    }
+
+    #[test]
+    fn an_events_own_link_joins_its_text() {
+        let cal = "BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20261124T090000\nSUMMARY:Call\nDESCRIPTION:Hi\nURL:https://meet.example.com/x\nX-GOOGLE-CONFERENCE:https://meet.example.com/x\nEND:VEVENT\nEND:VCALENDAR\n";
+        let (_, ev) = parse(cal, d(2026, 11, 1), d(2026, 11, 30));
+        assert_eq!(&*ev[0].description, "Hi\nhttps://meet.example.com/x");
     }
 
     #[test]

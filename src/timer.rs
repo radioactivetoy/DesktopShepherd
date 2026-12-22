@@ -1,13 +1,44 @@
 //! The timer widget: a countdown (presets or any minutes) and a Pomodoro mode (25 minutes of
-//! work, 5 of rest, a long rest every fourth time). When the time is up it chimes and the widget
-//! flashes until clicked. The end time is saved, so a running timer survives a restart. It only
+//! work, 5 of rest, a long rest every fourth time, unless changed in the settings). When the time
+//! is up it chimes, a note shows on screen and the widget flashes for a minute, then stays red
+//! until clicked. The end time is saved, so a running timer survives a restart. It only
 //! redraws while running (once a second).
 
 use crate::i18n::{t, tf};
 use crate::widgets::{look_settings, text_scale, widget_accent, DeskWidget, WidgetOutput};
 use egui::{Color32, Pos2, Sense, Ui};
 use serde_json::{json, Value};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
+
+/// A timer rang and its note on screen is still to be shown: 0 none, 1 a countdown, 2 a Pomodoro
+/// round whose next part is a break, 3 one whose next part is work.
+static RANG: AtomicU8 = AtomicU8::new(0);
+
+/// The text of the note for a timer that rang since the last look (the box may be covered or on
+/// another page, so the chime alone could be missed).
+pub fn take_rang() -> Option<String> {
+    let what = match RANG.swap(0, Ordering::SeqCst) {
+        0 => return None,
+        1 => t("Time's up!").to_string(),
+        n => tf("Time's up! Next: {}", &[&if n == 2 { t("Break") } else { t("Work") }]),
+    };
+    Some(format!("{}: {what}", t("Timer")))
+}
+
+/// The length (ms) of Pomodoro round `round` (even = work, odd = rest, every fourth rest long),
+/// from the lengths chosen in the settings (minutes; default 25, 5 and 15).
+fn pomodoro_len(data: &Value, round: i64) -> i64 {
+    let mins = |key: &str, default: i64| data.get(key).and_then(|v| v.as_i64()).unwrap_or(default).clamp(1, 600);
+    let m = if round % 2 == 0 {
+        mins("work", 25)
+    } else if (round / 2) % 4 == 3 {
+        mins("long", 15)
+    } else {
+        mins("short", 5)
+    };
+    m * 60_000
+}
 
 fn now_ms() -> i64 {
     chrono::Utc::now().timestamp_millis()
@@ -35,15 +66,17 @@ fn mmss(ms: i64) -> String {
 fn finish(data: &mut Value) {
     chime();
     data["done"] = json!(true);
+    data["done_at"] = json!(now_ms());
     data["end"] = json!(0);
     data["paused"] = json!(0);
     if data["pomodoro"].as_bool().unwrap_or(false) {
         // Next: rest after work (long rest every 4th), work after rest.
         let next_round = data["round"].as_i64().unwrap_or(0).saturating_add(1);
-        let work = next_round % 2 == 0;
-        let next_len = if work { 25 } else if (next_round / 2) % 4 == 3 { 15 } else { 5 } as i64 * 60_000;
         data["round"] = json!(next_round);
-        data["len"] = json!(next_len);
+        data["len"] = json!(pomodoro_len(data, next_round));
+        RANG.store(if next_round % 2 == 0 { 3 } else { 2 }, Ordering::SeqCst);
+    } else {
+        RANG.store(1, Ordering::SeqCst);
     }
 }
 
@@ -86,6 +119,19 @@ fn presets(data: &Value) -> [i64; 3] {
     out
 }
 
+/// How long the finished alarm flashes before it just stays red.
+const FLASH_MS: i64 = 60_000;
+
+/// The finished alarm at `now`: how strong the red is, and how long until it changes (None: it
+/// stays as it is, so nothing redraws all night). `done_at` 0 = not known: no flashing.
+fn alarm_look(done_at: i64, now: i64) -> (u8, Option<Duration>) {
+    let since = now - done_at;
+    if done_at <= 0 || !(0..FLASH_MS).contains(&since) {
+        return (90, None);
+    }
+    (if (since / 500) % 2 == 0 { 90 } else { 40 }, Some(Duration::from_millis(500 - (since % 500) as u64)))
+}
+
 pub struct Timer;
 
 impl DeskWidget for Timer {
@@ -110,9 +156,9 @@ impl DeskWidget for Timer {
             out.changed = true;
         }
         let full = ui.max_rect();
-        let flash = done && (now / 500) % 2 == 0;
+        let (alarm_alpha, alarm_next) = alarm_look(data["done_at"].as_i64().unwrap_or(0), now);
         if done {
-            ui.painter().rect_filled(full, 6.0, Color32::from_rgba_unmultiplied(230, 90, 70, if flash { 90 } else { 40 }));
+            ui.painter().rect_filled(full, 6.0, Color32::from_rgba_unmultiplied(230, 90, 70, alarm_alpha));
         }
         let label = if pomodoro {
             if round % 2 == 0 { t("Work") } else { t("Break") }
@@ -152,8 +198,9 @@ impl DeskWidget for Timer {
         if let Some(mut s) = text_edit.take() {
             let r = ui.put(time_rect, egui::TextEdit::singleline(&mut s).font(egui::FontId::proportional(big * 0.8)).horizontal_align(egui::Align::Center).frame(false).hint_text("min"));
             let digits: String = s.chars().filter(|c| c.is_ascii_digit()).take(3).collect();
-            if !r.has_focus() && !r.gained_focus() {
+            if !r.has_focus() && !r.gained_focus() && !r.lost_focus() {
                 r.request_focus();
+                ui.ctx().request_repaint(); // once, so the cursor shows
             }
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
@@ -167,12 +214,13 @@ impl DeskWidget for Timer {
                     }
                 }
                 ui.ctx().data_mut(|d| d.remove::<String>(eid));
+                ui.ctx().request_repaint(); // once, to show the time again
             } else if esc || (r.lost_focus() && !enter) {
                 ui.ctx().data_mut(|d| d.remove::<String>(eid));
+                ui.ctx().request_repaint();
             } else {
                 ui.ctx().data_mut(|d| d.insert_temp(eid, digits));
             }
-            ui.ctx().request_repaint();
         } else {
             ui.painter().text(centre + egui::vec2(0.0, if label.is_empty() { 0.0 } else { 4.0 }), egui::Align2::CENTER_CENTER, mmss(shown), egui::FontId::proportional(big), crate::ink::strong());
             if can_edit {
@@ -214,7 +262,7 @@ impl DeskWidget for Timer {
             data["done"] = json!(false);
             if pomodoro {
                 data["round"] = json!(0);
-                data["len"] = json!(25 * 60_000);
+                data["len"] = json!(pomodoro_len(data, 0));
             }
             out.changed = true;
         }
@@ -242,7 +290,7 @@ impl DeskWidget for Timer {
         out.repaint_after = if running {
             Some(Duration::from_millis((left % 1000).clamp(50, 1000) as u64))
         } else if done {
-            Some(Duration::from_millis(500))
+            alarm_next
         } else {
             None
         };
@@ -256,15 +304,30 @@ impl DeskWidget for Timer {
     fn settings(&self, ui: &mut Ui, data: &mut Value) -> bool {
         let mut changed = false;
         let mut pomodoro = data["pomodoro"].as_bool().unwrap_or(false);
-        if ui.checkbox(&mut pomodoro, t("Pomodoro: 25 minutes of work, 5 of rest, a longer rest every fourth time")).changed() {
+        if ui.checkbox(&mut pomodoro, t("Pomodoro: work and short rests in turn, a longer rest every fourth time")).changed() {
             data["pomodoro"] = json!(pomodoro);
             data["round"] = json!(0);
-            data["len"] = json!(25 * 60_000);
+            data["len"] = json!(pomodoro_len(data, 0));
             data["end"] = json!(0);
             data["paused"] = json!(0);
             changed = true;
         }
-        if !pomodoro {
+        if pomodoro {
+            for (key, default, label) in [("work", 25, t("Work")), ("short", 5, t("Break")), ("long", 15, t("Long break"))] {
+                let mut mins = data[key].as_i64().unwrap_or(default).clamp(1, 600);
+                ui.horizontal(|ui| {
+                    ui.label(label);
+                    if ui.add(egui::DragValue::new(&mut mins).range(1..=600).suffix(" min")).changed() {
+                        data[key] = json!(mins);
+                        // A round that has not started takes the new length at once.
+                        if data["end"].as_i64().unwrap_or(0) == 0 && data["paused"].as_i64().unwrap_or(0) == 0 {
+                            data["len"] = json!(pomodoro_len(data, data["round"].as_i64().unwrap_or(0)));
+                        }
+                        changed = true;
+                    }
+                });
+            }
+        } else {
             let mut p3 = presets(data);
             ui.horizontal(|ui| {
                 ui.label(t("Quick lengths (minutes)"));
@@ -325,4 +388,26 @@ fn pill(ui: &mut Ui, r: egui::Rect, text: &str, fill: Option<Color32>, selected:
     };
     p.text(r.center(), egui::Align2::CENTER_CENTER, text, egui::FontId::proportional(13.5 * sc), text_colour);
     resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pomodoro_lengths() {
+        let d = json!({});
+        let mins: Vec<i64> = (0..8).map(|r| pomodoro_len(&d, r) / 60_000).collect();
+        assert_eq!(mins, [25, 5, 25, 5, 25, 5, 25, 15]);
+        let own = json!({"work": 50, "short": 10, "long": 30});
+        assert_eq!((pomodoro_len(&own, 0), pomodoro_len(&own, 1), pomodoro_len(&own, 7)), (3_000_000, 600_000, 1_800_000));
+    }
+
+    #[test]
+    fn the_alarm_flashes_for_a_minute_at_most() {
+        assert_eq!(alarm_look(1000, 1000), (90, Some(Duration::from_millis(500))));
+        assert_eq!(alarm_look(1000, 1700), (40, Some(Duration::from_millis(300))));
+        assert_eq!(alarm_look(1000, 1000 + FLASH_MS), (90, None));
+        assert_eq!(alarm_look(0, 5000), (90, None));
+    }
 }

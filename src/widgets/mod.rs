@@ -25,6 +25,7 @@ mod todo;
 
 #[cfg(windows)]
 pub(crate) use links::{links_full, url_in_shortcut, web_address};
+pub(crate) use agenda_widget::linked_calendars;
 pub(crate) use media::media_wake;
 pub(crate) use poller::Poller;
 

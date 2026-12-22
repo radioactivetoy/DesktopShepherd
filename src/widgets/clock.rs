@@ -199,6 +199,12 @@ fn clock_angles(hour: u32, minute: u32, second: u32, with_seconds: bool) -> (f32
     (hr, min, second as f32 / 60.0)
 }
 
+/// The digital time's size: as large as fits `room` (width, height), given what it measures at
+/// size 44, within limits.
+fn digital_size(at_44: (f32, f32), room: (f32, f32)) -> f32 {
+    (44.0 * (room.0 / at_44.0.max(1.0)).min(room.1 / at_44.1.max(1.0))).clamp(20.0, 160.0)
+}
+
 /// A round clock face: ticks, hour and minute hands, a second hand when `seconds` is on.
 fn paint_analog(ui: &mut Ui, d: f32, now: chrono::DateTime<chrono::Local>, seconds: bool, accent: Color32, sc: f32) {
     use chrono::Timelike;
@@ -260,7 +266,21 @@ impl DeskWidget for Clock {
                     ui.add_space(2.0);
                     ui.label(egui::RichText::new(crate::i18n::long_date(now.date_naive())).size(14.0 * sc).color(crate::ink::gray(200)));
                 } else {
-                    crate::ink::halo_label(ui, time, 44.0 * sc, crate::ink::strong());
+                    // The time grows with the box; a text size chosen in the settings is kept.
+                    let size = if data.get("text_scale").is_some() {
+                        44.0 * sc
+                    } else {
+                        // (Measured with zeros, so the size doesn't change from minute to minute.)
+                        let sample: String = time.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect();
+                        let at_44 = ui.painter().layout_no_wrap(sample, egui::FontId::proportional(44.0), crate::ink::strong()).size();
+                        // The date line and (as many as fit of) the zones keep their room.
+                        let date_h = 14.0 * sc * 1.4 + 8.0;
+                        let row_h = 18.0 * sc;
+                        let rows = zones.len().min(((ui.available_height() - date_h - 50.0) / row_h).floor().max(0.0) as usize);
+                        let extra = if rows > 0 { rows as f32 * row_h + 10.0 } else { 0.0 };
+                        digital_size((at_44.x, at_44.y), (ui.available_width() - 12.0, ui.available_height() - date_h - extra))
+                    };
+                    crate::ink::halo_label(ui, time, size, crate::ink::strong());
                     ui.label(egui::RichText::new(crate::i18n::long_date(now.date_naive())).size(14.0 * sc).color(crate::ink::gray(200)));
                 }
                 paint_zones(ui, &zones, h24, sc, now);
@@ -368,5 +388,18 @@ impl DeskWidget for Clock {
         }
         changed |= text_size_setting(ui, data);
         changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_time_fills_the_box_within_limits() {
+        assert_eq!(digital_size((100.0, 50.0), (200.0, 300.0)), 88.0);
+        assert_eq!(digital_size((100.0, 50.0), (300.0, 50.0)), 44.0);
+        assert_eq!(digital_size((100.0, 50.0), (2000.0, 2000.0)), 160.0);
+        assert_eq!(digital_size((100.0, 50.0), (10.0, -5.0)), 20.0);
     }
 }
