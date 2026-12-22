@@ -647,6 +647,9 @@ unsafe extern "system" fn main_wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) 
             if m == WM_SETTINGCHANGE && is_intl(lp) {
                 crate::regional::reload();
             }
+            if m == WM_SETTINGCHANGE {
+                crate::regional::forget_animations();
+            }
             COLORS_CHANGED.store(true, Ordering::SeqCst);
             wake_after(Duration::from_millis(300));
             DefWindowProcW(h, m, wp, lp)

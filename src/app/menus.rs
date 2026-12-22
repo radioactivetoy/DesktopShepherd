@@ -320,9 +320,6 @@ fn fence_menu(ui: &mut egui::Ui, nav: &mut MenuNav, fence: &mut Fence, st: &mut 
             if row(ui, nav, ic_roll, label, None, true).clicked() {
                 fence.expanded = !fence.expanded;
                 st.hover_open.remove(&fence.id);
-                let h = if fence.expanded { fence.rect[3] } else { ROLLED_HEIGHT };
-                st.box_cmds.push((fence.id, ViewportCommand::InnerSize(Vec2::new(fence.rect[2], h))));
-                st.burst.insert(fence.id, 15);
                 ctx_for_box.request_repaint();
                 dirty = true;
                 close = true;

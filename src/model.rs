@@ -681,6 +681,8 @@ pub struct Settings {
     pub pause_fullscreen: bool,
     /// Rolled-up boxes open while the mouse is over them.
     pub expand_on_hover: bool,
+    /// Boxes slide open and rolled up instead of jumping (off too when Windows' animations are).
+    pub animate_boxes: bool,
     pub start_with_windows: bool,
     /// Lower this program's CPU priority so it never competes with other apps.
     pub low_priority: bool,
@@ -798,6 +800,7 @@ impl Default for Settings {
             hide_desktop_icons: true,
             pause_fullscreen: true,
             expand_on_hover: true,
+            animate_boxes: true,
             start_with_windows: false,
             low_priority: true,
             rescan_secs: 4,

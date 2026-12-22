@@ -47,6 +47,7 @@ pub(super) static ENTRIES: &[Entry] = &[
     entry(Page::Boxes, "Locked", "", &[]),
     entry(Page::Boxes, "Delete", "", &[]),
     entry(Page::Behaviour, "Open rolled-up boxes while the mouse is over them", "", &[]),
+    entry(Page::Behaviour, "Animate boxes when they open and roll up", "", &[]),
     entry(Page::Behaviour, "Fade boxes while the mouse is away", "", &[]),
     entry(Page::Behaviour, "Fade strength and delay", "", &[]),
     entry(Page::Behaviour, "Snap boxes to each other and to the screen edges", "Hold Alt while moving or resizing a box to place it freely.", &[]),

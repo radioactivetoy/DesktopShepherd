@@ -332,8 +332,7 @@ impl DeskApp {
                             let mut rolled = !f.expanded;
                             if ui_kit::switch(ui, &mut rolled).changed() {
                                 f.expanded = !rolled;
-                                let h = if f.expanded { f.rect[3] } else { ROLLED_HEIGHT };
-                                self.ui.box_cmds.push((f.id, ViewportCommand::InnerSize(Vec2::new(f.rect[2], h))));
+                                ui.ctx().request_repaint();
                                 dirty = true;
                             }
                             ui.label(t("Rolled up"));
@@ -858,6 +857,7 @@ fn settings_behaviour(ui: &mut egui::Ui, s: &mut crate::model::Settings, _view: 
     let mut dirty = false;
     section(ui, |ui| {
     dirty |= toggle_row(ui, Some('\u{E70D}'), t("Open rolled-up boxes while the mouse is over them"), None, &mut s.expand_on_hover);
+    dirty |= toggle_row(ui, Some('\u{E916}'), t("Animate boxes when they open and roll up"), None, &mut s.animate_boxes);
     dirty |= toggle_row(ui, Some('\u{E706}'), t("Fade boxes while the mouse is away"), None, &mut s.fade_idle);
     if s.fade_idle {
         detail_row(ui, t("Fade strength and delay"), |ui| {

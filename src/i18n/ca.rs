@@ -81,6 +81,7 @@ pub(super) static CA: &[(&str, &str)] = &[
     ("Set as default", "Usa per defecte"),
     ("Not the default", "Treu com a predeterminat"),
     ("Appearance", "Aspecte"),
+    ("Animate boxes when they open and roll up", "Anima les caixes quan s'obren i s'enrotllen"),
     ("Search and shortcuts", "Cerca i dreceres"),
     ("Personalizing box", "Personalitzant la caixa"),
     ("When applying a look, keep each box's own:", "En aplicar un aspecte, mantén a cada caixa el seu propi:"),

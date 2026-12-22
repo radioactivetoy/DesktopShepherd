@@ -81,6 +81,7 @@ pub(super) static ES: &[(&str, &str)] = &[
     ("Set as default", "Usar por defecto"),
     ("Not the default", "Quitar como predeterminado"),
     ("Appearance", "Aspecto"),
+    ("Animate boxes when they open and roll up", "Animar las cajas al abrirse y enrollarse"),
     ("Search and shortcuts", "Búsqueda y atajos"),
     ("Personalizing box", "Personalizando la caja"),
     ("When applying a look, keep each box's own:", "Al aplicar un aspecto, mantener en cada caja su propio:"),
