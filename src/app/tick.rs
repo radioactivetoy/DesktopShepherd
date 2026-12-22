@@ -807,7 +807,8 @@ impl DeskApp {
     /// Saving, once changes settle.
     pub(super) fn save_if_settled(&mut self, ctx: &egui::Context) {
         if let Some(t) = self.dirty_at {
-            let left = SAVE_DELAY.saturating_sub(t.elapsed());
+            // (`t` lies ahead after a failed save, so the retry waits.)
+            let left = (t + SAVE_DELAY).saturating_duration_since(Instant::now());
             if left.is_zero() {
                 self.save_now();
             } else {

@@ -90,6 +90,8 @@ use search_ui::{recent_widget, search_widget, SearchCache, SearchState};
 use settings_pages::rules_editor;
 
 const SAVE_DELAY: Duration = Duration::from_millis(1500);
+/// After a save that failed (disk full, file held by another program), the next try.
+const SAVE_RETRY: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -909,6 +911,10 @@ impl DeskApp {
         }
         if let Err(e) = storage::save(&self.layout) {
             storage::log_line(&format!("save failed: {e}"));
+            // Still unsaved: try again in a while (not at once: the reason may last).
+            self.dirty_at = Some(Instant::now() + SAVE_RETRY);
+            #[cfg(windows)]
+            crate::runloop::wake_after(SAVE_RETRY + SAVE_DELAY);
         }
         if self.layout.settings.sync_onedrive {
             self.sync_seen = storage::write_sync(&self.layout);
