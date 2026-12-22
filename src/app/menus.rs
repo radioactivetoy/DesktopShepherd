@@ -48,10 +48,20 @@ fn check(ui: &mut egui::Ui, on: bool, text: &str) -> bool {
     row(ui, if on { icon::CHECK } else { ' ' }, text, None, true).clicked()
 }
 
+/// The page "Back" leads to from `page` (None: the menu's first page).
+fn parent_page(page: MenuPage) -> Option<MenuPage> {
+    match page {
+        MenuPage::Main => None,
+        MenuPage::View | MenuPage::Sort | MenuPage::New | MenuPage::More | MenuPage::Output | MenuPage::MoveTo => Some(MenuPage::Main),
+        MenuPage::Desktop | MenuPage::Widgets => Some(MenuPage::New),
+        MenuPage::GroupWith | MenuPage::Pages | MenuPage::Shortcut => Some(MenuPage::More),
+        MenuPage::MoveToTabs(_) => Some(MenuPage::MoveTo),
+    }
+}
+
 fn back(ui: &mut egui::Ui, page: &mut MenuPage, title: &str) {
     if row(ui, icon::BACK, title, None, true).clicked() {
-        // Every page hangs from the main one, except the widget list, which is under "New".
-        *page = if *page == MenuPage::Widgets { MenuPage::New } else { MenuPage::Main };
+        *page = parent_page(*page).unwrap_or(MenuPage::Main);
     }
     sep(ui);
 }
@@ -403,6 +413,15 @@ pub(super) fn icon_options(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
     dirty
 }
 
+/// Where "New folder or shortcut" puts things: a folder box's own folder, else the desktop.
+fn new_files_title(fence: &Fence) -> &'static str {
+    if fence.shown_folder().is_some() {
+        t("Folder or shortcut in this folder")
+    } else {
+        t("Folder or shortcut on the desktop")
+    }
+}
+
 /// The box menu. Returns (layout changed, close the menu).
 #[allow(clippy::too_many_arguments)]
 fn fence_menu(ui: &mut egui::Ui, fence: &mut Fence, st: &mut UiState, page: &mut MenuPage, actions: &mut Vec<Act>, ctx_for_box: &egui::Context) -> (bool, bool) {
@@ -410,7 +429,16 @@ fn fence_menu(ui: &mut egui::Ui, fence: &mut Fence, st: &mut UiState, page: &mut
     let mut close = false;
     match *page {
         MenuPage::Main => {
-            if row(ui, icon::RENAME, t("Rename box"), None, true).clicked() {
+            let has_settings = fence.widget.as_ref().and_then(|w| widgets::find(&w.kind)).map(|k| (k.make)().has_settings()).unwrap_or(false);
+            if has_settings && row(ui, icon::SETTINGS, t("Widget settings…"), None, true).clicked() {
+                actions.push(Act::WidgetSettings(fence.id));
+                close = true;
+            }
+            if row(ui, icon::COLOR, t("Personalize…"), None, true).clicked() {
+                actions.push(Act::Personalize(fence.id));
+                close = true;
+            }
+            if row(ui, icon::RENAME, t("Rename"), None, true).clicked() {
                 st.renaming = Some((fence.id, None, fence.name.clone()));
                 st.box_cmds.push((fence.id, ViewportCommand::Focus));
                 close = true;
@@ -431,23 +459,14 @@ fn fence_menu(ui: &mut egui::Ui, fence: &mut Fence, st: &mut UiState, page: &mut
                 dirty = true;
                 close = true;
             }
-            if fence.widget.is_none()
-                && row(ui, icon::REMOVE, t("Hide when empty"), fence.hide_when_empty.then_some(icon::CHECK), true).on_hover_text(t("The box disappears while it holds nothing, and comes back when something arrives")).clicked()
-            {
-                fence.hide_when_empty = !fence.hide_when_empty;
-                dirty = true;
-                close = true;
-            }
-            sep(ui);
+            // What is in the box.
             if fence.widget.is_none() {
+                sep(ui);
                 if sub(ui, icon::VIEW, t("View")) {
                     *page = MenuPage::View;
                 }
-                if sub(ui, icon::SORT, t("Sort by")) {
+                if sub(ui, icon::SORT, t("Sort and group")) {
                     *page = MenuPage::Sort;
-                }
-                if sub(ui, icon::GROUP, t("Group by")) {
-                    *page = MenuPage::Group;
                 }
                 // Like the desktop's right-click menu: Paste, Paste shortcut, Undo.
                 #[cfg(windows)]
@@ -457,7 +476,8 @@ fn fence_menu(ui: &mut egui::Ui, fence: &mut Fence, st: &mut UiState, page: &mut
                         actions.push(Act::PasteHere { into: fence.id, shortcut: false });
                         close = true;
                     }
-                    if row(ui, icon::PASTE, t("Paste shortcut"), None, has_files).clicked() {
+                    // Only while there are files to paste: the everyday menu stays short.
+                    if has_files && row(ui, icon::PASTE, t("Paste shortcut"), None, true).clicked() {
                         actions.push(Act::PasteHere { into: fence.id, shortcut: true });
                         close = true;
                     }
@@ -466,13 +486,43 @@ fn fence_menu(ui: &mut egui::Ui, fence: &mut Fence, st: &mut UiState, page: &mut
                         close = true;
                     }
                 }
-                if !fence.rule_tabs() && row(ui, icon::TAB, t("New tab"), None, true).clicked() {
-                    let n = fence.tabs.len() + 1;
-                    fence.tabs.push(Tab { name: tf("Tab {}", &[&n]), items: vec![] });
-                    fence.sel_tab = fence.tabs.len() - 1;
-                    dirty = true;
+            } else if fence.widget.as_ref().is_some_and(|w| w.kind == "media") {
+                sep(ui);
+                if sub(ui, '\u{E767}', t("Sound output")) {
+                    *page = MenuPage::Output;
+                }
+            }
+            sep(ui);
+            if sub(ui, icon::ADD, t("New")) {
+                *page = MenuPage::New;
+            }
+            if sub(ui, icon::CHEVRON, t("More")) {
+                *page = MenuPage::More;
+            }
+            sep(ui);
+            if row(ui, icon::SEARCH, t("Search desktop"), None, true).clicked() {
+                st.open_search = true;
+                close = true;
+            }
+            if row(ui, icon::SETTINGS, t("Settings"), None, true).clicked() {
+                actions.push(Act::OpenManager);
+                close = true;
+            }
+            sep(ui);
+            if st.confirm_delete == Some(fence.id) {
+                let r = row(ui, icon::DELETE, t("Click again to delete (files stay)"), None, true);
+                if r.clicked() {
+                    actions.push(Act::DeleteFence(fence.id));
+                    st.confirm_delete = None;
                     close = true;
                 }
+            } else if row(ui, icon::DELETE, t("Delete box"), None, true).clicked() {
+                st.confirm_delete = Some(fence.id);
+            }
+        }
+        MenuPage::More => {
+            back(ui, page, t("More"));
+            if fence.widget.is_none() {
                 if fence.folder.is_some() {
                     if row(ui, icon::AUTO, t("Sort into tabs by kind"), fence.kind_tabs.then_some(icon::CHECK), true)
                         .on_hover_text(t("Splits this folder's items into tabs (Apps, Files, Pictures…) using the auto-sort tab rules"))
@@ -491,27 +541,16 @@ fn fence_menu(ui: &mut egui::Ui, fence: &mut Fence, st: &mut UiState, page: &mut
                     dirty = true;
                     close = true;
                 }
-            }
-            if row(ui, icon::COLOR, t("Personalize…"), None, true).clicked() {
-                actions.push(Act::Personalize(fence.id));
-                close = true;
-            }
-            let has_settings = fence.widget.as_ref().and_then(|w| widgets::find(&w.kind)).map(|k| (k.make)().has_settings()).unwrap_or(false);
-            if has_settings && row(ui, icon::SETTINGS, t("Widget settings…"), None, true).clicked() {
-                actions.push(Act::WidgetSettings(fence.id));
-                close = true;
-            }
-            if fence.widget.as_ref().is_some_and(|w| w.kind == "media") && sub(ui, '\u{E767}', t("Sound output")) {
-                *page = MenuPage::Output;
-            }
-            sep(ui);
-            if sub(ui, icon::ADD, t("New")) {
-                *page = MenuPage::New;
+                if row(ui, icon::REMOVE, t("Hide when empty"), fence.hide_when_empty.then_some(icon::CHECK), true).on_hover_text(t("The box disappears while it holds nothing, and comes back when something arrives")).clicked() {
+                    fence.hide_when_empty = !fence.hide_when_empty;
+                    dirty = true;
+                    close = true;
+                }
             }
             if sub(ui, icon::TAB, t("Move to page")) {
                 *page = MenuPage::Pages;
             }
-            if st.box_names.len() > 1 && sub(ui, icon::GROUP, t("Group with…")) {
+            if st.box_names.len() > 1 && sub(ui, icon::GROUP, t("Group with")) {
                 *page = MenuPage::GroupWith;
             }
             if st.groups.iter().any(|(members, _)| members.iter().any(|(id, _)| *id == fence.id)) && row(ui, icon::REMOVE, t("Remove from group"), None, true).clicked() {
@@ -520,25 +559,6 @@ fn fence_menu(ui: &mut egui::Ui, fence: &mut Fence, st: &mut UiState, page: &mut
             }
             if sub(ui, icon::CHEVRON, t("Keyboard shortcut")) {
                 *page = MenuPage::Shortcut;
-            }
-            if row(ui, icon::SEARCH, t("Search desktop"), None, true).clicked() {
-                st.open_search = true;
-                close = true;
-            }
-            if row(ui, icon::SETTINGS, t("DesktopShepherd settings"), None, true).clicked() {
-                actions.push(Act::OpenManager);
-                close = true;
-            }
-            sep(ui);
-            if st.confirm_delete == Some(fence.id) {
-                let r = row(ui, icon::DELETE, t("Click again to delete (files stay)"), None, true);
-                if r.clicked() {
-                    actions.push(Act::DeleteFence(fence.id));
-                    st.confirm_delete = None;
-                    close = true;
-                }
-            } else if row(ui, icon::DELETE, t("Delete box"), None, true).clicked() {
-                st.confirm_delete = Some(fence.id);
             }
         }
         MenuPage::View => {
@@ -568,7 +588,8 @@ fn fence_menu(ui: &mut egui::Ui, fence: &mut Fence, st: &mut UiState, page: &mut
             }
         }
         MenuPage::Sort => {
-            back(ui, page, t("Sort by"));
+            back(ui, page, t("Sort and group"));
+            heading(ui, t("Sort by"));
             for (k, label) in [(SortKind::Manual, t("As I arrange them")), (SortKind::Name, t("Name")), (SortKind::Size, t("Size")), (SortKind::Type, t("Item type")), (SortKind::Modified, t("Date modified")), (SortKind::OpenCount, t("Times opened"))] {
                 if check(ui, fence.sort == k, label) {
                     fence.sort = k;
@@ -584,9 +605,8 @@ fn fence_menu(ui: &mut egui::Ui, fence: &mut Fence, st: &mut UiState, page: &mut
                     close = true;
                 }
             }
-        }
-        MenuPage::Group => {
-            back(ui, page, t("Group by"));
+            sep(ui);
+            heading(ui, t("Group by"));
             for (g, label) in group_choices() {
                 if check(ui, fence.group_by == g, label) {
                     fence.group_by = g;
@@ -632,7 +652,7 @@ fn fence_menu(ui: &mut egui::Ui, fence: &mut Fence, st: &mut UiState, page: &mut
             ui.label(egui::RichText::new(t("Brings the box into view; pressed again, rolls it up or down.")).size(11.5).color(crate::theme::faint()));
         }
         MenuPage::GroupWith => {
-            back(ui, page, t("Group with…"));
+            back(ui, page, t("Group with"));
             ui.label(egui::RichText::new(t("The box you pick joins this one and takes its place. A strip of names switches between them.")).size(11.5).color(crate::theme::faint()));
             let mine = st.groups.iter().find(|(members, _)| members.iter().any(|(id, _)| *id == fence.id)).map(|(m, _)| m.clone()).unwrap_or_default();
             for (id, name) in st.box_names.clone() {
@@ -665,35 +685,20 @@ fn fence_menu(ui: &mut egui::Ui, fence: &mut Fence, st: &mut UiState, page: &mut
         }
         MenuPage::New => {
             back(ui, page, t("New"));
-            // A new folder or text file in this box (on the desktop, or in a folder box's folder),
-            // named straight away like on the desktop.
-            if fence.widget.is_none() {
-                if row(ui, icon::FOLDER, t("Folder"), None, true).on_hover_text(t("Ctrl+Shift+N on the desktop")).clicked() {
-                    actions.push(Act::NewFile { folder: true, in_box: fence.id });
-                    close = true;
-                }
-                if row(ui, icon::DOCUMENT, t("Text document"), None, true).clicked() {
-                    actions.push(Act::NewFile { folder: false, in_box: fence.id });
-                    close = true;
-                }
-                if row(ui, icon::OPEN, t("Shortcut to a file…"), None, true).clicked() {
-                    actions.push(Act::NewShortcut { folder: false, in_box: fence.id });
-                    close = true;
-                }
-                if row(ui, icon::FOLDER, t("Shortcut to a folder…"), None, true).clicked() {
-                    actions.push(Act::NewShortcut { folder: true, in_box: fence.id });
-                    close = true;
-                }
-                sep(ui);
-            }
-            let before = actions.len();
-            if row(ui, icon::ADD, t("Draw a new box…"), None, true).on_hover_text(t("Drag a rectangle anywhere on the screen (Ctrl+Alt+B)")).clicked() {
-                st.start_draw = true;
+            if fence.widget.is_none() && !fence.rule_tabs() && row(ui, icon::TAB, t("Tab"), None, true).clicked() {
+                let n = fence.tabs.len() + 1;
+                fence.tabs.push(Tab { name: tf("Tab {}", &[&n]), items: vec![] });
+                fence.sel_tab = fence.tabs.len() - 1;
+                dirty = true;
                 close = true;
             }
-            sep(ui);
+            let before = actions.len();
             if row(ui, icon::VIEW, t("Box"), None, true).clicked() {
                 actions.push(Act::NewFence { auto: false });
+                close = true;
+            }
+            if row(ui, icon::AUTO, t("Auto-sort box"), None, true).on_hover_text(t("Collects every desktop item no other box holds, sorted into tabs by kind")).clicked() {
+                actions.push(Act::NewFence { auto: true });
                 close = true;
             }
             if row(ui, icon::FOLDER, t("Folder box…"), None, true).on_hover_text(t("A box that shows what is in a folder, live")).clicked() {
@@ -704,13 +709,41 @@ fn fence_menu(ui: &mut egui::Ui, fence: &mut Fence, st: &mut UiState, page: &mut
                 actions.push(Act::NewSmartBox);
                 close = true;
             }
-            sep(ui);
-            if sub(ui, '\u{E71D}', t("Widgets")) {
-                *page = MenuPage::Widgets;
+            if row(ui, icon::ADD, t("Draw a new box…"), None, true).on_hover_text(t("Drag a rectangle anywhere on the screen (Ctrl+Alt+B)")).clicked() {
+                st.start_draw = true;
+                close = true;
             }
             // Created next to where the menu was opened.
             if actions.len() > before {
                 st.new_place = Some((NewPlace::At(st.menu_at), Instant::now()));
+            }
+            if fence.widget.is_none() && sub(ui, icon::FOLDER, new_files_title(fence)) {
+                *page = MenuPage::Desktop;
+            }
+            sep(ui);
+            if sub(ui, '\u{E71D}', t("Widgets")) {
+                *page = MenuPage::Widgets;
+            }
+        }
+        // A new folder or file in this box (on the desktop, or in a folder box's folder), named
+        // straight away like on the desktop.
+        MenuPage::Desktop => {
+            back(ui, page, new_files_title(fence));
+            if row(ui, icon::FOLDER, t("Folder"), None, true).on_hover_text(t("Ctrl+Shift+N on the desktop")).clicked() {
+                actions.push(Act::NewFile { folder: true, in_box: fence.id });
+                close = true;
+            }
+            if row(ui, icon::DOCUMENT, t("Text document"), None, true).clicked() {
+                actions.push(Act::NewFile { folder: false, in_box: fence.id });
+                close = true;
+            }
+            if row(ui, icon::OPEN, t("Shortcut to a file…"), None, true).clicked() {
+                actions.push(Act::NewShortcut { folder: false, in_box: fence.id });
+                close = true;
+            }
+            if row(ui, icon::FOLDER, t("Shortcut to a folder…"), None, true).clicked() {
+                actions.push(Act::NewShortcut { folder: true, in_box: fence.id });
+                close = true;
             }
         }
         MenuPage::Widgets => {

@@ -1242,8 +1242,8 @@ pub enum NewPlace {
 pub enum MenuPage {
     Main,
     View,
+    /// "Sort and group".
     Sort,
-    Group,
     New,
     MoveTo,
     GroupWith,
@@ -1254,6 +1254,10 @@ pub enum MenuPage {
     Widgets,
     /// Sound output devices (media boxes).
     Output,
+    /// The box's less used entries.
+    More,
+    /// A new folder or shortcut (under "New").
+    Desktop,
 }
 
 pub struct OpenMenu {
