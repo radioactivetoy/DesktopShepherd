@@ -301,12 +301,13 @@ pub(super) fn search_widget(ui: &mut egui::Ui, id: u64, desk: &DeskState, icons:
     } else {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (&q, fits, desk.rev, Arc::as_ptr(&apps) as usize, apps.len(), crate::apps::enabled()).hash(&mut h);
+        (&q, fits, desk.rev, Arc::as_ptr(&apps) as usize, apps.len(), crate::apps::enabled(), crate::settings_links::enabled(), crate::i18n::lang() as u8).hash(&mut h);
         let key = h.finish();
         match cache.get(&id) {
             Some((k, r)) if *k == key => r.clone(),
             _ => {
-                let r: Arc<Vec<DeskItem>> = Arc::new(crate::search::rank(crate::apps::search_pool(desk.items.values(), &apps, crate::apps::enabled(), &[]), &q, fits).into_iter().cloned().collect());
+                let settings = if crate::settings_links::enabled() { crate::settings_links::items() } else { Vec::new() };
+                let r: Arc<Vec<DeskItem>> = Arc::new(crate::search::rank(crate::apps::search_pool(desk.items.values(), &apps, crate::apps::enabled(), &settings), &q, fits).into_iter().cloned().collect());
                 cache.insert(id, (key, r.clone()));
                 r
             }
@@ -378,12 +379,17 @@ pub(super) fn search_widget(ui: &mut egui::Ui, id: u64, desk: &DeskState, icons:
             ui.painter().rect_filled(rect, 4.0, Color32::from_rgba_unmultiplied(60, 130, 230, 150));
         }
         let ir = Rect::from_center_size(Pos2::new(rect.min.x + 16.0, rect.center().y), Vec2::splat(20.0));
-        match icons.get(&it.path, px) {
-            Some(tex) => {
-                ui.painter().image(tex, ir, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
-            }
-            None => {
-                ui.painter().rect_filled(ir.shrink(3.0), 3.0, Color32::from_gray(110));
+        if crate::settings_links::is_setting(&it.path) {
+            // A settings page has no icon of its own: a gear.
+            ui.painter().text(ir.center(), egui::Align2::CENTER_CENTER, icon::SETTINGS.to_string(), FontId::proportional(16.0), crate::ink::soft());
+        } else {
+            match icons.get(&it.path, px) {
+                Some(tex) => {
+                    ui.painter().image(tex, ir, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                }
+                None => {
+                    ui.painter().rect_filled(ir.shrink(3.0), 3.0, Color32::from_gray(110));
+                }
             }
         }
         // The letters that match what was typed are brighter and underlined.

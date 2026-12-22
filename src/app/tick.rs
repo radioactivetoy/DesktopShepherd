@@ -213,6 +213,7 @@ impl DeskApp {
     /// App search setting, and a layout file picked in Settings > Backup and sync (import).
     pub(super) fn take_picked_layout(&mut self) {
         crate::apps::set_enabled(self.layout.settings.search_apps);
+        crate::settings_links::set_enabled(self.layout.settings.search_settings);
         if let Some(p) = self.picked_layout.lock().ok().and_then(|mut p| p.take()) {
             self.actions.push(Act::RestoreBackup(std::path::PathBuf::from(p)));
         }

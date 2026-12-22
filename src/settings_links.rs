@@ -49,6 +49,18 @@ pub static LINKS: &[(&str, &str)] = &[
     ("Game Mode", "ms-settings:gaming-gamemode"),
 ];
 
+/// The setting "Quick search also finds Windows settings", for the Search box widget (the app
+/// keeps it up to date each pass).
+static ENABLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn set_enabled(on: bool) {
+    ENABLED.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn enabled() -> bool {
+    ENABLED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// True for an address of a settings page (what the search result's path holds).
 pub fn is_setting(path: &str) -> bool {
     path.starts_with("ms-settings:")
