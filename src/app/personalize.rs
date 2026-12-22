@@ -567,7 +567,7 @@ fn more_card(ui: &mut egui::Ui, listed: &str, more: &mut More, add: impl FnOnce(
 /// page or in `NOT_ON_A_PAGE` (a test checks it).
 const PAGE_FIELDS: &[(PTab, &[&str], &[&str])] = &[
     (PTab::Colour, &["color", "alpha", "wallpaper_tint", "blur", "bg_image", "bg_dim", "bg_blur"], &["blur_bright", "blur_gray", "gradient", "texture", "texture_strength"]),
-    (PTab::Shape, &["corner", "border_width", "border_style", "border_color", "shadow", "raised"], &["square_corners", "wallpaper_border", "border_gradient", "shadow_size", "shadow_strength"]),
+    (PTab::Shape, &["corner", "border_width", "border_style", "border_color", "shadow", "raised", "inner_glow", "inner_glow_size", "inner_glow_strength"], &["square_corners", "wallpaper_border", "border_gradient", "shadow_size", "shadow_strength", "inner_glow_color"]),
     (
         PTab::Title,
         &["title_pos", "title_size", "tab_pos", "tab_style"],
@@ -883,6 +883,16 @@ fn tab_shape(ui: &mut egui::Ui, fence: &mut Fence, more: &mut More) -> bool {
         }
         dirty |= switch_line(ui, t("Drop shadow"), None, &mut fence.shadow);
         dirty |= switch_line(ui, t("3D edge"), None, &mut fence.raised);
+        if let Some(i) = list_line(ui, t("Inner glow or shadow"), None, "inner-glow", &[t("None"), t("Soft light"), t("Sunken")], fence.inner_glow as usize) {
+            fence.inner_glow = i as u8;
+            dirty = true;
+        }
+        if fence.inner_glow != 0 {
+            for (label, value) in [(t("Size"), &mut fence.inner_glow_size), (t("Strength"), &mut fence.inner_glow_strength)] {
+                let shown = format!("{value}%");
+                dirty |= slider_line(ui, label, None, shown, |ui| ui.add(egui::Slider::new(value, 0..=100).show_value(false)));
+            }
+        }
     });
     more_card(ui, t("Which corners are round, border colour fade and opacity, shadow size"), more, |ui| {
         dirty |= shape_more(ui, fence);
@@ -912,6 +922,23 @@ fn shape_more(ui: &mut egui::Ui, fence: &mut Fence) -> bool {
     // How see-through the border is (its colour picker has the same value; this is the quick way).
     let ba = format!("{}%", (fence.border_color[3] as f32 / 2.55).round());
     dirty |= slider_line(ui, t("Border opacity"), None, ba, |ui| ui.add(egui::Slider::new(&mut fence.border_color[3], 0..=255).show_value(false)));
+    // The inner light's colour (a sunken box is always dark).
+    if fence.inner_glow == 1 {
+        let mut own = fence.inner_glow_color.is_some();
+        if switch_line(ui, t("Own colour"), Some(t("Inner glow or shadow")), &mut own) {
+            let [r, g, b, _] = fence.border_color;
+            fence.inner_glow_color = own.then_some([r, g, b]);
+            dirty = true;
+        }
+        if let Some([r, g, b]) = fence.inner_glow_color {
+            let mut c = Color32::from_rgb(r, g, b);
+            if colour_line(ui, t("Colour"), "inner-glow-colour", &mut c, false) {
+                let [r, g, b, _] = c.to_srgba_unmultiplied();
+                fence.inner_glow_color = Some([r, g, b]);
+                dirty = true;
+            }
+        }
+    }
     // Shown as 0..100 like the other sliders; stored as a percentage of the standard shadow (size
     // 50..400 %, intensity 25..300 %).
     ui.add_enabled_ui(fence.shadow, |ui| {

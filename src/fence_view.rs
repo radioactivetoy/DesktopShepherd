@@ -575,6 +575,53 @@ pub fn paint_body_overlays(painter: &egui::Painter, fence: &Fence, rect: Rect, s
         let [tr, tg, tb, _] = crate::ink::tint();
         paint_noise(painter, rect.shrink(1.0 * scale), (fence.texture_strength.min(100) as f32 * k).round() as u8, [tr, tg, tb]);
     }
+    paint_inner_glow(painter, fence, rect, scale);
+}
+
+/// The inner light or shadow to draw, if any: its colour, how far in it reaches (points) and how
+/// strong it is at the edge (0..1). The light has its own colour or else the border's.
+fn inner_glow_look(mode: u8, own: Option<[u8; 3]>, border: [u8; 3], size: u8, strength: u8) -> Option<([u8; 3], f32, f32)> {
+    let color = match mode {
+        1 => own.unwrap_or(border),
+        2 => [0, 0, 0],
+        _ => return None,
+    };
+    let k = strength.min(100) as f32 / 100.0;
+    (k > 0.0).then_some((color, 2.0 + size.min(100) as f32 * 0.48, k * 0.85))
+}
+
+/// The box's inner glow or inner shadow, over its background and under everything on it.
+fn paint_inner_glow(painter: &egui::Painter, fence: &Fence, rect: Rect, scale: f32) {
+    // The border's colour: Windows' accent for an accent border, the wallpaper's when taken from it.
+    let border = match (fence.accent_border, fence.wallpaper_border, fence.wall_rgb) {
+        (1, false, _) => {
+            let [r, g, b, _] = crate::app::accent().to_array();
+            [r, g, b]
+        }
+        (_, true, Some(rgb)) => {
+            let [r, g, b, _] = vivid(rgb).to_array();
+            [r, g, b]
+        }
+        _ => [fence.border_color[0], fence.border_color[1], fence.border_color[2]],
+    };
+    let Some((color, width, alpha)) = inner_glow_look(fence.inner_glow, fence.inner_glow_color, border, fence.inner_glow_size, fence.inner_glow_strength) else { return };
+    let [r, g, b] = crate::ink::night_rgb(color).map(|v| v as f32 / 255.0);
+    let kind = edge::Kind::Inner { width: width * scale };
+    edge::paint(painter, rect, Edge { kind, radii: scaled_radii(fence, scale), color: [r, g, b, alpha], color2: [0.0; 4] });
+}
+
+#[cfg(test)]
+mod inner_glow_tests {
+    use super::inner_glow_look;
+
+    #[test]
+    fn colour_reach_and_strength_of_the_inner_glow() {
+        assert_eq!(inner_glow_look(0, None, [1, 2, 3], 40, 50), None);
+        assert_eq!(inner_glow_look(1, None, [1, 2, 3], 0, 100), Some(([1, 2, 3], 2.0, 0.85)));
+        assert_eq!(inner_glow_look(1, Some([9, 9, 9]), [1, 2, 3], 100, 100), Some(([9, 9, 9], 50.0, 0.85)));
+        assert_eq!(inner_glow_look(2, Some([9, 9, 9]), [1, 2, 3], 0, 100), Some(([0, 0, 0], 2.0, 0.85)));
+        assert_eq!(inner_glow_look(2, None, [1, 2, 3], 40, 0), None);
+    }
 }
 
 /// Side of the noise tile in pixels.

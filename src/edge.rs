@@ -26,6 +26,8 @@ pub enum Kind {
     /// A soft glow from the outline `width` inwards. `color`: not premultiplied; its alpha is the
     /// strength at the edge.
     Glow { width: f32 },
+    /// Light or shade from the outline `width` inwards, fading smoothly. `color`: as for `Glow`.
+    Inner { width: f32 },
 }
 
 /// One thing to draw along a box's outline (the paint callback's rectangle).
@@ -69,7 +71,7 @@ fn paint_plain(painter: &egui::Painter, rect: Rect, edge: &Edge) {
     let (width, color) = match edge.kind {
         Kind::Border { width } => (width, Color32::from_rgba_premultiplied(r, g, b, a)),
         Kind::Glass { rim, .. } => (rim, Color32::from_rgba_unmultiplied(r, g, b, (a as f32 * 0.6) as u8)),
-        Kind::Glow { width } => (width / 4.0, Color32::from_rgba_unmultiplied(r, g, b, a / 2)),
+        Kind::Glow { width } | Kind::Inner { width } => (width / 4.0, Color32::from_rgba_unmultiplied(r, g, b, a / 2)),
     };
     let [nw, ne, se, sw] = edge.radii.map(|v| v.round().clamp(0.0, 40.0) as u8);
     painter.rect_stroke(rect, egui::CornerRadius { nw, ne, sw, se }, egui::Stroke::new(width, color), egui::StrokeKind::Inside);
@@ -94,6 +96,7 @@ pub fn constants(edge: &Edge, rect: Rect, ppp: f32, screen_px: [u32; 2]) -> [f32
         Kind::Border { width } => [0.0, crisp_width(width * ppp), 0.0, 0.0],
         Kind::Glass { hair, rim, band } => [1.0, hair * ppp, (rim * ppp).max(0.01), (band * ppp).max(0.01)],
         Kind::Glow { width } => [2.0, (width * ppp).max(0.01), 0.0, 0.0],
+        Kind::Inner { width } => [3.0, (width * ppp).max(0.01), 0.0, 0.0],
     };
     let mut out = [0.0; 28];
     let groups = [[screen_px[0] as f32, screen_px[1] as f32, 0.0, 0.0], [x0, y0, x1, y1], edge.radii.map(|r| r * ppp), edge.color, edge.color2, par, [0.0; 4]];

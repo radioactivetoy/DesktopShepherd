@@ -1,5 +1,5 @@
 // The box edge (src/edge.rs), worked out pixel by pixel from the distance to a rounded rectangle:
-// plain and two-colour borders, the glass edge and the hover glow. Compiled bytecode:
+// plain and two-colour borders, the glass edge, the hover glow and the inner light or shadow. Compiled bytecode:
 // edge_vs.cso / edge_ps.cso. After changing this file run scripts\compile-shaders.ps1 and commit
 // the .cso files. Everything is in physical pixels. The distance maths is mirrored in Rust
 // (edge::rounded_sdf), keep the two alike.
@@ -87,6 +87,10 @@ float4 ps(float4 pos : SV_POSITION) : SV_TARGET {
         else if (t < 0.7) g = lerp(faded(col.rgb, a * 0.18), faded(col.rgb, a * 0.05), (t - 0.45) / 0.25);
         else g = lerp(faded(col.rgb, a * 0.05), float4(0.0, 0.0, 0.0, 0.0), (t - 0.7) / 0.3);
         c = g * inside;
+    } else if (kind == 3) {
+        // Inner light or shadow: strongest at the edge, gone par.y further in.
+        float f = 1.0 - saturate(depth / par.y);
+        c = faded(col.rgb, col.a * f * f) * inside;
     }
     if (c.a > 0.0) {
         // The same fine fixed noise as egui.hlsl, so the fades don't show stripes.

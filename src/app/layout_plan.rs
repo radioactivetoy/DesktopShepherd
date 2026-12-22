@@ -600,6 +600,9 @@ pub(super) fn sanitize(layout: &mut Layout) {
         f.border_style = f.border_style.min(4);
         f.square_corners &= 0x0F;
         f.night_dim = f.night_dim.min(100);
+        f.inner_glow = f.inner_glow.min(2);
+        f.inner_glow_size = f.inner_glow_size.min(100);
+        f.inner_glow_strength = f.inner_glow_strength.min(100);
         let fix = |v: f32, lo: f32, hi: f32, def: f32| if v.is_finite() { v.clamp(lo, hi) } else { def };
         f.border_width = fix(f.border_width, 0.0, 6.0, 1.0);
         f.title_size = fix(f.title_size, 8.0, 32.0, 13.0);

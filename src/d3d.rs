@@ -730,13 +730,14 @@ mod edge_tests {
     }
 
     #[test]
-    fn the_glass_edge_and_the_glow_stay_inside_the_box() {
+    fn the_glass_edge_and_the_glows_stay_inside_the_box() {
         let glass = Edge { kind: Kind::Glass { hair: 1.3, rim: 1.2, band: 4.0 }, radii: [12.0; 4], color: [1.0; 4], color2: [0.0; 4] };
         let glow = Edge { kind: Kind::Glow { width: 12.0 }, radii: [12.0; 4], color: [1.0, 1.0, 1.0, 0.6], color2: [0.0; 4] };
         let rect = Rect::from_min_max(Pos2::new(4.0, 4.0), Pos2::new(60.0, 60.0));
-        for e in [glass, glow] {
+        let inner = Edge { kind: Kind::Inner { width: 12.0 }, ..glow };
+        for e in [glass, glow, inner] {
             let Some(p) = draw(1.0, rect, &[e]) else { return };
-            assert!(pixel(&p, 32, if e.kind == glow.kind { 4 } else { 6 })[3] > 60, "{:?} is not seen", e.kind);
+            assert!(pixel(&p, 32, if e.kind == glass.kind { 6 } else { 4 })[3] > 60, "{:?} is not seen", e.kind);
             assert_eq!(pixel(&p, 32, 32), CLEAR, "{:?} reaches the centre", e.kind);
             assert_eq!(pixel(&p, 4, 4), CLEAR, "{:?} outside the corner", e.kind);
         }

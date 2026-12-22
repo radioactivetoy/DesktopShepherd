@@ -214,6 +214,14 @@ pub struct Fence {
     pub bg_blur: bool,
     /// A soft glow along the border while the mouse is over the box.
     pub hover_glow: bool,
+    /// Shading from the edge inwards: 0 none, 1 soft light, 2 dark (a sunken "well").
+    pub inner_glow: u8,
+    /// The light's own colour (None = the border's colour).
+    pub inner_glow_color: Option<[u8; 3]>,
+    /// How far the light or shadow reaches, 0..100 (default 40).
+    pub inner_glow_size: u8,
+    /// How strong it is, 0..100 (default 50).
+    pub inner_glow_strength: u8,
     /// Old acrylic switch, no longer used: `Layout::fold_acrylic` turns it into the maximum Blur
     /// when a saved layout is loaded. Kept only so old layouts still read.
     pub wall_blur: bool,
@@ -513,6 +521,10 @@ impl Default for Fence {
             bg_dim: 40,
             bg_blur: true,
             hover_glow: false,
+            inner_glow: 0,
+            inner_glow_color: None,
+            inner_glow_size: 40,
+            inner_glow_strength: 50,
             wall_blur: false,
             tab_style: 0,
             group_dots: false,
@@ -602,6 +614,10 @@ impl Fence {
         self.bg_dim = o.bg_dim;
         self.bg_blur = o.bg_blur;
         self.hover_glow = o.hover_glow;
+        self.inner_glow = o.inner_glow;
+        self.inner_glow_color = o.inner_glow_color;
+        self.inner_glow_size = o.inner_glow_size;
+        self.inner_glow_strength = o.inner_glow_strength;
         self.wall_blur = o.wall_blur;
         self.tab_style = o.tab_style;
         self.group_dots = o.group_dots;
@@ -1969,6 +1985,10 @@ mod move_tests {
         src.view = 1;
         src.group_by = 2;
         src.hover_glow = !src.hover_glow;
+        src.inner_glow = 2;
+        src.inner_glow_color = Some([4, 5, 6]);
+        src.inner_glow_size = 70;
+        src.inner_glow_strength = 15;
         src.wall_blur = !src.wall_blur;
         src.tab_style = 2;
         src.group_dots = !src.group_dots;
