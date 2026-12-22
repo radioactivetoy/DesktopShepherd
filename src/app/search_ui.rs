@@ -425,19 +425,23 @@ pub(super) fn search_widget(ui: &mut egui::Ui, id: u64, desk: &DeskState, icons:
 }
 
 /// The "Recent files" widget: what was opened lately (read by the helper in `recent.rs`), newest
-/// first. A click opens the file like a click on a desktop icon (on its own thread).
+/// first. A click opens the file like a click on a desktop icon (on its own thread); Ctrl + click
+/// opens its folder.
 pub(super) fn recent_widget(ui: &mut egui::Ui, data: &serde_json::Value, icons: &mut IconCache) {
     crate::recent::ask();
     let sc = widgets::text_scale(data);
     let list = crate::recent::entries();
     let folders = crate::recent::include_folders(data);
+    let types = crate::recent::Types::of(data);
     let want = crate::recent::row_count(data);
     let row_h = 26.0 * sc;
     let fits = ((ui.available_height() / row_h).floor().max(1.0)) as usize;
     let now = chrono::Local::now();
     let px = (20.0 * sc * ui.ctx().pixels_per_point()).round() as u32;
     let mut open: Option<String> = None;
-    for e in list.iter().filter(|e| folders || !e.is_dir).take(want.min(fits)) {
+    let mut any = false;
+    for e in list.iter().filter(|e| crate::recent::listed(&e.name, e.is_dir, types, folders)).take(want.min(fits)) {
+        any = true;
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::click());
         if resp.hovered() {
             ui.painter().rect_filled(rect, 4.0, crate::ink::row_hover());
@@ -460,11 +464,16 @@ pub(super) fn recent_widget(ui: &mut egui::Ui, data: &serde_json::Value, icons: 
             open = Some(e.path.clone());
         }
     }
-    if list.is_empty() {
+    if !any {
         ui.label(egui::RichText::new(t("Nothing opened recently")).size(13.0 * sc).color(crate::ink::faint()));
     }
     if let Some(p) = open {
-        desktop::open_item(&p);
+        // Ctrl + click: the file's folder, with the file selected.
+        if ui.input(|i| i.modifiers.ctrl) {
+            desktop::show_in_folder(&p);
+        } else {
+            desktop::open_item(&p);
+        }
     }
     // The "when" texts: once a minute is plenty.
     ui.ctx().request_repaint_after(Duration::from_secs(60));

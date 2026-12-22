@@ -253,6 +253,53 @@ pub fn include_folders(data: &Value) -> bool {
     data.get("folders").and_then(|v| v.as_bool()).unwrap_or(true)
 }
 
+/// Which types of file the widget shows (saved as `types`; missing = all).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Types {
+    All,
+    Documents,
+    Pictures,
+    Media,
+    Other,
+}
+
+impl Types {
+    const SAVED: [(Types, &'static str); 4] = [(Types::Documents, "documents"), (Types::Pictures, "pictures"), (Types::Media, "media"), (Types::Other, "other")];
+
+    pub fn of(data: &Value) -> Types {
+        let saved = data.get("types").and_then(|v| v.as_str()).unwrap_or("");
+        Types::SAVED.iter().find(|s| s.1 == saved).map(|s| s.0).unwrap_or(Types::All)
+    }
+
+    fn saved(self) -> &'static str {
+        Types::SAVED.iter().find(|s| s.0 == self).map(|s| s.1).unwrap_or("all")
+    }
+
+    /// The type of a file by its name's ending (never `All`).
+    fn of_file(name: &str) -> Types {
+        let ext = std::path::Path::new(name).extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
+        const MEDIA: [&str; 20] = ["mp3", "wav", "flac", "m4a", "aac", "ogg", "opus", "wma", "aiff", "mid", "mp4", "mkv", "avi", "mov", "wmv", "webm", "m4v", "mpg", "mpeg", "flv"];
+        if MEDIA.contains(&ext.as_str()) {
+            return Types::Media;
+        }
+        match crate::model::Category::of(&ext, false) {
+            crate::model::Category::Files => Types::Documents,
+            crate::model::Category::Pictures => Types::Pictures,
+            _ => Types::Other,
+        }
+    }
+}
+
+/// Whether an entry is listed. Folders have no file type: they show only with all types, when
+/// "Include folders" is on.
+pub fn listed(name: &str, is_dir: bool, types: Types, folders: bool) -> bool {
+    if is_dir {
+        folders && types == Types::All
+    } else {
+        types == Types::All || Types::of_file(name) == types
+    }
+}
+
 /// The widget in the registry: its face is drawn by `recent_widget` in app.rs.
 pub struct Recent;
 
@@ -275,11 +322,24 @@ impl DeskWidget for Recent {
                 changed = true;
             }
         });
+        ui.label(t("Types to show"));
+        let mut types = Types::of(data);
+        let mut picked = false;
+        ui.horizontal_wrapped(|ui| {
+            for (v, label) in [(Types::All, t("All types")), (Types::Documents, t("Documents")), (Types::Pictures, t("Pictures")), (Types::Media, t("Music and video")), (Types::Other, t("Other"))] {
+                picked |= ui.radio_value(&mut types, v, label).changed();
+            }
+        });
+        if picked {
+            data["types"] = json!(types.saved());
+            changed = true;
+        }
         let mut folders = include_folders(data);
-        if ui.checkbox(&mut folders, t("Include folders")).changed() {
+        if ui.add_enabled(types == Types::All, egui::Checkbox::new(&mut folders, t("Include folders"))).changed() {
             data["folders"] = json!(folders);
             changed = true;
         }
+        ui.label(egui::RichText::new(t("Ctrl + click a file to open its folder with the file selected.")).weak());
         ui.separator();
         changed |= look_settings(ui, data, false);
         ui.separator();
@@ -308,6 +368,23 @@ mod tests {
         // Just after midnight: 40 minutes ago is still "minutes", an hour+ ago yesterday is Yesterday.
         assert_eq!(ago(at(10, 0, 40), at(9, 23, 59)), Ago::Minutes(41));
         assert_eq!(ago(at(10, 1, 40), at(9, 23, 0)), Ago::Yesterday);
+    }
+
+    #[test]
+    fn types_filter_the_list() {
+        assert_eq!(Types::of(&json!({})), Types::All);
+        assert_eq!(Types::of(&json!({"types": "media"})), Types::Media);
+        assert_eq!(Types::of(&json!({"types": "nonsense"})), Types::All);
+        assert!(listed("Report.PDF", false, Types::Documents, true));
+        assert!(!listed("photo.jpg", false, Types::Documents, true));
+        assert!(listed("photo.jpg", false, Types::Pictures, true));
+        assert!(listed("song.FLAC", false, Types::Media, true));
+        assert!(listed("setup.exe", false, Types::Other, true));
+        assert!(listed("no ending", false, Types::Other, true));
+        assert!(!listed("clip.mp4", false, Types::Other, true));
+        assert!(listed("Holidays", true, Types::All, true));
+        assert!(!listed("Holidays", true, Types::All, false));
+        assert!(!listed("Holidays", true, Types::Documents, true));
     }
 
     #[test]
