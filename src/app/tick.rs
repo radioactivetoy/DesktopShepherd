@@ -689,6 +689,13 @@ impl DeskApp {
                     }
                     self.monitors = now_monitors;
                 }
+                let list: Vec<String> = self
+                    .monitors
+                    .iter()
+                    .enumerate()
+                    .map(|(i, m)| format!("#{i} {}{} {:.0}x{:.0} at {:.0},{:.0}", m.name.trim_start_matches("\\\\.\\"), if m.primary { " (main)" } else { "" }, m.rect.width(), m.rect.height(), m.rect.min.x, m.rect.min.y))
+                    .collect();
+                storage::log_line(&format!("monitors: display change ({}), now {}: {}", if told { "told by Windows" } else { "noticed" }, self.monitors.len(), list.join("; ")));
                 self.switch_setup_or_relayout();
                 // When a monitor goes away Windows rearranges windows, and boxes can end up above
                 // some apps: put them back just above the desktop now and again as things settle.
