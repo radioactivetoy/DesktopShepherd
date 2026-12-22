@@ -238,13 +238,18 @@ impl DeskApp {
                         let n: usize = f.tabs.iter().map(|t| t.items.len()).sum();
                         ui.label(tf("{} items in {} tab(s)", &[&n, &f.tabs.len()]));
                     }
-                    ui.horizontal(|ui| {
-                        if ui.selectable_label(!f.expanded, t("Rolled up")).clicked() {
-                            f.expanded = !f.expanded;
-                            let h = if f.expanded { f.rect[3] } else { ROLLED_HEIGHT };
-                            self.ui.box_cmds.push((f.id, ViewportCommand::InnerSize(Vec2::new(f.rect[2], h))));
-                            dirty = true;
-                        }
+                    // Stacked: side by side the two would not fit beside the other columns in German.
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            let mut rolled = !f.expanded;
+                            if ui_kit::switch(ui, &mut rolled).changed() {
+                                f.expanded = !rolled;
+                                let h = if f.expanded { f.rect[3] } else { ROLLED_HEIGHT };
+                                self.ui.box_cmds.push((f.id, ViewportCommand::InnerSize(Vec2::new(f.rect[2], h))));
+                                dirty = true;
+                            }
+                            ui.label(t("Rolled up"));
+                        });
                         dirty |= ui.checkbox(&mut f.locked, t("Locked")).changed();
                     });
                     if self.ui.confirm_delete == Some(f.id) {
