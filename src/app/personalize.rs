@@ -140,6 +140,39 @@ fn cancel_would_change(now: &Fence, before: &Fence, touched: &HashSet<String>) -
     serde_json::to_value(cancelled_box(now, before, touched)).ok() != serde_json::to_value(now).ok()
 }
 
+/// Where a window of `size` (width, height) goes beside the box `bx` (left, top, right, bottom), all
+/// in screen pixels: right of it, else left, else below, else above, `gap` away, on the monitor the
+/// box is on (the one of `areas`, the usable areas, that holds most of it, else the nearest) and
+/// inside it. Returns x, y, width, height; None when there is no room beside the box.
+fn place_beside(bx: [i32; 4], size: [i32; 2], areas: &[[i32; 4]], gap: i32) -> Option<[i32; 4]> {
+    let overlap = |a: &[i32; 4]| (bx[2].min(a[2]) - bx[0].max(a[0])).max(0) as i64 * (bx[3].min(a[3]) - bx[1].max(a[1])).max(0) as i64;
+    // How far (squared) the box's middle is from the area's middle, both doubled.
+    let far = |a: &[i32; 4]| {
+        let (dx, dy) = (((bx[0] + bx[2]) - (a[0] + a[2])) as i64, ((bx[1] + bx[3]) - (a[1] + a[3])) as i64);
+        dx * dx + dy * dy
+    };
+    let a = areas.iter().max_by_key(|a| (overlap(a), -far(a)))?;
+    let (w, h) = (size[0].min(a[2] - a[0]), size[1].min(a[3] - a[1]));
+    // Level with the box's top (beside it) or left edge (under or over it), pushed inside the area.
+    let level = bx[1].min(a[3] - h).max(a[1]);
+    let along = bx[0].min(a[2] - w).max(a[0]);
+    let right = (bx[2] + gap).max(a[0]);
+    let left = (bx[0] - gap).min(a[2]) - w;
+    let below = (bx[3] + gap).max(a[1]);
+    let above = (bx[1] - gap).min(a[3]) - h;
+    if right + w <= a[2] {
+        Some([right, level, w, h])
+    } else if left >= a[0] {
+        Some([left, level, w, h])
+    } else if below + h <= a[3] {
+        Some([along, below, w, h])
+    } else if above >= a[1] {
+        Some([along, above, w, h])
+    } else {
+        None
+    }
+}
+
 /// How long (seconds) the first Esc, after changes, waits for a second one.
 const ESC_ASK_SECS: f64 = 6.0;
 
@@ -865,7 +898,21 @@ impl DeskApp {
             let [sw, sh] = desktop::primary_screen_points();
             let (w, h) = (880.0_f32.min(sw - 40.0), 640.0_f32.min(sh - 80.0));
             let (x, y) = (((sw - w) / 2.0).max(0.0), ((sh - h) / 2.0).max(0.0));
-            let rect_px = [(x * s) as i32, (y * s) as i32, (w * s) as i32, (h * s) as i32];
+            let mut rect_px = [(x * s) as i32, (y * s) as i32, (w * s) as i32, (h * s) as i32];
+            // A window being opened goes beside its box (one already open stays where the person
+            // put it: `panel` only uses this place when it creates the window).
+            if hosts.panel_hwnd(PERSONALIZE_PANEL).is_none() {
+                if let Some(f) = self.layout.fences.iter().find(|f| f.id == id) {
+                    let [bx, by, bw, bh] = f.rect;
+                    let bh = if f.expanded { bh } else { ROLLED_HEIGHT };
+                    let box_px = [(bx * s) as i32, (by * s) as i32, ((bx + bw) * s) as i32, ((by + bh) * s) as i32];
+                    // 880 x 640 again: the box's monitor may be bigger than the main one.
+                    let size = [(880.0 * s) as i32, (640.0 * s) as i32];
+                    if let Some(r) = place_beside(box_px, size, &desktop::work_areas_px(), (8.0 * s) as i32) {
+                        rect_px = r;
+                    }
+                }
+            }
             let force = self.panel_force;
             // Remember the box as it is when the window opens (or switches to another box).
             if self.personalize_before.as_ref().map(|f| f.id != id).unwrap_or(true) {
@@ -1280,5 +1327,42 @@ mod tests {
         let mut f = own_box();
         apply_look_entry(&mut f, &builtin, &saved, builtin.len() + 1, false, false);
         assert_eq!(serde_json::to_value(&f).expect("f"), serde_json::to_value(own_box()).expect("own"));
+    }
+}
+
+#[cfg(test)]
+mod place_tests {
+    use super::place_beside;
+
+    const MAIN: [i32; 4] = [0, 0, 1920, 1040];
+    const SECOND_LEFT: [i32; 4] = [-2560, -200, 0, 1200];
+    const SIZE: [i32; 2] = [880, 640];
+
+    #[test]
+    fn right_then_left_then_below_then_above() {
+        let areas = [MAIN];
+        assert_eq!(place_beside([100, 100, 600, 400], SIZE, &areas, 8), Some([608, 100, 880, 640]));
+        assert_eq!(place_beside([1300, 100, 1800, 400], SIZE, &areas, 8), Some([412, 100, 880, 640]));
+        // Wide box near the top: under it. Near the bottom: over it.
+        assert_eq!(place_beside([300, 0, 1600, 200], SIZE, &areas, 8), Some([300, 208, 880, 640]));
+        assert_eq!(place_beside([300, 800, 1600, 1000], SIZE, &areas, 8), Some([300, 152, 880, 640]));
+        // Near the bottom edge with room at the side: pushed up into the work area.
+        assert_eq!(place_beside([0, 900, 300, 1040], SIZE, &areas, 8), Some([308, 400, 880, 640]));
+    }
+
+    #[test]
+    fn stays_on_the_box_monitor_with_negative_coordinates() {
+        let areas = [MAIN, SECOND_LEFT];
+        assert_eq!(place_beside([-2500, -150, -2000, 200], SIZE, &areas, 8), Some([-1992, -150, 880, 640]));
+        // At the right edge of the second monitor: to the left of the box, not onto the main one.
+        assert_eq!(place_beside([-500, 100, 0, 400], SIZE, &areas, 8), Some([-1388, 100, 880, 640]));
+    }
+
+    #[test]
+    fn no_room_or_no_monitor() {
+        assert_eq!(place_beside([100, 100, 1800, 900], SIZE, &[MAIN], 8), None);
+        assert_eq!(place_beside([100, 100, 600, 400], SIZE, &[], 8), None);
+        // A small monitor: the window is made to fit it.
+        assert_eq!(place_beside([0, 0, 100, 100], SIZE, &[[0, 0, 1280, 600]], 8), Some([108, 0, 880, 600]));
     }
 }
