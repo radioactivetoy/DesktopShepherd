@@ -475,7 +475,7 @@ fn fence_menu(ui: &mut egui::Ui, fence: &mut Fence, st: &mut UiState, page: &mut
                 }
                 if fence.folder.is_some() {
                     if row(ui, icon::AUTO, t("Sort into tabs by kind"), fence.kind_tabs.then_some(icon::CHECK), true)
-                        .on_hover_text(t("Splits this folder's items into tabs (Apps, Files, Pictures…) using the auto-sort tab rules"))
+                        .on_hover_text(t("Splits this folder's items into tabs (Apps, Files, Pictures…) using the sorting rules"))
                         .clicked()
                     {
                         fence.kind_tabs = !fence.kind_tabs;

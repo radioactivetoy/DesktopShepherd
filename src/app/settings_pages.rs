@@ -1021,13 +1021,13 @@ fn settings_monitors(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &S
 fn settings_auto_tabs(ui: &mut egui::Ui, s: &mut crate::model::Settings, view: &SettingsView, out: &mut SettingsOut) {
     let mut dirty = false;
     ui.label(
-        egui::RichText::new(t("These are the default tabs of auto-sort boxes (a box can have its own tabs in Personalize). Each tab collects items by file type, name pattern (* and ?) and/or how recently they changed; the first matching rule wins. Drag the handle to change the order of the tabs. Folders and everything else get their own tabs."))
+        egui::RichText::new(t("These are the default sorting rules of auto-sort boxes (a box can have its own in Personalize). Each rule makes a tab: it collects items by file type, name pattern (* and ?) and/or how recently they changed; the first matching rule wins. Click a rule to change it; drag it or use the arrows to change the order. Folders and everything else get their own tabs."))
             .color(crate::theme::faint())
             .size(12.0),
     );
     dirty |= rules_editor(ui, "cats", &mut s.categories, &view.rule_items, false);
     ui.horizontal(|ui| {
-        if ui.button(t("Add tab rule")).clicked() {
+        if ui.button(t("Add sorting rule")).clicked() {
             s.categories.push(crate::model::CategoryRule { name: t("New tab").into(), ..Default::default() });
             dirty = true;
         }
@@ -1189,28 +1189,208 @@ fn settings_backups(ui: &mut egui::Ui, _s: &mut crate::model::Settings, view: &S
 /// Drag payload of one tab-rule row (which rule, and which editor it belongs to).
 struct RuleDrag(usize, egui::Id);
 
-/// The list of auto-sort tab rules: one row per rule with a drag handle (change the order), name,
-/// file types, name pattern, age and Remove. Returns true when anything changed.
-/// `items`: the desktop items these rules would sort now, to show under each rule how many it
-/// takes (with the first names on hover).
 /// One height for every control of a rule: fields, numbers, drop-downs and buttons.
 fn same_height(ui: &mut egui::Ui) {
     ui.spacing_mut().interact_size.y = 26.0;
     ui.spacing_mut().button_padding.y = 2.0; // the app's usual padding makes buttons taller than the fields
 }
 
+/// The words of a rule's one line, like a sentence: only the conditions that are set, then the
+/// tab's own order. At most `max_types` file types are listed before "…".
+fn rule_sentence(r: &crate::model::CategoryRule, max_types: usize) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if !r.exts.is_empty() {
+        let mut types = r.exts.iter().take(max_types).map(String::as_str).collect::<Vec<_>>().join(", ");
+        if r.exts.len() > max_types {
+            types.push_str(", …");
+        }
+        parts.push(types);
+    }
+    if !r.pattern.trim().is_empty() {
+        parts.push(tf("named {}", &[&r.pattern.trim()]));
+    }
+    match r.days {
+        0 => {}
+        1 => parts.push(t("newer than 1 day").to_string()),
+        n => parts.push(tf("newer than {} days", &[&n])),
+    }
+    match (r.min_mb, r.max_mb) {
+        (0, 0) => {}
+        (min, 0) => parts.push(tf("bigger than {} MB", &[&min])),
+        (0, max) => parts.push(tf("smaller than {} MB", &[&max])),
+        (min, max) => parts.push(tf("{} to {} MB", &[&min, &max])),
+    }
+    match r.kind {
+        1 => parts.push(t("files only").to_string()),
+        2 => parts.push(t("folders only").to_string()),
+        _ => {}
+    }
+    if !r.target.trim().is_empty() {
+        parts.push(tf("shortcut to {}", &[&r.target.trim()]));
+    }
+    if parts.is_empty() {
+        parts.push(t("no conditions yet, takes nothing").to_string());
+    }
+    if (1..=4).contains(&r.sort) {
+        let mut order = format!("{}: {}", t("sort by"), sort_names()[r.sort as usize]);
+        if r.sort_reverse {
+            order.push_str(", ");
+            order.push_str(sort_directions(r.sort)[1]);
+        }
+        parts.push(order);
+    }
+    parts.join(" · ")
+}
+
+fn sort_names() -> [&'static str; 5] {
+    [t("like the box"), t("Name"), t("Date modified"), t("Size"), t("Type")]
+}
+
+/// The two ways round of a tab order (`sort` 1..=4), the usual one first.
+fn sort_directions(sort: u8) -> [&'static str; 2] {
+    match sort {
+        2 => [t("Newest first"), t("Oldest first")],
+        3 => [t("Biggest first"), t("Smallest first")],
+        _ => [t("A to Z"), t("Z to A")],
+    }
+}
+
+/// Where the rule at `at` is after the rule at `from` was moved to `to`.
+fn index_after_move(at: usize, from: usize, to: usize) -> usize {
+    if at == from {
+        to
+    } else if from < at && at <= to {
+        at - 1
+    } else if to <= at && at < from {
+        at + 1
+    } else {
+        at
+    }
+}
+
+/// The controls of one opened rule. Returns true when anything changed.
+fn rule_fields(ui: &mut egui::Ui, id: egui::Id, r: &mut crate::model::CategoryRule) -> bool {
+    let mut dirty = false;
+    let labels = [t("Name"), t("file types"), t("name pattern"), t("changed in last"), t("size from"), t("applies to"), t("shortcut points to"), t("sort by")];
+    // Fields take what the labels leave, so nothing is cut off in a narrow window.
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let label_w = labels.iter().map(|l| ui.painter().layout_no_wrap(l.to_string(), font.clone(), crate::theme::text()).size().x).fold(0.0, f32::max);
+    let w = (ui.available_width() - label_w - 24.0).clamp(100.0, 280.0);
+    let field = |ui: &mut egui::Ui, value: &mut String, hint: &str| ui.add_sized([w, 26.0], egui::TextEdit::singleline(value).vertical_align(egui::Align::Center).hint_text(hint)).changed();
+    egui::Grid::new(id.with("fields")).num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+        same_height(ui);
+        ui.label(labels[0]);
+        dirty |= field(ui, &mut r.name, "");
+        ui.end_row();
+        ui.label(labels[1]);
+        let mut exts = r.exts.join(", ");
+        // While typing, the text is kept as typed (a trailing comma would vanish otherwise).
+        let typed = id.with("types");
+        if let Some(t) = ui.data(|d| d.get_temp::<String>(typed)) {
+            if parse_types(&t) == r.exts {
+                exts = t;
+            }
+        }
+        if field(ui, &mut exts, t("types: zip, rar, 7z")) {
+            r.exts = parse_types(&exts);
+            ui.data_mut(|d| d.insert_temp(typed, exts.clone()));
+            dirty = true;
+        }
+        ui.end_row();
+        ui.label(labels[2]);
+        dirty |= field(ui, &mut r.pattern, t("name: *invoice*"));
+        ui.end_row();
+        ui.label(labels[3]);
+        dirty |= ui.add(egui::DragValue::new(&mut r.days).range(0..=3650).suffix(t(" days"))).on_hover_text(t("0 = any age")).changed();
+        ui.end_row();
+        ui.label(labels[4]);
+        ui.horizontal(|ui| {
+            dirty |= ui.add(egui::DragValue::new(&mut r.min_mb).range(0..=1_000_000).suffix(" MB")).on_hover_text(t("0 = no limit")).changed();
+            ui.label(t("to"));
+            dirty |= ui.add(egui::DragValue::new(&mut r.max_mb).range(0..=1_000_000).suffix(" MB")).on_hover_text(t("0 = no limit")).changed();
+        });
+        ui.end_row();
+        ui.label(labels[5]);
+        let kinds = [t("files and folders"), t("files only"), t("folders only")];
+        let mut kind = (r.kind as usize).min(2);
+        egui::ComboBox::from_id_salt(id.with("kind")).width(w.min(180.0)).selected_text(kinds[kind]).show_ui(ui, |ui| {
+            for (k, n) in kinds.iter().enumerate() {
+                if ui.selectable_value(&mut kind, k, *n).changed() {
+                    r.kind = k as u8;
+                    dirty = true;
+                }
+            }
+        });
+        ui.end_row();
+        ui.label(labels[6]);
+        dirty |= ui.add_sized([w, 26.0], egui::TextEdit::singleline(&mut r.target).vertical_align(egui::Align::Center).hint_text(t("e.g. steamapps"))).on_hover_text(t("Part of the path the shortcut opens, or a pattern with * and ?")).changed();
+        ui.end_row();
+        ui.label(labels[7]);
+        let sorts = sort_names();
+        let mut sort = (r.sort as usize).min(4);
+        egui::ComboBox::from_id_salt(id.with("sort")).width(w.min(180.0)).selected_text(sorts[sort]).show_ui(ui, |ui| {
+            for (k, n) in sorts.iter().enumerate() {
+                if ui.selectable_value(&mut sort, k, *n).changed() {
+                    r.sort = k as u8;
+                    dirty = true;
+                }
+            }
+        });
+        ui.end_row();
+        if (1..=4).contains(&r.sort) {
+            ui.label("");
+            let dirs = sort_directions(r.sort);
+            let mut rev = r.sort_reverse as usize;
+            egui::ComboBox::from_id_salt(id.with("sortdir")).width(w.min(180.0)).selected_text(dirs[rev]).show_ui(ui, |ui| {
+                for (k, n) in dirs.iter().enumerate() {
+                    if ui.selectable_value(&mut rev, k, *n).changed() {
+                        r.sort_reverse = k == 1;
+                        dirty = true;
+                    }
+                }
+            });
+            ui.end_row();
+        }
+    });
+    dirty
+}
+
+/// "jpg, .PNG; gif" as the list of types a rule keeps.
+fn parse_types(text: &str) -> Vec<String> {
+    text.split([',', ' ', ';']).map(|e| e.trim().trim_start_matches('.').to_lowercase()).filter(|e| !e.is_empty()).collect()
+}
+
+/// The list of sorting rules: one line per rule that reads like a sentence, with a drag handle,
+/// up / down and remove; a click opens its controls below (one at a time). Returns true when
+/// anything changed. `items`: the desktop items these rules would sort now, to show how many
+/// each takes (with the first names on hover).
 pub(super) fn rules_editor(ui: &mut egui::Ui, salt: &str, rules: &mut Vec<crate::model::CategoryRule>, items: &[&DeskItem], each: bool) -> bool {
     let mut dirty = false;
     let mut remove = None;
+    let mut moved: Option<(usize, usize)> = None;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let preview = if each { crate::model::rule_preview_each(rules, items.iter().copied(), now) } else { crate::model::rule_preview(rules, items.iter().copied(), now) };
     let editor_id = egui::Id::new(("rules-editor", salt));
-    let mut rects: Vec<egui::Rect> = Vec::with_capacity(rules.len());
+    let (open_id, confirm_id, len_id) = (editor_id.with("open"), editor_id.with("confirm"), editor_id.with("len"));
+    let mut open: Option<usize> = ui.data(|d| d.get_temp(open_id));
+    let mut confirm: Option<usize> = ui.data(|d| d.get_temp(confirm_id));
+    // A rule just added (the button is the caller's) opens at once.
+    let before: Option<usize> = ui.data(|d| d.get_temp(len_id));
+    if before.is_some_and(|n| n + 1 == rules.len()) && rules.last().is_some_and(|r| r.name == t("New tab")) {
+        open = Some(rules.len() - 1);
+        confirm = None;
+    }
+    let count = rules.len();
+    let mut rects: Vec<egui::Rect> = Vec::with_capacity(count);
     for (i, r) in rules.iter_mut().enumerate() {
-        let row = ui.horizontal_wrapped(|ui| {
-            same_height(ui);
-            let id = editor_id.with(i);
-            ui.dnd_drag_source(id, RuleDrag(i, editor_id), |ui| {
+        let (line, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 34.0), egui::Sense::click());
+        let is_open = open == Some(i);
+        let fill = if resp.hovered() { crate::theme::hover() } else { crate::theme::card() };
+        ui.painter().rect_filled(line, egui::CornerRadius::same(7), fill);
+        let handle = egui::Rect::from_min_size(line.min + egui::vec2(4.0, 4.0), egui::vec2(18.0, 26.0));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(handle));
+        child
+            .dnd_drag_source(editor_id.with(i), RuleDrag(i, editor_id), |ui| {
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(18.0, 26.0), egui::Sense::hover());
                 let c = crate::theme::soft();
                 for k in 0..3 {
@@ -1220,100 +1400,75 @@ pub(super) fn rules_editor(ui: &mut egui::Ui, salt: &str, rules: &mut Vec<crate:
             })
             .response
             .on_hover_text(t("Drag to change the order"));
-            dirty |= ui.add_sized([180.0, 26.0], egui::TextEdit::singleline(&mut r.name).vertical_align(egui::Align::Center)).changed();
-            let mut exts = r.exts.join(", ");
-            if ui.add_sized([240.0, 26.0], egui::TextEdit::singleline(&mut exts).vertical_align(egui::Align::Center).hint_text(t("types: zip, rar, 7z"))).changed() {
-                r.exts = exts
-                    .split([',', ' ', ';'])
-                    .map(|e| e.trim().trim_start_matches('.').to_lowercase())
-                    .filter(|e| !e.is_empty())
-                    .collect();
-                dirty = true;
-            }
-            dirty |= ui.add_sized([140.0, 26.0], egui::TextEdit::singleline(&mut r.pattern).vertical_align(egui::Align::Center).hint_text(t("name: *invoice*"))).changed();
-        });
-        // Second line: age, size range, files or folders. Kept short enough not to wrap, so a
-        // word never ends up on another line than its value.
-        let more = ui.horizontal_wrapped(|ui| {
-            same_height(ui);
-            ui.add_space(22.0);
-            ui.label(t("changed in last"));
-            dirty |= ui.add(egui::DragValue::new(&mut r.days).range(0..=3650).suffix(t(" days"))).on_hover_text(t("0 = any age")).changed();
-            ui.add_space(10.0);
-            ui.label(t("size from"));
-            dirty |= ui.add(egui::DragValue::new(&mut r.min_mb).range(0..=1_000_000).suffix(" MB")).on_hover_text(t("0 = no limit")).changed();
-            ui.label(t("to"));
-            dirty |= ui.add(egui::DragValue::new(&mut r.max_mb).range(0..=1_000_000).suffix(" MB")).on_hover_text(t("0 = no limit")).changed();
-            let names = [t("files and folders"), t("files only"), t("folders only")];
-            let mut kind = (r.kind as usize).min(2);
-            egui::ComboBox::from_id_salt(editor_id.with(("kind", i))).width(140.0).selected_text(names[kind]).show_ui(ui, |ui| {
-                for (k, n) in names.iter().enumerate() {
-                    if ui.selectable_value(&mut kind, k, *n).changed() {
-                        r.kind = k as u8;
-                        dirty = true;
-                    }
-                }
-            });
-        });
-        // Third line: where a shortcut points, and remove.
-        let last = ui.horizontal_wrapped(|ui| {
-            same_height(ui);
-            ui.add_space(22.0);
-            ui.label(t("shortcut points to"));
-            dirty |= ui.add_sized([150.0, 26.0], egui::TextEdit::singleline(&mut r.target).vertical_align(egui::Align::Center).hint_text(t("e.g. steamapps"))).on_hover_text(t("Part of the path the shortcut opens, or a pattern with * and ?")).changed();
-            ui.add_space(10.0);
-            if ui.add_sized([76.0, 26.0], egui::Button::new(t("Remove"))).clicked() {
+        // Up, down and remove at the right, then the live count.
+        let right = egui::Rect::from_min_max(egui::pos2(line.center().x, line.top()), line.right_bottom() - egui::vec2(4.0, 0.0));
+        let mut buttons = ui.new_child(egui::UiBuilder::new().max_rect(right).layout(egui::Layout::right_to_left(egui::Align::Center)));
+        same_height(&mut buttons);
+        buttons.spacing_mut().item_spacing.x = 4.0;
+        buttons.spacing_mut().button_padding.x = 6.0;
+        let sure = confirm == Some(i);
+        let text = if sure { t("Really?").to_string() } else { icon::DELETE.to_string() };
+        if buttons.button(text).on_hover_text(t("Remove")).clicked() {
+            if sure {
                 remove = Some(i);
+            } else {
+                confirm = Some(i);
             }
-        });
-        // Fourth line: the order of this search's tab.
-        let order = ui.horizontal_wrapped(|ui| {
-            same_height(ui);
-            ui.add_space(22.0);
-            ui.label(t("sort by"));
-            let sorts = [t("like the box"), t("Name"), t("Date modified"), t("Size"), t("Type")];
-            let mut sort = (r.sort as usize).min(4);
-            egui::ComboBox::from_id_salt(editor_id.with(("sort", i))).width(140.0).selected_text(sorts[sort]).show_ui(ui, |ui| {
-                for (k, n) in sorts.iter().enumerate() {
-                    if ui.selectable_value(&mut sort, k, *n).changed() {
-                        r.sort = k as u8;
-                        dirty = true;
-                    }
-                }
-            });
-            if (1..=4).contains(&r.sort) {
-                let dirs: [&str; 2] = match r.sort {
-                    2 => [t("Newest first"), t("Oldest first")],
-                    3 => [t("Biggest first"), t("Smallest first")],
-                    _ => [t("A to Z"), t("Z to A")],
-                };
-                let mut rev = r.sort_reverse as usize;
-                egui::ComboBox::from_id_salt(editor_id.with(("sortdir", i))).width(140.0).selected_text(dirs[rev]).show_ui(ui, |ui| {
-                    for (k, n) in dirs.iter().enumerate() {
-                        if ui.selectable_value(&mut rev, k, *n).changed() {
-                            r.sort_reverse = k == 1;
-                            dirty = true;
-                        }
-                    }
-                });
-            }
-        });
-        rects.push(row.response.rect.union(more.response.rect).union(last.response.rect).union(order.response.rect));
-        if let Some(p) = preview.get(i) {
+        }
+        if buttons.add_enabled(i + 1 < count, egui::Button::new(icon::DOWN.to_string())).on_hover_text(t("Move down")).clicked() {
+            moved = Some((i, i + 1));
+        }
+        if buttons.add_enabled(i > 0, egui::Button::new(icon::UP.to_string())).on_hover_text(t("Move up")).clicked() {
+            moved = Some((i, i - 1));
+        }
+        let hit = preview.get(i).map(|p| {
             let text = match p.count {
                 0 => t("Takes nothing now").to_string(),
                 1 => t("Takes 1 item now").to_string(),
                 n => tf("Takes {} items now", &[&n]),
             };
-            ui.horizontal(|ui| {
-                ui.add_space(22.0);
-                let l = ui.label(egui::RichText::new(text).size(11.5).color(crate::theme::faint()));
-                if !p.sample.is_empty() {
-                    let more = if p.count > p.sample.len() { "\n…" } else { "" };
-                    l.on_hover_text(format!("{}{}", p.sample.join("\n"), more));
+            let tip = if p.sample.is_empty() { text.clone() } else { format!("{text}\n{}{}", p.sample.join("\n"), if p.count > p.sample.len() { "\n…" } else { "" }) };
+            buttons.label(egui::RichText::new(p.count.to_string()).size(11.5).color(crate::theme::faint())).on_hover_text(tip);
+            text
+        });
+        // Name, then the sentence, in the room that is left; both end in "…" when too long.
+        let (x0, x1) = (line.left() + 28.0, buttons.min_rect().left() - 8.0);
+        let one_line = |text: String, size: f32, color: Color32, width: f32| {
+            let mut job = egui::text::LayoutJob::simple(text, FontId::proportional(size), color, width.max(1.0));
+            job.wrap.max_rows = 1;
+            job.wrap.break_anywhere = true;
+            job.wrap.overflow_character = Some('…');
+            ui.painter().layout_job(job)
+        };
+        let room = (x1 - x0).max(0.0);
+        let name = one_line(r.name.clone(), 14.0, crate::theme::strong(), (room * 0.45).max(60.0).min(room));
+        let rest = room - name.size().x - 10.0;
+        let name_w = name.size().x;
+        ui.painter().galley(egui::pos2(x0, line.center().y - name.size().y / 2.0), name, crate::theme::strong());
+        if rest > 24.0 {
+            let words = one_line(rule_sentence(r, 6), 12.5, crate::theme::soft(), rest);
+            ui.painter().galley(egui::pos2(x0 + name_w + 10.0, line.center().y - words.size().y / 2.0), words, crate::theme::soft());
+        }
+        let resp = resp.on_hover_ui(|ui| {
+            ui.label(format!("{}: {}", r.name, rule_sentence(r, usize::MAX)));
+        });
+        if resp.clicked() {
+            open = if is_open { None } else { Some(i) };
+            confirm = None;
+        }
+        let mut whole = line;
+        if open == Some(i) {
+            let shown = egui::Frame::new().fill(crate::theme::card()).corner_radius(egui::CornerRadius::same(7)).inner_margin(10.0).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                dirty |= rule_fields(ui, editor_id.with(("rule", i)), r);
+                if let Some(text) = &hit {
+                    ui.label(egui::RichText::new(text).size(11.5).color(crate::theme::faint()));
                 }
             });
+            whole = whole.union(shown.response.rect);
         }
+        rects.push(whole);
+        ui.add_space(2.0);
     }
     // Drag and drop: where would the rule go, show a line there, move it on release.
     let ctx = ui.ctx().clone();
@@ -1326,18 +1481,72 @@ pub(super) fn rules_editor(ui: &mut egui::Ui, salt: &str, rules: &mut Vec<crate:
                 let y = if at < rects.len() { rects[at].top() - 3.0 } else { rects[rects.len() - 1].bottom() + 3.0 };
                 ui.painter().line_segment([egui::pos2(x0, y), egui::pos2(x1, y)], egui::Stroke::new(2.0_f32, ui.visuals().selection.stroke.color));
                 if ctx.input(|i| i.pointer.any_released()) {
-                    let to = if at > p.0 { at - 1 } else { at };
-                    if crate::model::move_item(rules, p.0, to) {
-                        dirty = true;
-                    }
+                    moved = Some((p.0, if at > p.0 { at - 1 } else { at }));
                     egui::DragAndDrop::clear_payload(&ctx);
                 }
             }
         }
     }
+    if let Some((from, to)) = moved {
+        if crate::model::move_item(rules, from, to) {
+            open = open.map(|o| index_after_move(o, from, to));
+            confirm = None;
+            dirty = true;
+        }
+    }
     if let Some(i) = remove {
         rules.remove(i);
+        open = open.filter(|o| *o != i).map(|o| if o > i { o - 1 } else { o });
+        confirm = None;
         dirty = true;
     }
+    ui.data_mut(|d| {
+        match open {
+            Some(v) => d.insert_temp(open_id, v),
+            None => d.remove::<usize>(open_id),
+        }
+        match confirm {
+            Some(v) => d.insert_temp(confirm_id, v),
+            None => d.remove::<usize>(confirm_id),
+        }
+        d.insert_temp(len_id, rules.len());
+    });
     dirty
+}
+
+#[cfg(test)]
+mod rule_line_tests {
+    use super::*;
+    use crate::model::CategoryRule;
+
+    #[test]
+    fn a_rule_reads_like_a_sentence() {
+        let r = CategoryRule { exts: vec!["jpg".into(), "png".into(), "gif".into()], days: 7, min_mb: 10, ..Default::default() };
+        assert_eq!(rule_sentence(&r, 6), "jpg, png, gif · newer than 7 days · bigger than 10 MB");
+        assert_eq!(rule_sentence(&r, 2), "jpg, png, … · newer than 7 days · bigger than 10 MB");
+        let r = CategoryRule { pattern: "*invoice*".into(), days: 1, min_mb: 1, max_mb: 5, kind: 2, target: "games".into(), ..Default::default() };
+        assert_eq!(rule_sentence(&r, 6), "named *invoice* · newer than 1 day · 1 to 5 MB · folders only · shortcut to games");
+        let r = CategoryRule { sort: 2, sort_reverse: true, ..Default::default() };
+        assert_eq!(rule_sentence(&r, 6), "no conditions yet, takes nothing · sort by: Date modified, Oldest first");
+    }
+
+    #[test]
+    fn the_open_rule_follows_a_move() {
+        let mut v = vec![0, 1, 2, 3];
+        for (from, to) in [(0, 3), (3, 0), (1, 2), (2, 1)] {
+            for at in 0..4 {
+                let was = v[at];
+                let mut after = v.clone();
+                let x = after.remove(from);
+                after.insert(to, x);
+                assert_eq!(after[index_after_move(at, from, to)], was);
+            }
+            v = vec![0, 1, 2, 3];
+        }
+    }
+
+    #[test]
+    fn typed_types_are_tidied() {
+        assert_eq!(parse_types(" .JPG, png;gif ,"), vec!["jpg", "png", "gif"]);
+    }
 }
