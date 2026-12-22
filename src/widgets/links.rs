@@ -233,6 +233,10 @@ fn entries(data: &Value) -> Vec<(String, String)> {
 }
 
 impl DeskWidget for Links {
+    fn needs_setup(&self) -> bool {
+        true
+    }
+
     fn ui(&self, ui: &mut Ui, data: &mut Value) -> WidgetOutput {
         let sc = text_scale(data);
         let list = entries(data);

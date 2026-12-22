@@ -877,7 +877,7 @@ fn rename_box_or_tab(ui: &mut egui::Ui, fence: &mut Fence, st: &mut UiState, rec
                         None => fence.name = t,
                         Some(i) => {
                             if let Some(tab) = fence.tabs.get_mut(i) {
-                                tab.name = t;
+                                tab.name = crate::i18n::renamed_tab(&tab.name, &crate::i18n::box_tab_name(&tab.name, false), t);
                             }
                         }
                     }
@@ -910,7 +910,7 @@ fn tabs_strip(
     let mut dirty = false;
     let names: Vec<String> = tabs.iter().map(|t| t.0.clone()).collect();
     // The program's own tab names are drawn in the chosen language (`names` keeps the saved ones).
-    let shown: Vec<String> = if fence.rule_tabs() { names.iter().map(|n| crate::i18n::tab_name(n)).collect() } else { names.clone() };
+    let shown: Vec<String> = names.iter().map(|n| crate::i18n::box_tab_name(n, fence.rule_tabs())).collect();
     let rects = fv::paint_tabs(painter, fence, strip, &shown, sel, 1.0);
     // Tabs can be dragged to a new place (only boxes with several tabs, not widgets; folders only when split by kind).
     let can_reorder = rects.len() > 1 && fence.widget.is_none() && (fence.folder.is_none() || fence.rule_tabs());

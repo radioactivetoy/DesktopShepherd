@@ -48,6 +48,11 @@ pub struct WidgetOutput {
 
 pub trait DeskWidget {
     fn ui(&self, ui: &mut Ui, data: &mut Value) -> WidgetOutput;
+    /// A new one is empty until something is chosen in its settings (a place, a link, a picture…):
+    /// they open straight away.
+    fn needs_setup(&self) -> bool {
+        false
+    }
     /// Whether the widget has options for the settings window (Personalize > Widget settings).
     fn has_settings(&self) -> bool {
         false
@@ -79,7 +84,7 @@ pub const REGISTRY: &[WidgetKind] = &[
     WidgetKind { id: "timer", label: "Timer", icon: '\u{E916}', default_size: [260.0, 190.0], make: || Box::new(crate::timer::Timer) },
     WidgetKind { id: "calendar", label: "Calendar", icon: '\u{E787}', default_size: [290.0, 270.0], make: || Box::new(Calendar) },
     WidgetKind { id: "todo", label: "To-do list", icon: '\u{E73A}', default_size: [290.0, 280.0], make: || Box::new(Todo) },
-    WidgetKind { id: "agenda", label: "Agenda (online calendars)", icon: '\u{E8BF}', default_size: [320.0, 300.0], make: || Box::new(Agenda) },
+    WidgetKind { id: "agenda", label: "Agenda", icon: '\u{E8BF}', default_size: [320.0, 300.0], make: || Box::new(Agenda) },
     WidgetKind { id: "picture", label: "Picture frame", icon: '\u{EB9F}', default_size: [320.0, 240.0], make: || Box::new(Picture) },
     WidgetKind { id: "links", label: "Links", icon: '\u{E71B}', default_size: [300.0, 280.0], make: || Box::new(Links) },
     // Drawn by the box itself (it needs the icon cache): see `recent_widget` in app.rs.

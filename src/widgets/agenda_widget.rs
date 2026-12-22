@@ -19,6 +19,10 @@ fn agenda_urls(data: &Value) -> Vec<String> {
 }
 
 impl DeskWidget for Agenda {
+    fn needs_setup(&self) -> bool {
+        true
+    }
+
     fn ui(&self, ui: &mut Ui, data: &mut Value) -> WidgetOutput {
         let sc = text_scale(data);
         let acc = widget_accent(data, Color32::from_rgb(70, 140, 230));
