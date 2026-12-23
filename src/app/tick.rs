@@ -690,7 +690,12 @@ impl DeskApp {
             #[cfg(windows)]
             if desktop::take_restack_request() {
                 let now = Instant::now();
-                self.restack_at.extend([now + Duration::from_millis(700), now + Duration::from_millis(2500)]);
+                // A program was started from a box: no blind re-stack (it moved every box and shadow one after
+                // another, twice, and the boxes flickered where they overlap). The window stack is looked at
+                // instead, soon and once more when a slow program has shown its window; the boxes move only
+                // if one is in front of a program (see the stack check below).
+                desktop::ask_stack_check();
+                self.stack_recheck = Some(self.stack_recheck.map_or(now + Duration::from_millis(2500), |t| t.min(now + Duration::from_millis(2500))));
             }
             #[cfg(windows)]
             if crate::runloop::take_explorer_restarted() {
