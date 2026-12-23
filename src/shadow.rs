@@ -333,6 +333,9 @@ mod imp {
 
     fn apply_visibility(b: isize, e: &mut Entry) {
         let want = !e.app_hidden && !e.faded && !e.waiting;
+        if want != e.shown {
+            crate::desktop::probe(|| format!("shadow of box window {b:#x} {}", if want { "shown" } else { "hidden" }));
+        }
         unsafe {
             let h = HWND(e.hwnd as *mut _);
             if want {
@@ -447,6 +450,7 @@ mod imp {
             };
             // Step 2 (not locked): draw the picture and hand it to Windows.
             let (hwnd, alpha) = hwnd;
+            crate::desktop::probe(|| format!("shadow of box window {b:#x} redrawn"));
             let ok = render(hwnd, bw, bht, m, corner_px, eff, strength_pct as f32 / 100.0, rgb, dir, (wr.left, wr.top), alpha);
             // Step 3 (locked): note the result.
             let Ok(mut all) = SHADOWS.lock() else { return };

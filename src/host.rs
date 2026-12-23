@@ -363,6 +363,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             LRESULT(0)
         }
         0x02A3 /* WM_MOUSELEAVE */ => {
+            crate::desktop::probe(|| format!("box window {:#x}: the mouse left it", h.0 as isize));
             if let Ok(mut s) = shared.lock() {
                 s.tracking = false;
             }
@@ -1522,6 +1523,7 @@ impl HostSystem {
             // The glass is shaped after the contents, which decide how much of the box shows.
             let shown = drawn.map_or(ht, |d| ((d * ppp).round().max(1.0) as u32).min(ht));
             if changed || retry || h.applied.map(|a| a.1) != Some(shown) {
+                crate::desktop::probe(|| format!("box {id}: glass layers re-applied (look changed: {changed}, retry: {retry})"));
                 // Each change makes Windows recompose the box: only send what changed.
                 let mut failed = false;
                 if let Some(g) = h.glass.as_mut() {

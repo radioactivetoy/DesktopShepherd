@@ -743,7 +743,9 @@ impl DeskApp {
                 let recheck = self.stack_recheck.is_some_and(|t| t <= now);
                 if asked || recheck {
                     self.stack_recheck = None;
-                    if desktop::boxes_over_app_window() {
+                    let over = desktop::boxes_over_app_window();
+                    desktop::probe(|| format!("stack check: a box is in front of a program: {}", if over { "yes" } else { "no" }));
+                    if over {
                         storage::log_line("a program was under the boxes: re-stacking them");
                         let all: Vec<isize> = self.ui.hwnds.values().copied().collect();
                         for h in desktop::bottom_first(&all) {
@@ -762,6 +764,7 @@ impl DeskApp {
                 if self.restack_at.iter().any(|t| *t <= now) {
                     self.restack_at.retain(|t| *t > now);
                     storage::log_line(&format!("re-stacking {} boxes", self.ui.hwnds.len()));
+                    desktop::probe(|| format!("blind re-stack of {} boxes", self.ui.hwnds.len()));
                     let all: Vec<isize> = self.ui.hwnds.values().copied().collect();
                     for h in desktop::bottom_first(&all) {
                         desktop::send_to_bottom(h);

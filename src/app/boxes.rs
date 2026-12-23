@@ -190,6 +190,7 @@ impl DeskApp {
                         crate::widgets::release_textures(&hosts.ctx, fence.id);
                     }
                     if self.occluded.insert(fence.id) {
+                        desktop::probe(|| format!("box {} paused (wholly covered or hidden from view)", fence.id));
                         hosts.set_occluded(fence.id);
                     }
                     settle_roll(&mut self.ui, hosts, fence);
@@ -303,6 +304,7 @@ impl DeskApp {
                     }
                 }
                 if drew {
+                    desktop::probe(|| format!("box {id} redrawn (forced by: {}{}{}{}{}{}; otherwise input, timer or glass change)", if force_all { "redraw-all " } else { "" }, if ink_force { "text-colour " } else { "" }, if was_occluded { "resumed-after-cover " } else { "" }, if pic_changed { "picture " } else { "" }, if wall_blur_changed { "wallpaper-blur " } else { "" }, if turning { "rolling" } else { "" }));
                     DRAW_STATS.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     DRAW_US.fetch_add(t0.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
                 }

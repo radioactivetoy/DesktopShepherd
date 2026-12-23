@@ -813,6 +813,7 @@ fn send_to_bottom_with(desk: Option<windows::Win32::Foundation::HWND>, hwnd: isi
             GetWindow, GetWindowLongW, GetWindowThreadProcessId, IsWindowVisible, SetWindowPos, GWL_EXSTYLE, GW_HWNDPREV, HWND_BOTTOM, HWND_TOP, WS_EX_TOPMOST,
             SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
         };
+        probe(|| format!("box window {hwnd:#x} put just above the desktop (send_to_bottom)"));
         let me = GetCurrentProcessId();
         let after = match desk {
             _ if REVEAL.load(std::sync::atomic::Ordering::SeqCst) => windows::Win32::UI::WindowsAndMessaging::HWND_TOPMOST,
@@ -866,6 +867,40 @@ pub fn ask_stack_check() {
 
 pub fn take_stack_check() -> bool {
     STACK_CHECK_ASKED.swap(false, std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Test-copy diagnostics: what the boxes do in the seconds after a window event (a window shows, comes
+/// forward, is restored). Lines go to the log with the time since the first event of the burst, so a
+/// flicker can be matched with what caused it. Costs nothing when no window event happened lately.
+static WINDOW_BURST: std::sync::Mutex<Option<(std::time::Instant, std::time::Instant, &'static str, u32)>> = std::sync::Mutex::new(None);
+
+/// A window event arrived (called from the window-notice callbacks). Events less than 0.4 s apart are one burst.
+pub fn note_window_event(kind: &'static str) {
+    let now = std::time::Instant::now();
+    let Ok(mut b) = WINDOW_BURST.lock() else { return };
+    match *b {
+        Some((start, last, k, lines)) if now.duration_since(last) < std::time::Duration::from_millis(400) => {
+            *b = Some((start, now, k, lines));
+        }
+        _ => {
+            *b = Some((now, now, kind, 0));
+            drop(b);
+            crate::storage::log_line(&format!("probe: window event ({kind})"));
+        }
+    }
+}
+
+/// Logs `what` when it happens within 3 s of a window event (at most 60 lines per burst).
+pub fn probe(what: impl FnOnce() -> String) {
+    let Ok(mut b) = WINDOW_BURST.lock() else { return };
+    let Some((start, last, kind, lines)) = *b else { return };
+    let ms = start.elapsed().as_millis();
+    if ms > 3000 || lines >= 60 {
+        return;
+    }
+    *b = Some((start, last, kind, lines + 1));
+    drop(b);
+    crate::storage::log_line(&format!("probe: +{ms} ms after {kind}: {}", what()));
 }
 
 /// One window in the stack, for `box_over_app`: one of our visible boxes, another program's ordinary
@@ -971,6 +1006,7 @@ pub fn raise_above_boxes(hwnd: isize) {
             GetClassNameW, GetTopWindow, GetWindow, GetWindowLongW, GetWindowThreadProcessId, IsWindowVisible, SetWindowPos, GWL_EXSTYLE, GW_HWNDNEXT, GW_HWNDPREV,
             HWND_TOP, HWND_TOPMOST, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WS_EX_TOPMOST,
         };
+        probe(|| format!("box window {hwnd:#x} raised above the other boxes"));
         let me = GetCurrentProcessId();
         let mut w = GetTopWindow(None).unwrap_or_default();
         let mut guard = 0;
@@ -1092,6 +1128,7 @@ pub fn watch_show_desktop() {
         }
         unsafe extern "system" fn cb(_h: HWINEVENTHOOK, _ev: u32, hwnd: HWND, _o: i32, _c: i32, _t: u32, _ms: u32) {
             // Any window came to the front: the app re-checks whether the desktop has the focus.
+            note_window_event("foreground");
             request_fullscreen_check();
             crate::runloop::wake_after(std::time::Duration::ZERO);
             if let Ok(mut t) = FG_CHANGED_AT.lock() {
@@ -1219,6 +1256,7 @@ pub fn watch_show_desktop() {
 
         // A window minimized or restored: the monitor it covered may be free (or covered) again.
         unsafe extern "system" fn minimize_cb(_h: HWINEVENTHOOK, _ev: u32, _hwnd: HWND, _o: i32, _c: i32, _t: u32, _ms: u32) {
+            note_window_event("minimize/restore");
             request_fullscreen_check();
             ask_stack_check(); // a restored window may come back under the boxes
         }
@@ -1242,6 +1280,7 @@ pub fn watch_show_desktop() {
                 return; // OBJID_WINDOW only: not a child control or an accessible part
             }
             if GetAncestor(hwnd, GA_PARENT) == GetDesktopWindow() {
+                note_window_event("window shown");
                 ask_stack_check();
             }
         }
