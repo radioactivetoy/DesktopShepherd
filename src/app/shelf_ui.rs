@@ -11,8 +11,8 @@ use std::collections::HashSet;
 const COPY: u32 = 1;
 const MOVE: u32 = 2;
 
-/// Draws the shelf; returns true when its list changed (the layout is then saved).
-pub(super) fn shelf_widget(ui: &mut egui::Ui, id: u64, data: &mut serde_json::Value, icons: &mut IconCache, actions: &mut Vec<Act>) -> bool {
+/// Draws the shelf (`here`: the box on the screen, points); returns true when its list changed (the layout is then saved).
+pub(super) fn shelf_widget(ui: &mut egui::Ui, id: u64, data: &mut serde_json::Value, icons: &mut IconCache, actions: &mut Vec<Act>, here: Option<Rect>) -> bool {
     let ctx = ui.ctx().clone();
     let sc = widgets::text_scale(data);
     let mut changed = false;
@@ -121,28 +121,32 @@ pub(super) fn shelf_widget(ui: &mut egui::Ui, id: u64, data: &mut serde_json::Va
         }
     });
 
-    // The bar: "Drag all out" (a handle to take everything, or the selection) and "Clear".
+    // The bar: two quiet text actions. "Select all" selects every file (dragging any selected tile
+    // then takes all of them); "Clear shelf" takes everything off (the files stay where they are).
     ui.add_space(4.0);
     let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), bar_h), Sense::hover());
-    let clear_w = 80.0 * sc;
-    let drag_rect = Rect::from_min_max(bar.min, Pos2::new(bar.max.x - clear_w - 6.0, bar.max.y));
-    let clear_rect = Rect::from_min_max(Pos2::new(bar.max.x - clear_w, bar.min.y), bar.max);
-    let drag_resp = ui.interact(drag_rect, egui::Id::new(("shelf-all", id)), Sense::click_and_drag());
+    let all_selected = selected.len() == list.len();
+    let sel_g = ui.painter().layout_no_wrap(t("Select all").to_string(), FontId::proportional(12.5 * sc), crate::ink::text());
+    let clear_g = ui.painter().layout_no_wrap(t("Clear shelf").to_string(), FontId::proportional(12.5 * sc), crate::ink::text());
+    let sel_rect = Rect::from_min_size(bar.min, Vec2::new(sel_g.size().x + 20.0, bar_h));
+    let clear_rect = Rect::from_min_max(Pos2::new((bar.max.x - clear_g.size().x - 20.0).max(sel_rect.max.x), bar.min.y), bar.max);
+    let sel_resp = ui.interact(sel_rect, egui::Id::new(("shelf-all", id)), Sense::click());
     let clear_resp = ui.interact(clear_rect, egui::Id::new(("shelf-clear", id)), Sense::click());
-    let n_sel = selected.len();
-    let label = if n_sel > 0 { tf("Drag the {} selected out", &[&n_sel]) } else { tf("Drag all {} out", &[&list.len()]) };
-    {
+    for (r, resp, g, on) in [(sel_rect, &sel_resp, sel_g, all_selected), (clear_rect, &clear_resp, clear_g, false)] {
         let p = ui.painter();
-        let fill = if drag_resp.hovered() || drag_resp.dragged() { accent } else { accent.gamma_multiply(0.85) };
-        p.rect_filled(drag_rect, 8.0, fill);
-        let g = one_line_of(p, &label, 13.0 * sc, Color32::WHITE, drag_rect.width() - 12.0);
-        p.galley(drag_rect.center() - g.size() / 2.0, g, Color32::WHITE);
-        let col = if clear_resp.hovered() { crate::ink::text() } else { crate::ink::faint() };
-        p.text(clear_rect.center(), egui::Align2::CENTER_CENTER, t("Clear shelf"), FontId::proportional(12.5 * sc), col);
+        let pill = Rect::from_center_size(r.center(), Vec2::new(r.width(), bar_h - 8.0 * sc));
+        if resp.hovered() {
+            p.rect_filled(pill, pill.height() / 2.0, crate::ink::row_hover());
+        }
+        let col = if resp.hovered() || on { crate::ink::text() } else { crate::ink::faint() };
+        let tg = p.layout_no_wrap(g.job.text.clone(), FontId::proportional(12.5 * sc), col);
+        p.galley(r.center() - tg.size() / 2.0, tg, col);
     }
-    let drag_resp = drag_resp.on_hover_text(t("Drag this to take them out together"));
-    if drag_resp.drag_started() {
-        out = Some(if n_sel > 0 { list.iter().filter(|q| selected.contains(*q)).cloned().collect() } else { list.clone() });
+    if sel_resp.clicked() {
+        selected.clear();
+        if !all_selected {
+            selected.extend(list.iter().cloned());
+        }
     }
     if clear_resp.clicked() {
         changed |= crate::shelf::clear(data);
@@ -152,10 +156,39 @@ pub(super) fn shelf_widget(ui: &mut egui::Ui, id: u64, data: &mut serde_json::Va
         changed |= crate::shelf::remove(data, &p);
         selected.remove(&p);
     }
+    // A drag has begun: like the icons of a box, the files are handed to Windows' own drag once the
+    // mouse leaves the box (then the program under it can take them). Until then a small badge
+    // follows the mouse.
+    let drag_id = egui::Id::new(("shelf-drag", id));
     if let Some(paths) = out {
-        actions.push(Act::DragOut { from: id, paths, effects });
-        // Afterwards the files that were moved away come off the shelf.
-        ctx.data_mut(|d| d.insert_temp(recheck, true));
+        storage::log_line(&format!("shelf {id}: drag of {} file(s) started", paths.len()));
+        ctx.data_mut(|d| d.insert_temp(drag_id, (paths, effects)));
+    }
+    if let Some((paths, effects)) = ctx.data(|d| d.get_temp::<(Vec<String>, u32)>(drag_id)) {
+        let (down, pos) = ctx.input(|i| (i.pointer.primary_down(), i.pointer.latest_pos()));
+        // Where the mouse is on the screen (not from the window's own coordinates: the box keeps the
+        // mouse while the button is down, also outside its edge).
+        let outside = match (here, desktop::cursor_points(desktop::system_scale())) {
+            (Some(r), Some(c)) => !r.contains(c),
+            _ => pos.is_some_and(|p| !ctx.screen_rect().contains(p)),
+        };
+        if !down {
+            ctx.data_mut(|d| d.remove::<(Vec<String>, u32)>(drag_id));
+        } else if outside {
+            ctx.data_mut(|d| d.remove::<(Vec<String>, u32)>(drag_id));
+            storage::log_line(&format!("shelf {id}: {} file(s) handed to Windows' drag", paths.len()));
+            actions.push(Act::DragOut { from: id, paths, effects });
+            // Afterwards the files that were moved away come off the shelf.
+            ctx.data_mut(|d| d.insert_temp(recheck, true));
+        } else if let Some(p) = pos {
+            ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+            let label = if paths.len() == 1 { std::path::Path::new(&paths[0]).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default() } else { tf("{} items", &[&paths.len()]) };
+            let g = ui.painter().layout_no_wrap(label, FontId::proportional(12.0), Color32::WHITE);
+            let r = Rect::from_min_size(p + Vec2::new(14.0, 14.0), g.size() + Vec2::new(12.0, 6.0));
+            let top = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new(("shelf-badge", id))));
+            top.rect_filled(r, egui::CornerRadius::same(4), Color32::from_rgba_unmultiplied(40, 40, 44, 230));
+            top.galley(r.min + Vec2::new(6.0, 3.0), g, Color32::WHITE);
+        }
     }
     ctx.data_mut(|d| d.insert_temp(sel_id, selected));
     changed
