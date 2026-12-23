@@ -21,7 +21,7 @@ ORGANIZE
 • Make as many boxes as you like: draw one anywhere with Ctrl+Alt+B, name it, and drag icons in.
 • An auto-sort box collects everything else and sorts it into tabs by kind: apps, documents, pictures, archives, folders. You set the rules.
 • Folder boxes show a folder live (Downloads, for example). Open its subfolders right inside the box.
-• A Games box fills itself with the games installed from Steam, Epic, GOG, Ubisoft, EA and Xbox.
+• A Games box fills itself with the games installed from Steam, Epic, GOG, Ubisoft, EA and Xbox, with a tab for each store.
 • Tabs, pages of boxes, roll-up to the title bar, snapping and an optional grid.
 • Nothing is ever hidden: new files that land on the desktop go to a box you choose.
 
@@ -52,20 +52,22 @@ Available in English, Spanish, Catalan, French, German, Italian and Portuguese.
 
 *(up to 1,500 characters)*
 
+New in 2.1.1:
+• The boxes no longer flicker when a window opens or you click a box, and shadows sit under every box.
+
 New in 2.1:
-• Games box: fills itself with the games installed from your game stores.
-• Shelf widget: drop files on it, then drag them out together.
+• Games box: fills itself with the games installed from your game stores, a tab for each store.
+• Shelf widget: drop files on it, then drag them out together into a folder, a mail or a chat.
 • Choose the sound output or microphone from the Computer widget.
 • Programs no longer open under the boxes.
 
 New in 2.0:
 • Twelve new looks, smoother edges, and new effects: inner glow, a border that lights up near the mouse, coloured shadows, icons in one colour.
-• Simpler settings: pages by subject, "Find a setting", and Personalize shows only what matters.
+• Simpler settings: pages by subject and "Find a setting".
 • Add widget opens a gallery with a picture of each one.
-• Better widgets: edit and reorder tasks, bold text and tick boxes in notes, colours and undo in the drawing pad, names and colours for calendars.
+• Better widgets: edit and reorder tasks, tick boxes in notes, colours and undo in the drawing pad, names and colours for calendars.
 • Boxes slide open and closed. Copy a look to another box or save it to a file.
-• Ctrl+Y does again what Ctrl+Z undid, and folder boxes show a path you can click.
-• Many fixes in saving, updating and layouts with several monitors.
+• Ctrl+Y redoes what Ctrl+Z undid.
 Your boxes and settings carry over.
 
 ## Product features
@@ -123,10 +125,15 @@ Support: https://github.com/radioactivetoy/DesktopShepherd/issues
 
 ## Screenshots
 
-The Store asks for 1 to 10 screenshots of at least 1366×768 (PNG). None of the README pictures
-in `docs/screenshots/` is big enough (`overview.png` is 1600 pixels wide but cropped), so
-take full-screen captures (2560×1440) of the demo desktop instead: boxes overview first, then
-widgets, quick search, the Personalize window and Settings.
+PNG, 1920 x 1080 pixels (the Store wants at least 1366 x 768), taken by
+`tools/pictures/take-pictures.ps1 -Only store-overview` (and `store-games`, `store-looks`,
+`store-widgets`) from a demo copy with made-up games and sample files, on a plain gradient
+desktop picture. Upload them in this order (captions up to 200 characters):
+
+1. `store-overview.png`: Boxes for apps, documents and games, with clock, weather, calendar and more, right on the desktop.
+2. `store-games.png`: A Games box that fills itself from Steam, Epic, GOG, Ubisoft, EA and Xbox, and a Shelf that holds files until you drag them out together.
+3. `store-looks.png`: Twenty ready-made looks: glass, dark, light and colourful. One click applies one.
+4. `store-widgets.png`: Clock, timer, note, weather, stocks, calendar, to-do list, shelf and more, from a gallery of widgets.
 
 ## "Why does this app need full trust?" (runFullTrust)
 
