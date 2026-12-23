@@ -327,22 +327,72 @@ mod imp {
         }
     }
 
+    /// Where a shadow goes in the stack: directly below the lowest visible box, not just below its own box. A shadow
+    /// between two boxes lay over the box behind it (or under it, seen through its glass) depending on which box
+    /// was in front, so the edge of a box next to another changed whenever the order of the boxes changed (a
+    /// click in a box brings it forward). Below every box a shadow is always seen the same way.
+    fn lowest_box(fallback: isize) -> HWND {
+        use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetTopWindow, GetWindow, IsWindowVisible, GW_HWNDNEXT};
+        unsafe {
+            let mut low = HWND(fallback as *mut _);
+            let mut w = GetTopWindow(None).unwrap_or_default();
+            let mut guard = 0;
+            while !w.0.is_null() && guard < 4096 {
+                let mut class = [0u16; 32];
+                let n = GetClassNameW(w, &mut class).max(0) as usize;
+                if String::from_utf16_lossy(&class[..n]) == "DesktopShepherdBox" && IsWindowVisible(w).as_bool() {
+                    low = w; // the last one found going down is the lowest
+                }
+                w = GetWindow(w, GW_HWNDNEXT).unwrap_or_default();
+                guard += 1;
+            }
+            low
+        }
+    }
+
+    /// Boxes were moved in the stack: the shadows are put below the lowest one once that has settled (`settle`).
+    static RESTACK_DUE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// Puts every shown shadow directly below the lowest box, if boxes were moved since the last time. Boxes only move
+    /// up (never below the shadows), so until this runs the shadows are still below all boxes. Called by the app on each pass.
+    pub fn settle() {
+        if !RESTACK_DUE.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        let Ok(all) = SHADOWS.lock() else { return };
+        let shown: Vec<(isize, isize)> = all.iter().filter(|(_, e)| e.shown).map(|(b, e)| (*b, e.hwnd)).collect();
+        drop(all);
+        if shown.is_empty() {
+            return;
+        }
+        let low = lowest_box(shown[0].0);
+        for (_, sh) in shown {
+            unsafe {
+                let _ = SetWindowPos(HWND(sh as *mut _), low, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+            }
+        }
+    }
+
     fn find(v: &mut Vec<(isize, Entry)>, b: isize) -> Option<&mut Entry> {
         v.iter_mut().find(|(k, _)| *k == b).map(|(_, e)| e)
     }
 
     fn apply_visibility(b: isize, e: &mut Entry) {
         let want = !e.app_hidden && !e.faded && !e.waiting;
+        if want != e.shown {
+        }
         unsafe {
             let h = HWND(e.hwnd as *mut _);
             if want {
                 // Directly below its box. The shadow is our own window: showing it and placing it is one
                 // synchronous call (no second async step that could land in a different order).
                 let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+                let below = lowest_box(b);
+                RESTACK_DUE.store(true, std::sync::atomic::Ordering::SeqCst);
                 if e.shown {
-                    let _ = SetWindowPos(h, HWND(b as *mut _), 0, 0, 0, 0, flags | SWP_ASYNCWINDOWPOS);
+                    let _ = SetWindowPos(h, below, 0, 0, 0, 0, flags | SWP_ASYNCWINDOWPOS);
                 } else {
-                    let _ = SetWindowPos(h, HWND(b as *mut _), 0, 0, 0, 0, flags | SWP_SHOWWINDOW);
+                    let _ = SetWindowPos(h, below, 0, 0, 0, 0, flags | SWP_SHOWWINDOW);
                 }
             } else if e.shown {
                 let _ = SetWindowPos(h, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW);
@@ -515,9 +565,9 @@ mod imp {
         let Ok(mut all) = SHADOWS.lock() else { return };
         if let Some(e) = find(&mut all, b) {
             if e.shown {
-                unsafe {
-                    let _ = SetWindowPos(HWND(e.hwnd as *mut _), HWND(b as *mut _), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS);
-                }
+                // (The box was moved just now, asynchronously: its place is only known once it has settled.)
+                RESTACK_DUE.store(true, std::sync::atomic::Ordering::SeqCst);
+                crate::runloop::wake_after(std::time::Duration::from_millis(40));
             }
         }
     }
@@ -563,7 +613,7 @@ mod imp {
 }
 
 #[cfg(windows)]
-pub use imp::{destroy, follow, restack, set_faded, set_lift, set_visible, sync, window_of};
+pub use imp::{destroy, follow, restack, set_faded, set_lift, set_visible, settle, sync, window_of};
 
 #[cfg(not(windows))]
 mod stub {
@@ -571,6 +621,7 @@ mod stub {
     pub fn set_lift(_b: isize, _on: bool, _hot: bool) {}
     pub fn follow(_b: isize, _x: i32, _y: i32) {}
     pub fn restack(_b: isize) {}
+    pub fn settle() {}
     pub fn set_visible(_b: isize, _show: bool) {}
     pub fn set_faded(_b: isize, _faded: bool) {}
     pub fn destroy(_b: isize) {}
