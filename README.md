@@ -5,7 +5,7 @@
 **Tidy, frosted-glass boxes for your Windows 11 desktop icons. Light on resources, safe by design.**
 
 [Download the latest release](https://github.com/radioactivetoy/DesktopShepherd/releases/latest)
-(Setup or Portable) - current version: 2.1.0
+(Setup or Portable) - current version: 2.1.1
 
 <img src="docs/screenshots/overview.png" alt="DesktopShepherd boxes with different looks on a Windows 11 desktop: apps, documents in tabs by kind, a project box, and clock, calendar, weather, stocks, to-do and note widgets" width="100%">
 
