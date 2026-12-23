@@ -3,6 +3,10 @@
 # Scenes (overview, looks-boxes, widgets, smart-box) and layout are automatic; the program's own windows are taken by hand.
 #   pwsh -File take-pictures.ps1                    all automatic pictures
 #   pwsh -File take-pictures.ps1 -Only overview     one or more, by name (comma list needs -Command)
+#   pwsh -File take-pictures.ps1 -Only store-overview,store-games,store-looks,store-widgets
+#       full-size pictures for the Microsoft Store (1920x1080 pixels, the taskbar left out). They use made-up
+#       games (fake Epic manifests under the sample folder; ProgramData is pointed there for the demo copy only)
+#       and store-wallpaper.png as the desktop picture, put back when the script ends.
 # The installed program is closed first (scripts\stop.ps1) and started again at the end, also after an error.
 # Only the demo copy started here is closed by this script. The pictures are written to .\out.
 param([string[]]$Only = @(), [string]$App = "$PSScriptRoot\app\DesktopShepherd.exe", [string]$Out = "$PSScriptRoot\out", [int]$Settle = 14)
@@ -14,6 +18,10 @@ $scale = 1.25          # this PC: 2560x1440 pixels = 2048x1152 points
 $run = Join-Path $env:TEMP 'ds-pictures-run'
 New-Item -ItemType Directory -Force $Out | Out-Null
 $scenePics = @{ overview = 'overview-looks'; 'looks-boxes' = 'looks-boxes'; widgets = 'widgets'; 'smart-box' = 'smart' }
+$storeScenes = 'store-overview', 'store-games', 'store-looks', 'store-widgets'   # scene-<name>.json, picture <name>.png
+Add-Type 'using System; using System.Text; using System.Runtime.InteropServices; public static class Wall { [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool SystemParametersInfo(int a, int b, StringBuilder s, int c); [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool SystemParametersInfo(int a, int b, string s, int c); }'
+function Get-Wallpaper { $sb = New-Object System.Text.StringBuilder 520; [void][Wall]::SystemParametersInfo(0x73, 520, $sb, 0); $sb.ToString() }
+function Set-Wallpaper([string]$path) { [void][Wall]::SystemParametersInfo(0x14, 0, $path, 3) }
 
 function Get-Copies { @(Get-CimInstance Win32_Process -Filter "Name='desktopshepherd.exe'") }
 function Start-Demo([string]$scene) {
@@ -40,6 +48,8 @@ function Take-Shot([string]$name, $crop) {
 }
 function Want($n) { -not $Only -or $Only -contains $n }
 
+$realProgramData = $env:ProgramData
+$oldWall = $null
 $installed = (Get-Copies | Where-Object { $_.CommandLine -notmatch '--worker|--shell-menu' } | Select-Object -First 1).ExecutablePath
 $realLayout = Join-Path $env:APPDATA 'DesktopShepherd\layout.json'
 $hash0 = (Get-FileHash $realLayout).Hash
@@ -51,6 +61,17 @@ try {
     $sh = New-Object -ComObject WScript.Shell
     foreach ($a in @('Calculator', 'calc'), @('Character Map', 'charmap'), @('Command Prompt', 'cmd'), @('Disk Cleanup', 'cleanmgr'), @('Magnifier', 'Magnify'), @('Notepad', 'notepad'), @('Resource Monitor', 'resmon'), @('Task Manager', 'Taskmgr')) {
         $k = $sh.CreateShortcut("$sample\Apps\$($a[0]).lnk"); $k.TargetPath = "$env:SystemRoot\System32\$($a[1]).exe"; $k.Save()
+    }
+    # Made-up games for the Games box: a manifest per game in a fake Epic folder, and a folder for each game.
+    if ($Only | Where-Object { $_ -like 'store-*' }) {
+        $manifests = "$sample\ProgramData\Epic\EpicGamesLauncher\Data\Manifests"
+        New-Item -ItemType Directory -Force $manifests | Out-Null
+        $i = 0
+        foreach ($g in 'Starfall Odyssey', 'Hollow Pines', 'Neon Drift', 'Tiny Harbor', 'Kingdom of Ash', 'Rally Cross 2', 'Pixel Farmers', 'Void Runner', 'Lantern Keep', 'Skyline Tycoon', 'Moss and Mortar', 'Deep Signal') {
+            $dir = "$sample\Games\$g"; New-Item -ItemType Directory -Force $dir | Out-Null; $i++
+            @{ DisplayName = $g; AppName = "demo$i"; InstallLocation = $dir } | ConvertTo-Json | Set-Content "$manifests\demo$i.item" -Encoding utf8NoBOM
+        }
+        $oldWall = Get-Wallpaper; Set-Wallpaper (Join-Path $PSScriptRoot 'store-wallpaper.png'); Start-Sleep 2
     }
     if (Want 'layout') {   # off-screen, no window: Settings > Monitors and layout
         Start-Process $App -ArgumentList '--screenshot', (Join-Path $Out 'layout.png') -Wait -WindowStyle Hidden
@@ -67,12 +88,24 @@ try {
             Stop-Demo
         }
     }
+    foreach ($n in $storeScenes) {
+        if ($Only -contains $n) {
+            $env:ProgramData = "$sample\ProgramData"
+            Start-Demo $n
+            Take-Shot $n @(0, 0, 1536, 864)   # 1920x1080 pixels at 125 %, above the taskbar
+            Stop-Demo
+            Remove-Item Env:\ProgramData -ErrorAction SilentlyContinue
+            $env:ProgramData = $realProgramData
+        }
+    }
     $window = 'looks', 'personalize', 'menu-dark', 'menu-light', 'settings', 'settings-appearance', 'weather-settings', 'gallery'
     foreach ($n in $window) { if ($Only -contains $n) { Write-Warning "${n}: taken by hand: open the window in the demo copy, then use Snap from ui.ps1" } }
 } finally {
     Stop-Demo
     try { (New-Object -ComObject Shell.Application).UndoMinimizeALL() } catch { }
     Remove-Item Env:\DESKTOPSHEPHERD_DEMO_DESKTOP -ErrorAction SilentlyContinue
+    $env:ProgramData = $realProgramData
+    if ($oldWall) { Set-Wallpaper $oldWall }
     if ($installed) { Start-Process $installed -WorkingDirectory (Split-Path $installed) }
     Remove-Item $run, $sample -Recurse -Force -ErrorAction SilentlyContinue
     "Real layout unchanged: " + ((Get-FileHash $realLayout).Hash -eq $hash0)
