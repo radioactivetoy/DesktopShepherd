@@ -834,6 +834,23 @@ fn send_to_bottom_with(desk: Option<windows::Win32::Foundation::HWND>, hwnd: isi
     }
 }
 
+/// A window showed up, came to the front or was restored: the app should look (soon, once for a
+/// burst of events) whether a box now lies in front of a program. Posted by the window-event
+/// callbacks, taken by the app.
+static STACK_CHECK_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Asks for a look at the window stack in about a quarter of a second (a window needs a moment to
+/// settle). Many events in a row make one look.
+pub fn ask_stack_check() {
+    if !STACK_CHECK_ASKED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        crate::runloop::wake_after(std::time::Duration::from_millis(250));
+    }
+}
+
+pub fn take_stack_check() -> bool {
+    STACK_CHECK_ASKED.swap(false, std::sync::atomic::Ordering::SeqCst)
+}
+
 /// One window in the stack, for `box_over_app`: one of our visible boxes, another program's ordinary
 /// visible window (not always-on-top), or anything else.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -1062,6 +1079,7 @@ pub fn watch_show_desktop() {
             let class = String::from_utf16_lossy(&buf[..n.max(0) as usize]);
             if class != "Progman" && class != "WorkerW" {
                 OTHER_FOREGROUND.store(true, std::sync::atomic::Ordering::SeqCst);
+                ask_stack_check();
                 return;
             }
             let boxes: Vec<isize> = match BOX_HWNDS.lock() {
@@ -1179,6 +1197,7 @@ pub fn watch_show_desktop() {
         // A window minimized or restored: the monitor it covered may be free (or covered) again.
         unsafe extern "system" fn minimize_cb(_h: HWINEVENTHOOK, _ev: u32, _hwnd: HWND, _o: i32, _c: i32, _t: u32, _ms: u32) {
             request_fullscreen_check();
+            ask_stack_check(); // a restored window may come back under the boxes
         }
         let min_hook = SetWinEventHook(
             windows::Win32::UI::WindowsAndMessaging::EVENT_SYSTEM_MINIMIZESTART,
@@ -1190,6 +1209,29 @@ pub fn watch_show_desktop() {
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
         );
         storage_log(&format!("minimize watch: {:?}", min_hook.0));
+
+        // A program's window appears (also one that is not given the focus, which Windows then puts
+        // right above the desktop, under the boxes: no foreground notice comes for it). Only windows
+        // at the top level count; the callback does nothing else than note that the app should look.
+        unsafe extern "system" fn show_cb(_h: HWINEVENTHOOK, _ev: u32, hwnd: HWND, id_object: i32, id_child: i32, _t: u32, _ms: u32) {
+            use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, GetDesktopWindow, GA_PARENT};
+            if id_object != 0 || id_child != 0 || hwnd.0.is_null() {
+                return; // OBJID_WINDOW only: not a child control or an accessible part
+            }
+            if GetAncestor(hwnd, GA_PARENT) == GetDesktopWindow() {
+                ask_stack_check();
+            }
+        }
+        let show_hook = SetWinEventHook(
+            windows::Win32::UI::WindowsAndMessaging::EVENT_OBJECT_SHOW,
+            windows::Win32::UI::WindowsAndMessaging::EVENT_OBJECT_SHOW,
+            None,
+            Some(show_cb),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        );
+        storage_log(&format!("window-show watch: {:?}", show_hook.0));
 
         // A window moved or resized by the person: while the drag lasts the windows are looked at
         // often (a box it uncovers shows up to date at once), and once more when it ends.

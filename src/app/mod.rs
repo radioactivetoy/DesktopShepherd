@@ -452,8 +452,8 @@ pub struct DeskApp {
     font_names: Vec<String>,
     /// When to put all boxes back just above the desktop after a display change.
     restack_at: Vec<Instant>,
-    /// After a program was started from a box: until when (and when next) to look whether it opened under the boxes.
-    launch_watch: Option<(Instant, Instant)>,
+    /// A look at the window stack found a program under the boxes: look again then (it may still be settling).
+    stack_recheck: Option<Instant>,
     /// The quick-search window, while open.
     search: Option<SearchState>,
     /// A folder chosen in the folder picker (New > Folder box…), waiting to become a box.
@@ -839,7 +839,7 @@ impl DeskApp {
             icon_sweep_at: Instant::now(),
             font_names: Vec::new(),
             restack_at: Vec::new(),
-            launch_watch: None,
+            stack_recheck: None,
             search: None,
             menu_ctx: None,
             menu_fallback: None,

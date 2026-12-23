@@ -691,9 +691,6 @@ impl DeskApp {
             if desktop::take_restack_request() {
                 let now = Instant::now();
                 self.restack_at.extend([now + Duration::from_millis(700), now + Duration::from_millis(2500)]);
-                // A slow program (Native Access...) shows its window many seconds later, and Windows then
-                // puts it right above the desktop, under every box: keep looking for a while.
-                self.launch_watch = Some((now + Duration::from_secs(120), now + Duration::from_millis(1500)));
             }
             #[cfg(windows)]
             if crate::runloop::take_explorer_restarted() {
@@ -729,24 +726,30 @@ impl DeskApp {
                 let now = Instant::now();
                 self.restack_at = vec![now, now + Duration::from_millis(1500), now + Duration::from_secs(4)];
             }
+            // A window appeared, came forward or was restored (window notices, see `desktop::watch_show_desktop`),
+            // or a program was just started from a box: a read-only look at the window stack. Only when a
+            // box lies in front of a program (Windows puts a window that may not take the focus right above
+            // the desktop, under every box) are the boxes put back behind it. Nothing runs when no window
+            // changes.
             #[cfg(windows)]
-            if let Some((until, next)) = self.launch_watch {
+            {
                 let now = Instant::now();
-                if now >= until {
-                    self.launch_watch = None;
-                } else if now >= next {
-                    // Read-only look at the window stack; the boxes move only if one is in front of a program.
+                let asked = desktop::take_stack_check();
+                let recheck = self.stack_recheck.is_some_and(|t| t <= now);
+                if asked || recheck {
+                    self.stack_recheck = None;
                     if desktop::boxes_over_app_window() {
-                        storage::log_line("a program opened under the boxes: re-stacking them");
+                        storage::log_line("a program was under the boxes: re-stacking them");
                         let all: Vec<isize> = self.ui.hwnds.values().copied().collect();
                         for h in desktop::bottom_first(&all) {
                             desktop::send_to_bottom(h);
                         }
+                        // The window may still be settling: look once more shortly after.
+                        self.stack_recheck = Some(now + Duration::from_millis(1200));
                     }
-                    self.launch_watch = Some((until, now + Duration::from_millis(1500)));
-                    ctx.request_repaint_after(Duration::from_millis(1500));
-                } else {
-                    ctx.request_repaint_after(next.saturating_duration_since(now));
+                }
+                if let Some(t) = self.stack_recheck {
+                    ctx.request_repaint_after(t.saturating_duration_since(now));
                 }
             }
             if !self.restack_at.is_empty() {
