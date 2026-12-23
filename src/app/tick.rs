@@ -731,6 +731,9 @@ impl DeskApp {
                 let now = Instant::now();
                 self.restack_at = vec![now, now + Duration::from_millis(1500), now + Duration::from_secs(4)];
             }
+            // Shadows go below the lowest box once boxes were moved in the stack.
+            #[cfg(windows)]
+            crate::shadow::settle();
             // A window appeared, came forward or was restored (window notices, see `desktop::watch_show_desktop`),
             // or a program was just started from a box: a read-only look at the window stack. Only when a
             // box lies in front of a program (Windows puts a window that may not take the focus right above

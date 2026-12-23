@@ -262,7 +262,7 @@ dependencies = [
 
 [[package]]
 name = "desktopshepherd"
-version = "2.1.1-test.2"
+version = "2.1.1-test.3"
 dependencies = [
  "blowfish",
  "chrono",
