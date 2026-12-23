@@ -834,6 +834,64 @@ fn send_to_bottom_with(desk: Option<windows::Win32::Foundation::HWND>, hwnd: isi
     }
 }
 
+/// One window in the stack, for `box_over_app`: one of our visible boxes, another program's ordinary
+/// visible window (not always-on-top), or anything else.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Layer {
+    Box,
+    App,
+    Other,
+}
+
+/// True when, in a window stack listed from the front down to the desktop, some box is in front of
+/// a program's window. Boxes belong behind every program, so that is the wrong way round.
+pub fn box_over_app(top_down: &[Layer]) -> bool {
+    let first_box = top_down.iter().position(|l| *l == Layer::Box);
+    first_box.is_some_and(|i| top_down[i..].contains(&Layer::App))
+}
+
+/// Looks at the real window stack (read-only): is a box in front of a program's window? This
+/// happens when a slow program opens its window long after it was started: Windows puts a window
+/// that may not take the focus right above the desktop, and so under every box. Never waits on
+/// anyone.
+pub fn boxes_over_app_window() -> bool {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::System::Threading::GetCurrentProcessId;
+        use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetTopWindow, GetWindow, GetWindowLongW, GetWindowThreadProcessId, IsWindowVisible, GWL_EXSTYLE, GW_HWNDNEXT, WS_EX_TOPMOST};
+        let me = GetCurrentProcessId();
+        let desk = desktop_window();
+        let mut stack: Vec<Layer> = Vec::new();
+        let mut w = GetTopWindow(None).unwrap_or_default();
+        let mut guard = 0;
+        while !w.0.is_null() && guard < 4096 {
+            if Some(w) == desk {
+                break;
+            }
+            let visible = IsWindowVisible(w).as_bool();
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(w, Some(&mut pid));
+            let layer = if !visible {
+                Layer::Other
+            } else if pid == me {
+                let mut class = [0u16; 64];
+                let n = GetClassNameW(w, &mut class).max(0) as usize;
+                if String::from_utf16_lossy(&class[..n]) == "DesktopShepherdBox" { Layer::Box } else { Layer::Other }
+            } else if (GetWindowLongW(w, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0) != 0 {
+                Layer::Other
+            } else {
+                Layer::App
+            };
+            stack.push(layer);
+            w = GetWindow(w, GW_HWNDNEXT).unwrap_or_default();
+            guard += 1;
+        }
+        return box_over_app(&stack);
+    }
+    #[cfg(not(windows))]
+    false
+}
+
 /// `boxes` sorted by their place in the window stack, the one lowest down first. Putting boxes back
 /// "just above the desktop" in this order keeps the boxes in the same order among themselves (the one
 /// last put back ends up in front), so a box the person brought forward stays in front.
@@ -2634,4 +2692,24 @@ fn shell_desktop_items() -> Vec<DeskItem> {
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod stack_tests {
+    use super::{box_over_app, Layer::*};
+
+    #[test]
+    fn boxes_behind_every_program_are_fine() {
+        assert!(!box_over_app(&[App, App, Box, Box]));
+        assert!(!box_over_app(&[Other, App, Other, Box]));
+        assert!(!box_over_app(&[Box, Box]));
+        assert!(!box_over_app(&[]));
+    }
+
+    #[test]
+    fn a_program_under_a_box_is_found() {
+        assert!(box_over_app(&[App, Box, App]));
+        assert!(box_over_app(&[Box, Other, App]));
+        assert!(box_over_app(&[Box, Box, App, Box]));
+    }
 }

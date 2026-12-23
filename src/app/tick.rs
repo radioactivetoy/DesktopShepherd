@@ -691,6 +691,9 @@ impl DeskApp {
             if desktop::take_restack_request() {
                 let now = Instant::now();
                 self.restack_at.extend([now + Duration::from_millis(700), now + Duration::from_millis(2500)]);
+                // A slow program (Native Access...) shows its window many seconds later, and Windows then
+                // puts it right above the desktop, under every box: keep looking for a while.
+                self.launch_watch = Some((now + Duration::from_secs(120), now + Duration::from_millis(1500)));
             }
             #[cfg(windows)]
             if crate::runloop::take_explorer_restarted() {
@@ -725,6 +728,26 @@ impl DeskApp {
                 // some apps: put them back just above the desktop now and again as things settle.
                 let now = Instant::now();
                 self.restack_at = vec![now, now + Duration::from_millis(1500), now + Duration::from_secs(4)];
+            }
+            #[cfg(windows)]
+            if let Some((until, next)) = self.launch_watch {
+                let now = Instant::now();
+                if now >= until {
+                    self.launch_watch = None;
+                } else if now >= next {
+                    // Read-only look at the window stack; the boxes move only if one is in front of a program.
+                    if desktop::boxes_over_app_window() {
+                        storage::log_line("a program opened under the boxes: re-stacking them");
+                        let all: Vec<isize> = self.ui.hwnds.values().copied().collect();
+                        for h in desktop::bottom_first(&all) {
+                            desktop::send_to_bottom(h);
+                        }
+                    }
+                    self.launch_watch = Some((until, now + Duration::from_millis(1500)));
+                    ctx.request_repaint_after(Duration::from_millis(1500));
+                } else {
+                    ctx.request_repaint_after(next.saturating_duration_since(now));
+                }
             }
             if !self.restack_at.is_empty() {
                 let now = Instant::now();
