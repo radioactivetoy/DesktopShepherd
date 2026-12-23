@@ -5,7 +5,7 @@
 **Tidy, frosted-glass boxes for your Windows 11 desktop icons. Light on resources, safe by design.**
 
 [Download the latest release](https://github.com/radioactivetoy/DesktopShepherd/releases/latest)
-(Setup or Portable) - current version: 2.0.1
+(Setup or Portable) - current version: 2.1.0
 
 <img src="docs/screenshots/overview.png" alt="DesktopShepherd boxes with different looks on a Windows 11 desktop: apps, documents in tabs by kind, a project box, and clock, calendar, weather, stocks, to-do and note widgets" width="100%">
 
@@ -69,6 +69,9 @@ These rules decide what goes in and what stays out.
 - **Smart boxes:** "New smart box..." searches a folder and its subfolders. Each tab is a search
   (age, size, type, name, shortcut target); a file shows in every tab it matches, and new files
   appear within seconds. Examples: "Changed this week", "Big files".
+- **Games box:** fills itself with the games installed from Steam, Epic, GOG, Ubisoft Connect, the EA app and the Xbox app
+  (Battle.net can be turned on), with a tab per store. A double-click starts a game through its store. Drop a program on the box to add a game
+  yourself, or hide the ones you don't want. It reads only the lists the stores keep on your PC: no sign-in, nothing sent.
 - **Hide when empty:** a box that has nothing to show can disappear until it has again.
 - **Drag to reorder:** drag a tab along the box, or a rule by its handle, to change the order.
 - **Snapping** to other boxes and screen edges, with an adjustable gap, and an optional grid.
@@ -152,7 +155,7 @@ of each one.
 | Sticky note | Free text on a paper-look note, with **bold**, bullets and tick boxes; a long note scrolls |
 | Drawing pad | Quick sketches, with colours, three pen widths, an eraser and undo |
 | System monitor | CPU, memory, drive space and network speed (with a graph); the connection and the PC's address. Optional: the Wi-Fi name (needs Windows' Location permission; your location is never read or kept) and the internet address (asks api.ipify.org every 30 minutes) |
-| Computer | For laptops and desktop PCs. Lines you can turn on or off: computer name, signed-in user, time since Windows started, Windows version, processor / memory / graphics, "restart to finish updates" (only when pending), power mode, battery and battery health (laptops), network connection and each network's address, screens, sound output, Bluetooth devices (including Low Energy ones like game controllers) and their batteries |
+| Computer | For laptops and desktop PCs. Lines you can turn on or off: computer name, signed-in user, time since Windows started, Windows version, processor / memory / graphics, "restart to finish updates" (only when pending), power mode, battery and battery health (laptops), network connection and each network's address, screens, sound output and input (click either line to choose another device), Bluetooth devices (including Low Energy ones like game controllers) and their batteries |
 | Now playing | Current track with cover, play/pause/next/previous; click or drag the progress bar to seek; volume slider and mute appear when you hover; several players switch with dots. The box menu has "Sound output" to pick the speakers |
 | Weather | Several places (dots to switch), Meteocons icons, feels-like, humidity, wind, chance of rain, sunrise/sunset, UV, hourly strip and 7 days. Looks: Compact, Standard, Detailed or adapts to the box size |
 | Timer | Countdown / Pomodoro timer with a ring that empties; click the timer to type the minutes. The lengths of work and rest can be changed, and a small note says when the time is up |

@@ -1,6 +1,6 @@
-# Status (2.0.1, 2026-12-23)
+# Status (2.1.0, 2026-12-23)
 
-Current version: **2.0.1** (`docs/release-notes/v2.0.1.md`): stronger drop shadows (`shadow.rs`), full names on side tabs
+Current version: **2.1.0**. 2.0.1 (`docs/release-notes/v2.0.1.md`): stronger drop shadows (`shadow.rs`), full names on side tabs
 (`fence_view::side_tab_heights`), even button sizes in the widget settings. 2.0.0 (`docs/release-notes/v2.0.0.md`) collects a full review of 1.0.32: fixes in
 saving, setup, drawing and sync; Settings, Personalize and menus reorganized; every widget reworked; the box edge drawn by
 its own shader (`edge.rs`) with inner glow and mouse light; copy / paste / save a look, redo, clickable folder paths. Tried by the
@@ -11,8 +11,11 @@ graphics-card use; Ctrl+Y doesn't cover deleted boxes or tasks. Pull requests ar
 (clippy, tests, known security notices). `tools/compare_versions.ps1` compares memory and CPU of two versions.
 2.0.0 was released 2026-12-22; the README pictures were retaken the same day (`tools/pictures/`).
 
-Fix (2026-12-23, after 2.0.1): a program that opens its window late (Native Access) landed under the boxes and stayed there, because boxes were re-stacked only 0.7 s and 2.5 s after a launch. `tick.rs` now looks at the real window stack every 1.5 s for 2 minutes after a launch (`desktop::boxes_over_app_window`, pure rule `box_over_app` with tests) and puts the boxes back behind any program found under them (log line "a program opened under the boxes").
-
+2.1.0 (`docs/release-notes/v2.1.0.md`) adds the Games box, the Shelf widget and the clickable sound lines, tried by the owner on the home PC.
+Fix in 2.1.0: a program whose window opened late, or without the focus, landed under the boxes and stayed there. Window notices
+(`desktop::watch_show_desktop`, out of context, no hook in other programs) now ask for one read-only look at the window stack
+(`desktop::boxes_over_app_window`, pure rule `box_over_app` with tests), taken in `tick.rs`; the boxes go back behind any program found under them.
+Known flaw: the boxes can flicker briefly when a window opens. Its cost in memory and CPU has not been measured yet.
 
 The notes below were written version by version, oldest facts included.
 
@@ -68,7 +71,7 @@ Release notes live in `docs/release-notes/<tag>.md`; after the workflow finishes
 the release page and the release is made "Latest" by hand so it shows on the repo main page:
 `gh release edit <tag> --title "DesktopShepherd X.Y.Z" --notes-file docs/release-notes/<tag>.md --prerelease=false --latest`.
 
-Unreleased: **Games box** (built and compile-checked, not yet tried on a real PC with the stores). `src/games.rs` reads what Steam
+**Games box** (2.1.0). `src/games.rs` reads what Steam
 (appmanifest .acf + libraryfolders.vdf), Epic (`ProgramData\Epic\...\Manifests\*.item`), GOG, Ubisoft, EA and Battle.net (registry) and the Xbox
 app (Appx repository entries whose folder has `MicrosoftGame.config`) have installed; no sign-in, read-only. A game is a `DeskItem` with path
 `game:<store>:<id>` that `desktop::scan` adds for the extra `games:<store mask>`; `desktop::open_item` starts it through the store; the icon loader
