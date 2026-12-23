@@ -876,6 +876,11 @@ pub fn boxes_over_app_window() -> bool {
     unsafe {
         use windows::Win32::System::Threading::GetCurrentProcessId;
         use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetTopWindow, GetWindow, GetWindowLongW, GetWindowThreadProcessId, IsWindowVisible, GWL_EXSTYLE, GW_HWNDNEXT, WS_EX_TOPMOST};
+        use windows::Win32::UI::WindowsAndMessaging::IsIconic;
+        // Quick Reveal puts the boxes in front on purpose.
+        if REVEAL.load(std::sync::atomic::Ordering::SeqCst) {
+            return false;
+        }
         let me = GetCurrentProcessId();
         let desk = desktop_window();
         let mut stack: Vec<Layer> = Vec::new();
@@ -888,7 +893,8 @@ pub fn boxes_over_app_window() -> bool {
             let visible = IsWindowVisible(w).as_bool();
             let mut pid = 0u32;
             GetWindowThreadProcessId(w, Some(&mut pid));
-            let layer = if !visible {
+            // (A minimized window is not on screen: boxes in front of it are right.)
+            let layer = if !visible || IsIconic(w).as_bool() {
                 Layer::Other
             } else if pid == me {
                 let mut class = [0u16; 64];
