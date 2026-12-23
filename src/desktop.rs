@@ -1120,7 +1120,7 @@ pub fn watch_show_desktop() {
         use windows::Win32::Foundation::HWND;
         use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
         use windows::Win32::UI::WindowsAndMessaging::{
-            GetClassNameW, IsWindow, EVENT_SYSTEM_FOREGROUND, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+            GetClassNameW, IsWindow, IsWindowVisible, EVENT_SYSTEM_FOREGROUND, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
         };
         static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
@@ -1149,8 +1149,17 @@ pub fn watch_show_desktop() {
                 }
                 Err(_) => return,
             };
-            for h in &bottom_first(&boxes) {
-                send_to_bottom(*h);
+            // Move the boxes only when one lies below the desktop already. A plain click on the desktop (or
+            // on a box, which hands the focus to the desktop) lifts nothing: re-stacking every box and
+            // shadow then only made them flash where they overlap. "Show desktop" lifts the desktop a moment
+            // later, which the guard thread below catches.
+            let desk = desktop_window();
+            let need = desk.map_or(true, |d| boxes.iter().any(|h| IsWindowVisible(HWND(*h as *mut _)).as_bool() && box_below_desktop(d, *h)));
+            probe(|| format!("the desktop came forward: boxes below it: {}", if need { "yes, re-stacking" } else { "no, left alone" }));
+            if need {
+                for h in &bottom_first(&boxes) {
+                    send_to_bottom(*h);
+                }
             }
             // Show desktop lifts the desktop 70-100 ms after it takes the focus (measured with
             // tools\measure_show_desktop_gap.ps1). The guard thread watches closely for a moment
