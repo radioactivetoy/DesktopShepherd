@@ -639,6 +639,8 @@ pub(super) static CA: &[(&str, &str)] = &[
     ("Volume {} %", "Volum {} %"),
     ("Sound output", "Sortida de so"),
     ("Sound input (microphone)", "Entrada de so (micròfon)"),
+    ("Click to choose the sound output", "Clic per triar la sortida de so"),
+    ("Click to choose the sound input", "Clic per triar l'entrada de so"),
     ("Sound input", "Entrada de so"),
     ("Sound settings…", "Configuració del so…"),
     ("Volume slider controls:", "El control de volum ajusta:"),

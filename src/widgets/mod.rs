@@ -492,3 +492,20 @@ mod netinfo_probe {
         println!("addresses: {:?}", super::netinfo::read_addresses());
     }
 }
+
+/// A click on the Computer widget's sound lines: 0 none, 1 output, 2 input. The box window takes
+/// it after drawing the widget and opens the box menu on that page.
+static SOUND_MENU: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub(crate) fn request_sound_menu(input: bool) {
+    SOUND_MENU.store(if input { 2 } else { 1 }, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Some(true) = the input list was asked for, Some(false) = the output list.
+pub(crate) fn take_sound_menu() -> Option<bool> {
+    match SOUND_MENU.swap(0, std::sync::atomic::Ordering::SeqCst) {
+        1 => Some(false),
+        2 => Some(true),
+        _ => None,
+    }
+}

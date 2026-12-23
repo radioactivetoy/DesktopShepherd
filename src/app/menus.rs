@@ -253,7 +253,7 @@ fn check(ui: &mut egui::Ui, nav: &mut MenuNav, on: bool, text: &str) -> bool {
 fn parent_page(page: MenuPage) -> Option<MenuPage> {
     match page {
         MenuPage::Main => None,
-        MenuPage::View | MenuPage::Sort | MenuPage::New | MenuPage::More | MenuPage::Output | MenuPage::Input | MenuPage::MoveTo => Some(MenuPage::Main),
+        MenuPage::View | MenuPage::Sort | MenuPage::New | MenuPage::More | MenuPage::Output | MenuPage::Devices(_) | MenuPage::MoveTo => Some(MenuPage::Main),
         MenuPage::Desktop => Some(MenuPage::New),
         MenuPage::GroupWith | MenuPage::Pages | MenuPage::Shortcut => Some(MenuPage::More),
         MenuPage::MoveToTabs(_) => Some(MenuPage::MoveTo),
@@ -372,7 +372,8 @@ fn fence_menu(ui: &mut egui::Ui, nav: &mut MenuNav, fence: &mut Fence, st: &mut 
                 sub(ui, nav, page, '\u{E767}', t("Sound output"), MenuPage::Output);
             } else if fence.widget.as_ref().is_some_and(|w| w.kind == "laptop") {
                 sep(ui);
-                sub(ui, nav, page, '\u{E720}', t("Sound input"), MenuPage::Input);
+                sub(ui, nav, page, '\u{E767}', t("Sound output"), MenuPage::Devices(false));
+                sub(ui, nav, page, '\u{E720}', t("Sound input"), MenuPage::Devices(true));
             }
             sep(ui);
             sub(ui, nav, page, icon::ADD, t("New"), MenuPage::New);
@@ -526,14 +527,14 @@ fn fence_menu(ui: &mut egui::Ui, nav: &mut MenuNav, fence: &mut Fence, st: &mut 
                 close = true;
             }
         }
-        MenuPage::Input => {
-            back(ui, nav, page, t("Sound input"));
-            crate::audio::refresh_inputs();
-            let (default_id, devices) = crate::audio::inputs();
+        MenuPage::Devices(input) => {
+            back(ui, nav, page, if input { t("Sound input") } else { t("Sound output") });
+            crate::audio::refresh_device_list(input);
+            let (default_id, devices) = crate::audio::device_list(input);
             let names: Vec<String> = devices.iter().map(|(_, n)| n.clone()).collect();
             for (id, name) in &devices {
                 if check(ui, nav, *id == default_id, &short_device_name(name, &names)) {
-                    crate::audio::set_default_input(id);
+                    crate::audio::set_default_device(id, input);
                     close = true;
                 }
             }

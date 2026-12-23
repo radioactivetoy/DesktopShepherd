@@ -639,6 +639,8 @@ pub(super) static PT: &[(&str, &str)] = &[
     ("Volume {} %", "Volume {} %"),
     ("Sound output", "Saída de som"),
     ("Sound input (microphone)", "Entrada de som (microfone)"),
+    ("Click to choose the sound output", "Clique para escolher a saída de som"),
+    ("Click to choose the sound input", "Clique para escolher a entrada de som"),
     ("Sound input", "Entrada de som"),
     ("Sound settings…", "Definições de som…"),
     ("Volume slider controls:", "O controlo de volume ajusta:"),
