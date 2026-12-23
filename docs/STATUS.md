@@ -11,6 +11,9 @@ graphics-card use; Ctrl+Y doesn't cover deleted boxes or tasks. Pull requests ar
 (clippy, tests, known security notices). `tools/compare_versions.ps1` compares memory and CPU of two versions.
 2.0.0 was released 2026-12-22; the README pictures were retaken the same day (`tools/pictures/`).
 
+Fix (2026-12-23, after 2.1.0): the edge of a box changed (a dark band, or not) whenever a click brought a box forward, because every drop shadow lay directly under its own box, so between two boxes (shadows at 200 % reach 50 px into the neighbour). Shadows now go below the lowest box (`shadow::settle`, run each pass after boxes moved; `lowest_box`). Also no more blind re-stack of every box when the desktop comes forward (a click in a box hands it the focus; only if a box lies below the desktop, `watch_show_desktop`) or after a launch from a box (the stack check of 2.1.0 looks instead). Found with Nestor's pictures and the "shadow off" test; see project files `reviews/flicker-analysis-2026-12-23.md`.
+
+
 2.1.0 (`docs/release-notes/v2.1.0.md`) adds the Games box, the Shelf widget and the clickable sound lines, tried by the owner on the home PC.
 Fix in 2.1.0: a program whose window opened late, or without the focus, landed under the boxes and stayed there. Window notices
 (`desktop::watch_show_desktop`, out of context, no hook in other programs) now ask for one read-only look at the window stack
