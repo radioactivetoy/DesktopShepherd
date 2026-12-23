@@ -11,6 +11,9 @@ graphics-card use; Ctrl+Y doesn't cover deleted boxes or tasks. Pull requests ar
 (clippy, tests, known security notices). `tools/compare_versions.ps1` compares memory and CPU of two versions.
 2.0.0 was released 2026-12-22; the README pictures were retaken the same day (`tools/pictures/`).
 
+Fix (2026-12-23, after 2.0.1): a program that opens its window late (Native Access) landed under the boxes and stayed there, because boxes were re-stacked only 0.7 s and 2.5 s after a launch. `tick.rs` now looks at the real window stack every 1.5 s for 2 minutes after a launch (`desktop::boxes_over_app_window`, pure rule `box_over_app` with tests) and puts the boxes back behind any program found under them (log line "a program opened under the boxes").
+
+
 The notes below were written version by version, oldest facts included.
 
 1.0.21 was released and signed (1.0.0 was the first stable release; tags
