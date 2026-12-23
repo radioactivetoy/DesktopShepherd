@@ -1209,10 +1209,15 @@ pub fn open_with(program: &str, files: &[String]) {
         use windows::core::HSTRING;
         use windows::Win32::UI::Shell::ShellExecuteW;
         use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        // The program may come to the front (it would otherwise open behind the boxes), like in desktop::open_item.
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(windows::Win32::UI::WindowsAndMessaging::ASFW_ANY);
+        }
         let _com = ComGuard::new();
         let dir = std::path::Path::new(&program).parent().map(|d| d.to_string_lossy().to_string()).unwrap_or_default();
         let r = unsafe { ShellExecuteW(None, &HSTRING::from("open"), &HSTRING::from(program.as_str()), &HSTRING::from(args.as_str()), &HSTRING::from(dir.as_str()), SW_SHOWNORMAL) };
         crate::storage::log_line(&format!("opened dropped files with a program: {}", r.0 as isize > 32));
+        crate::desktop::ask_stack_check();
     });
 }
 

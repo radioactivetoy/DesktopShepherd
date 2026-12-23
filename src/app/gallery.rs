@@ -36,6 +36,7 @@ const CARDS: &[Card] = &[
     Card { id: "picture", about: "Your photos, one or a slideshow", draw: draw_picture },
     Card { id: "links", about: "Your websites, one click away", draw: draw_links },
     Card { id: "recent", about: "The files you used last", draw: draw_recent },
+    Card { id: "shelf", about: "Hold files for a moment, then drag them out together", draw: draw_shelf },
     Card { id: "countdown", about: "The days left until a date", draw: draw_countdown },
     Card { id: "quotes", about: "Share prices and exchange rates", draw: draw_quotes },
     Card { id: "search", about: "Find and open what is on your desktop", draw: draw_search },
@@ -355,6 +356,15 @@ fn draw_recent(p: &Painter, r: Rect) {
         bar(p, at(r, 38.0, y - 8.0), (r.width() - 50.0) * k);
         bar(p, at(r, 38.0, y + 3.0), (r.width() - 50.0) * 0.25);
     }
+}
+
+fn draw_shelf(p: &Painter, r: Rect) {
+    for (i, k) in [0.0_f32, 1.0, 2.0].into_iter().enumerate() {
+        page_icon(p, at(r, 20.0 + k * 34.0, 22.0 + (i % 2) as f32 * 4.0));
+    }
+    let bar_r = Rect::from_min_max(at(r, 4.0, 52.0), at(r, r.width() - 4.0, 70.0));
+    p.rect_filled(bar_r, CornerRadius::same(5), accent());
+    block(p, at(r, r.width() / 2.0 - 26.0, 58.0), 52.0, 5.0, Color32::WHITE);
 }
 
 fn draw_countdown(p: &Painter, r: Rect) {

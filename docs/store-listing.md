@@ -21,6 +21,7 @@ ORGANIZE
 • Make as many boxes as you like: draw one anywhere with Ctrl+Alt+B, name it, and drag icons in.
 • An auto-sort box collects everything else and sorts it into tabs by kind: apps, documents, pictures, archives, folders. You set the rules.
 • Folder boxes show a folder live (Downloads, for example). Open its subfolders right inside the box.
+• A Games box fills itself with the games installed from Steam, Epic, GOG, Ubisoft, EA and Xbox.
 • Tabs, pages of boxes, roll-up to the title bar, snapping and an optional grid.
 • Nothing is ever hidden: new files that land on the desktop go to a box you choose.
 
@@ -32,7 +33,7 @@ WORKS LIKE THE DESKTOP
 • Type to jump to an icon, or press a shortcut for quick search across everything on your desktop.
 
 WIDGETS
-Pick widgets from a gallery: clock, calendar, weather, to-do list, sticky note, drawing pad, timer, countdown, picture frame, system monitor, now playing (with volume and output), an agenda from your online calendars, stocks and currency, web links, recent files, a search box, and a Computer widget for battery, network, Bluetooth devices and more.
+Pick widgets from a gallery: clock, calendar, weather, to-do list, sticky note, drawing pad, timer, countdown, picture frame, system monitor, now playing (with volume and output), an agenda from your online calendars, stocks and currency, web links, recent files, a shelf that holds files until you drag them out together, a search box, and a Computer widget for battery, network, Bluetooth devices and more.
 
 LOOKS
 • Twenty ready-made looks, shown on your own wallpaper: glass, dark, light and colourful. One click applies one.
@@ -51,7 +52,13 @@ Available in English, Spanish, Catalan, French, German, Italian and Portuguese.
 
 *(up to 1,500 characters)*
 
-DesktopShepherd 2.0, the biggest update so far.
+New in 2.1:
+• Games box: fills itself with the games installed from your game stores.
+• Shelf widget: drop files on it, then drag them out together.
+• Choose the sound output or microphone from the Computer widget.
+• Programs no longer open under the boxes.
+
+New in 2.0:
 • Twelve new looks, smoother edges, and new effects: inner glow, a border that lights up near the mouse, coloured shadows, icons in one colour.
 • Simpler settings: pages by subject, "Find a setting", and Personalize shows only what matters.
 • Add widget opens a gallery with a picture of each one.
@@ -71,7 +78,7 @@ Your boxes and settings carry over.
 4. Windows' own right-click menu, drag and drop, keyboard shortcuts and Ctrl+Z undo
 5. Recycle Bin, This PC and other Windows desktop icons in any box
 6. Quick search across everything on your desktop, and type-to-jump
-7. Seventeen widgets, among them clock, calendar, weather, to-do, notes, timer, pictures, system monitor, now playing, agenda, stocks and links
+7. Eighteen widgets, among them clock, calendar, weather, to-do, notes, timer, pictures, system monitor, now playing, agenda, stocks and links
 8. Twenty ready-made looks, and colours, borders, corners, glows, shadows and fonts per box
 9. Colour from your wallpaper, with text that stays readable on bright wallpapers
 10. Tabs, pages of boxes, roll-up, snapping and an optional grid

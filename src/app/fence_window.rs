@@ -27,7 +27,7 @@ pub(super) fn fence_window(
     let link_for_widget = links_room(fence) && crate::droptarget::link_hover(fence.id);
     #[cfg(not(windows))]
     let link_for_widget = false;
-    let hovering_files = ole_hover.is_some() && (fence.widget.is_none() || link_for_widget);
+    let hovering_files = ole_hover.is_some() && (fence.widget.is_none() || link_for_widget || is_shelf(fence));
     let files_over = hovering_files || icons_dragged_over(ctx, fence, st);
     let (pointer_inside, any_down, open) = update_hover_open(ctx, fence, st, hover, files_over);
     let roll = roll_box(ctx, fence, st, open);
@@ -309,7 +309,7 @@ pub(super) fn fence_window(
                                     img.destroy();
                                 }
                                 if let Some((from, paths)) = st.item_drag.take() {
-                                    actions.push(Act::DragOut { from, paths });
+                                    actions.push(Act::DragOut { from, paths, effects: 7 });
                                 }
                             }
                         }
@@ -510,7 +510,7 @@ fn right_click_shift(ui: &egui::Ui) -> bool {
 /// Icons carried from another box are over this one (that box holds the mouse, so this one gets
 /// no mouse messages).
 fn icons_dragged_over(ctx: &egui::Context, fence: &Fence, st: &UiState) -> bool {
-    if fence.widget.is_some() || !st.item_drag.as_ref().is_some_and(|d| d.0 != fence.id) {
+    if (fence.widget.is_some() && !is_shelf(fence)) || !st.item_drag.as_ref().is_some_and(|d| d.0 != fence.id) {
         return false;
     }
     let ppp = ctx.pixels_per_point();
@@ -679,6 +679,11 @@ fn take_ole_drops(ctx: &egui::Context, fence: &Fence, actions: &mut Vec<Act>) ->
     false
 }
 
+/// A Shelf widget with room for another file.
+fn is_shelf(fence: &Fence) -> bool {
+    fence.widget.as_ref().is_some_and(|w| w.kind == "shelf" && !crate::shelf::is_full(&w.data))
+}
+
 /// A Links widget with room for another link.
 #[cfg(windows)]
 fn links_room(fence: &Fence) -> bool {
@@ -691,7 +696,9 @@ fn report_drop_target(fence: &Fence, ole_hover: Option<Pos2>, drop_folder: Optio
     #[cfg(windows)]
     if ole_hover.is_some() {
         use crate::droptarget::Target;
-        let target = if links_room(fence) {
+        let target = if is_shelf(fence) {
+            Target::Shelf
+        } else if links_room(fence) {
             Target::Links
         } else if fence.widget.is_some() {
             Target::Refuse
@@ -798,7 +805,7 @@ fn clear_stale_icon_drag(ctx: &egui::Context, st: &mut UiState) {
 /// Icons being dragged over this box from another one: show where they will land.
 fn paint_landing_outline(painter: &egui::Painter, fence: &Fence, st: &UiState, rect: Rect, current: Rect, ppp: f32) {
     if let Some((from, _)) = st.item_drag.as_ref() {
-        let accepts = *from != fence.id && !fence.auto_sort && fence.widget.is_none() && fence.folder.is_none();
+        let accepts = *from != fence.id && !fence.auto_sort && (fence.widget.is_none() || is_shelf(fence)) && fence.folder.is_none();
         if accepts && desktop::cursor_points(ppp).map(|c| current.contains(c)).unwrap_or(false) {
             painter.rect_stroke(
                 rect.shrink(1.5),
@@ -1140,6 +1147,15 @@ fn widget_content(
     match widgets::find(&wc.kind) {
         Some(_) if wc.kind == "search" => search_widget(&mut child, fence_id, desk, icons, actions, &mut st.search_cache),
         Some(_) if wc.kind == "recent" => recent_widget(&mut child, &wc.data, icons),
+        Some(_) if wc.kind == "shelf" => {
+            #[cfg(windows)]
+            let here = st.hwnds.get(&fence_id).and_then(|h| desktop::client_rect_points(*h, ctx.pixels_per_point()));
+            #[cfg(not(windows))]
+            let here: Option<Rect> = None;
+            if shelf_widget(&mut child, fence_id, &mut wc.data, icons, actions, here) {
+                st.save_soon = true;
+            }
+        }
         Some(kind) => {
             widgets::set_current_box(ctx, fence_id);
             let out = (kind.make)().ui(&mut child, &mut wc.data);
@@ -1149,6 +1165,12 @@ fn widget_content(
             }
             if let Some(d) = out.repaint_after {
                 ctx.request_repaint_after(d);
+            }
+            if let Some(input) = widgets::take_sound_menu() {
+                open_menu(ctx, st, MenuTarget::Fence(fence_id));
+                if let Some(m) = st.menu.as_mut() {
+                    m.page = MenuPage::Devices(input);
+                }
             }
             if let Some(tasks) = widgets::take_removed_tasks(ctx) {
                 actions.push(Act::TasksRemoved(fence_id, tasks));

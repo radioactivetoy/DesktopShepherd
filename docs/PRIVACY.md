@@ -1,6 +1,6 @@
 # DesktopShepherd privacy policy
 
-*Last updated: 13 December 2026*
+*Last updated: 23 December 2026*
 
 DesktopShepherd organizes the icons on your Windows desktop. It is built to keep everything on
 your computer.
@@ -20,6 +20,9 @@ your computer unless you choose to share it.
 To start quickly, DesktopShepherd can also keep the pictures of your desktop icons and one blurred
 copy of your wallpaper (for the Acrylic look) in the same folder. They stay on your computer. The
 icon pictures can be turned off, and then deleted, in Settings > Desktop icons.
+
+The Games box reads the lists of installed games that the game stores keep on your computer, and the
+Shelf widget remembers where the files you drop on it are. Both stay on your computer.
 
 ## Optional online features
 

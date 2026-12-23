@@ -387,6 +387,7 @@ impl DeskApp {
                         (t("Auto-sort box"), Some(t("Collects every desktop item no other box holds, sorted into tabs by kind")), Act::NewFence { auto: true }),
                         (t("Folder box…"), Some(t("A box that shows what is in a folder, live")), Act::NewFolderBox),
                         (t("Smart box…"), Some(t("A box that searches a folder and the folders inside it, live")), Act::NewSmartBox),
+                        (t("Games box"), Some(t("A box that fills itself with the games installed from Steam, Epic, GOG, Ubisoft, the EA app and the Xbox app")), Act::NewGamesBox),
                     ];
                     for (label, tip, act) in kinds {
                         let mut r = ui.button(label);
@@ -448,6 +449,7 @@ impl DeskApp {
                                 (Some('\u{E71C}'), box_subtitle(t("Auto-sort box"), Some(&count_text(unsorted, 1)), &f.name))
                             }
                             None => match (&f.smart, &f.folder) {
+                                _ if f.games.is_some() => (Some(icon::GAME), box_subtitle(t("Games box"), None, &f.name)),
                                 (Some(sm), _) => (Some(icon::SEARCH), box_subtitle(t("Smart box"), Some(&sm.root), &f.name)),
                                 (None, Some(folder)) => (Some(icon::AUTO), box_subtitle(t("Folder box"), Some(folder), &f.name)),
                                 (None, None) => {

@@ -4,6 +4,7 @@
 mod agenda;
 mod countdown;
 mod recent;
+mod shelf;
 mod regional;
 mod reorder;
 mod quotes;
@@ -41,6 +42,7 @@ mod shortcuts;
 mod settings_links;
 #[cfg(windows)]
 mod fileops;
+mod games;
 #[cfg(windows)]
 mod droptarget;
 #[cfg(windows)]

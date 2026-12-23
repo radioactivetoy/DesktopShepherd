@@ -125,6 +125,76 @@ pub fn set_default(id: &str) {
     }
 }
 
+/// Sound devices for the box menu of a Computer box (index 0 outputs, 1 inputs): (default id,
+/// [(id, name)]), read on a short-lived thread only when the menu asks (at most every 5 s), so
+/// nothing runs while idle. Works without a Now playing box.
+type DeviceList = (String, Vec<(String, String)>);
+static LISTS: [Mutex<Option<DeviceList>>; 2] = [const { Mutex::new(None) }; 2];
+static LISTS_AT: [Mutex<Option<std::time::Instant>>; 2] = [const { Mutex::new(None) }; 2];
+/// Counts changes of a default device made from the menu (the Computer widget re-reads at once).
+static CHANGE_GEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn change_generation() -> u32 {
+    CHANGE_GEN.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// The last list of devices read: (default id, devices).
+pub fn device_list(input: bool) -> DeviceList {
+    LISTS[input as usize].lock().ok().and_then(|g| g.clone()).unwrap_or_default()
+}
+
+/// Called while the device menu is open: reads the list again when it is older than 5 s.
+pub fn refresh_device_list(input: bool) {
+    let i = input as usize;
+    let old = LISTS_AT[i].lock().ok().and_then(|g| *g).map(|t| t.elapsed() >= std::time::Duration::from_secs(5)).unwrap_or(true);
+    if !old {
+        return;
+    }
+    if let Ok(mut t) = LISTS_AT[i].lock() {
+        *t = Some(std::time::Instant::now());
+    }
+    let _ = std::thread::Builder::new().name("audio-devices".into()).spawn(move || {
+        #[cfg(windows)]
+        {
+            let r = std::panic::catch_unwind(|| imp::read_devices(input)).ok();
+            if let (Some(r), Ok(mut g)) = (r, LISTS[i].lock()) {
+                *g = Some(r);
+            }
+            crate::runloop::wake_after(std::time::Duration::ZERO);
+        }
+        #[cfg(not(windows))]
+        let _ = i;
+    });
+}
+
+/// Makes this device (by id) the default output or input, on a short-lived thread.
+pub fn set_default_device(id: &str, input: bool) {
+    let id = id.to_string();
+    let i = input as usize;
+    if let Ok(mut g) = LISTS[i].lock() {
+        if let Some((cur, _)) = g.as_mut() {
+            *cur = id.clone();
+        }
+    }
+    let _ = std::thread::Builder::new().name("audio-set-default".into()).spawn(move || {
+        #[cfg(windows)]
+        {
+            let ok = std::panic::catch_unwind(|| imp::set_default_device(&id)).unwrap_or(false);
+            if !ok {
+                crate::storage::log_line("could not change the default sound device; opening Sound settings");
+                open_sound_settings();
+            }
+            CHANGE_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if let Ok(mut t) = LISTS_AT[i].lock() {
+                *t = None;
+            }
+            crate::runloop::wake_after(std::time::Duration::ZERO);
+        }
+        #[cfg(not(windows))]
+        let _ = id;
+    });
+}
+
 /// Opens Windows' Sound settings page.
 pub fn open_sound_settings() {
     let _ = std::thread::Builder::new().name("open-sound".into()).spawn(|| {
@@ -147,7 +217,7 @@ mod imp {
     use std::cell::RefCell;
     use windows::core::{Interface, IUnknown, IUnknown_Vtbl, GUID, HRESULT, PCWSTR};
     use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
-    use windows::Win32::Media::Audio::{AudioSessionStateExpired, IAudioSessionControl2, IAudioSessionManager2, ISimpleAudioVolume, eCommunications, eConsole, eMultimedia, eRender, ERole, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE_ACTIVE};
+    use windows::Win32::Media::Audio::{AudioSessionStateExpired, IAudioSessionControl2, IAudioSessionManager2, ISimpleAudioVolume, eCapture, eCommunications, eConsole, eMultimedia, eRender, ERole, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, DEVICE_STATE_ACTIVE};
     use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
     use windows::Win32::System::Com::{CoCreateInstance, CoTaskMemFree, CLSCTX_ALL, STGM_READ};
 
@@ -299,6 +369,36 @@ mod imp {
             }
         }
         out
+    }
+
+    /// Default id and every active device of one kind. Own thread, own enumerator, dropped after.
+    pub fn read_devices(input: bool) -> DeviceList {
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let flow = if input { eCapture } else { eRender };
+            let Ok(en) = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) else { return Default::default() };
+            let default = en.GetDefaultAudioEndpoint(flow, eConsole).ok().and_then(|d| device_id(&d)).unwrap_or_default();
+            let mut out = Vec::new();
+            if let Ok(col) = en.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE) {
+                for i in 0..col.GetCount().unwrap_or(0).min(32) {
+                    if let Ok(d) = col.Item(i) {
+                        if let Some(id) = device_id(&d) {
+                            out.push((id, friendly_name(&d)));
+                        }
+                    }
+                }
+            }
+            (default, out)
+        }
+    }
+
+    pub fn set_default_device(id: &str) -> bool {
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            make_default(id)
+        }
     }
 
     /// One reading (and the pending commands). Returns true when the shown state changed.

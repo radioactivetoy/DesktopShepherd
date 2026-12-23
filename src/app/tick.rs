@@ -726,6 +726,32 @@ impl DeskApp {
                 let now = Instant::now();
                 self.restack_at = vec![now, now + Duration::from_millis(1500), now + Duration::from_secs(4)];
             }
+            // A window appeared, came forward or was restored (window notices, see `desktop::watch_show_desktop`),
+            // or a program was just started from a box: a read-only look at the window stack. Only when a
+            // box lies in front of a program (Windows puts a window that may not take the focus right above
+            // the desktop, under every box) are the boxes put back behind it. Nothing runs when no window
+            // changes.
+            #[cfg(windows)]
+            {
+                let now = Instant::now();
+                let asked = desktop::take_stack_check();
+                let recheck = self.stack_recheck.is_some_and(|t| t <= now);
+                if asked || recheck {
+                    self.stack_recheck = None;
+                    if desktop::boxes_over_app_window() {
+                        storage::log_line("a program was under the boxes: re-stacking them");
+                        let all: Vec<isize> = self.ui.hwnds.values().copied().collect();
+                        for h in desktop::bottom_first(&all) {
+                            desktop::send_to_bottom(h);
+                        }
+                        // The window may still be settling: look once more shortly after.
+                        self.stack_recheck = Some(now + Duration::from_millis(1200));
+                    }
+                }
+                if let Some(t) = self.stack_recheck {
+                    ctx.request_repaint_after(t.saturating_duration_since(now));
+                }
+            }
             if !self.restack_at.is_empty() {
                 let now = Instant::now();
                 if self.restack_at.iter().any(|t| *t <= now) {

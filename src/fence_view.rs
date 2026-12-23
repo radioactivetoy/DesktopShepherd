@@ -72,6 +72,8 @@ pub struct TextStyle {
     pub previews: bool,
     /// The tone the icons are drawn in until hovered or selected (None = their own colours).
     pub icon_tint: Option<Color32>,
+    /// A Games box with the store's name on each game's icon.
+    pub store_labels: bool,
 }
 
 pub fn text_style(fence: &Fence) -> TextStyle {
@@ -85,6 +87,7 @@ pub fn text_style(fence: &Fence) -> TextStyle {
         name_right: fence.caption_pos == 1,
         previews: fence.previews,
         icon_tint: icon_tint(fence),
+        store_labels: fence.games.as_ref().is_some_and(|g| g.labels),
     }
 }
 
@@ -248,6 +251,8 @@ pub fn tabs_key(fence: &Fence, desk: &DeskState) -> u64 {
     if let Some(sm) = &fence.smart {
         (&sm.root, sm.depth).hash(&mut h);
     }
+    // (A Games box also hashes its own tabs, the programs added by hand, just below.)
+    fence.games.hash(&mut h);
     if fence.folder.is_none() && !fence.auto_sort && fence.smart.is_none() {
         for t in &fence.tabs {
             (&t.name, &t.items).hash(&mut h);
@@ -309,7 +314,44 @@ pub fn visible_tabs(fence: &Fence, desk: &DeskState) -> Vec<(String, Vec<DeskIte
     tabs
 }
 
+/// The tabs of a Games box: All (the stores' games and the programs added by hand), one tab per
+/// store that has games, and "Added by me" for the programs the person dropped on the box.
+fn games_tabs(fence: &Fence, spec: &crate::model::GamesSpec, desk: &DeskState) -> Vec<(String, Vec<DeskItem>)> {
+    use crate::games::{is_game_path, store_of};
+    let sort = if fence.sort == SortKind::Manual { SortKind::Name } else { fence.sort };
+    let found: Vec<DeskItem> = desk
+        .items
+        .values()
+        .filter(|it| is_game_path(&it.path) && store_of(&it.path).is_some_and(|s| spec.has_store(s)) && !spec.hidden.iter().any(|h| h.eq_ignore_ascii_case(&it.path)))
+        .cloned()
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    let mut mine: Vec<DeskItem> = fence.tabs.iter().flat_map(|t| t.items.iter()).filter_map(|p| {
+        let k = p.to_lowercase();
+        if seen.insert(k.clone()) { desk.items.get(&k).cloned() } else { None }
+    }).collect();
+    let mut tabs = Vec::new();
+    let mut all: Vec<DeskItem> = found.iter().chain(mine.iter()).cloned().collect();
+    sort_items(&mut all, sort, desk.open_counts);
+    tabs.push((crate::i18n::t("All").to_string(), all));
+    for store in crate::games::STORES {
+        let mut v: Vec<DeskItem> = found.iter().filter(|it| store_of(&it.path) == Some(store)).cloned().collect();
+        if !v.is_empty() {
+            sort_items(&mut v, sort, desk.open_counts);
+            tabs.push((store.short().to_string(), v));
+        }
+    }
+    if !mine.is_empty() {
+        sort_items(&mut mine, sort, desk.open_counts);
+        tabs.push((crate::i18n::t("Added by me").to_string(), mine));
+    }
+    tabs
+}
+
 fn visible_tabs_plain(fence: &Fence, desk: &DeskState) -> Vec<(String, Vec<DeskItem>)> {
+    if let Some(spec) = &fence.games {
+        return games_tabs(fence, spec, desk);
+    }
     if let Some(sm) = &fence.smart {
         // A smart box: what lies under its folder and is taken by one of its searches (tab rules).
         let root = sm.root.trim_end_matches(['\\', '/']).to_lowercase();
@@ -1346,6 +1388,12 @@ pub fn paint_item(painter: &egui::Painter, icons: &mut IconCache, item: &DeskIte
             painter.rect_filled(draw_rect.shrink(icon * 0.12), CornerRadius::same((3.0 * scale) as u8), if tint == Color32::WHITE { c } else { c.gamma_multiply(0.85) });
         }
     }
+    // A Games box: the store's name in a small tag at the icon's corner.
+    if style.store_labels {
+        if let Some(store) = crate::games::store_of(&item.path) {
+            paint_store_tag(painter, draw_rect, store.short(), scale);
+        }
+    }
     if !style.captions {
         return;
     }
@@ -1367,6 +1415,19 @@ pub fn paint_item(painter: &egui::Painter, icons: &mut IconCache, item: &DeskIte
     let pos = if style.shadow { crate::ink::text_shadow(&clip, pos, &galley, scale) } else { pos };
     // The galley is laid out white: the colour is given here (the box's text colour, or dark ink).
     clip.galley_with_override_text_color(pos, galley, style.color.gamma_multiply(style.name_alpha));
+}
+
+/// The small store tag on a game's icon (bottom right corner, a dark rounded patch with light text).
+fn paint_store_tag(painter: &egui::Painter, icon: Rect, text: &str, scale: f32) {
+    let font = FontId::proportional((icon.width() / 5.2).clamp(8.0 * scale, 11.0 * scale));
+    let galley = painter.layout_no_wrap(text.to_string(), font, Color32::WHITE);
+    let pad = Vec2::new(3.0 * scale, 1.0 * scale);
+    let size = galley.size() + pad * 2.0;
+    // Never wider than the icon.
+    let size = Vec2::new(size.x.min(icon.width()), size.y);
+    let r = Rect::from_min_size(Pos2::new(icon.max.x - size.x + 2.0 * scale, icon.max.y - size.y + 2.0 * scale), size);
+    painter.rect_filled(r, CornerRadius::same((3.0 * scale) as u8), Color32::from_rgba_unmultiplied(15, 15, 20, 215));
+    painter.with_clip_rect(r).galley(r.min + pad, galley, Color32::WHITE);
 }
 
 /// Non-interactive drawing of a whole box at `rect` (used by the layout preview).
@@ -1502,6 +1563,40 @@ mod kind_tab_tests {
         let names: Vec<&str> = tabs.iter().map(|t| t.0.as_str()).collect();
         assert_eq!(names, ["Pictures", "Other"]);
         assert_eq!(tabs[0].1.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+    }
+
+    #[test]
+    fn a_games_box_has_one_tab_per_store_and_hides_what_was_hidden() {
+        use crate::model::{Category, GamesSpec, Tab};
+        let game = |path: &str, name: &str| (path.to_lowercase(), DeskItem { path: path.into(), name: name.into(), ext: String::new(), is_dir: false, category: Category::Apps, on_desktop: false, size: 0, modified: 0, hidden: false });
+        let items: HashMap<String, DeskItem> = [
+            game("game:steam:570", "Dota 2"),
+            game("game:steam:220", "Half-Life 2"),
+            game("game:epic:Fortnite", "Fortnite"),
+            game("game:battlenet:Pro", "Overwatch 2"),
+            item("C:\\Emu", "retro", "exe"),
+        ]
+        .into_iter()
+        .collect();
+        let claimed = std::collections::HashSet::new();
+        let counts = HashMap::new();
+        let desk = DeskState { items: &items, claimed: &claimed, spacing: (75.0, 100.0), rules: &[], open_counts: &counts, rev: 0 };
+        let mut f = Fence { games: Some(GamesSpec::default()), tabs: vec![Tab { name: "Main".into(), items: vec!["C:\\Emu\\retro.exe".into()] }], ..Fence::default() };
+        let tabs = visible_tabs(&f, &desk);
+        let names: Vec<&str> = tabs.iter().map(|t| t.0.as_str()).collect();
+        // Battle.net is off in a new box; the program added by hand has its own tab; All has everything shown.
+        assert_eq!(names, ["All", "Steam", "Epic", "Added by me"]);
+        assert_eq!(tabs[0].1.len(), 4);
+        assert_eq!(tabs[1].1.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["Dota 2", "Half-Life 2"]);
+        // Hiding a game and turning a store off both take it out of every tab, and change the key.
+        let k0 = tabs_key(&f, &desk);
+        f.games.as_mut().unwrap().hidden.push("game:steam:570".into());
+        f.games.as_mut().unwrap().set_store(crate::games::Store::Epic, false);
+        assert_ne!(k0, tabs_key(&f, &desk));
+        let tabs = visible_tabs(&f, &desk);
+        assert_eq!(tabs.iter().map(|t| t.0.as_str()).collect::<Vec<_>>(), ["All", "Steam", "Added by me"]);
+        assert_eq!(tabs[1].1.len(), 1);
+        assert_eq!(tabs[0].1.len(), 2);
     }
 }
 

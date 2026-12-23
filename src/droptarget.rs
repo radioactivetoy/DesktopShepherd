@@ -43,6 +43,8 @@ pub enum Target {
     RecycleBin,
     /// The Links widget: web addresses (and .url files) are added to its list.
     Links,
+    /// The Shelf widget: the files' paths are put on its list (nothing is copied or moved).
+    Shelf,
     /// Not here (other widgets).
     Refuse,
 }
@@ -64,6 +66,19 @@ pub fn take_links(id: u64) -> Option<Links> {
     let mut l = LINKS.lock().ok()?;
     if l.as_ref().is_some_and(|(b, _)| *b == id) {
         l.take().map(|(_, links)| links)
+    } else {
+        None
+    }
+}
+
+/// Files dropped on a Shelf widget, waiting for it: box, paths.
+static SHELF: Mutex<Option<(u64, Vec<String>)>> = Mutex::new(None);
+
+/// The files dropped on box `id`'s Shelf widget (taken once).
+pub fn take_shelf(id: u64) -> Option<Vec<String>> {
+    let mut l = SHELF.lock().ok()?;
+    if l.as_ref().is_some_and(|(b, _)| *b == id) {
+        l.take().map(|(_, files)| files)
     } else {
         None
     }
@@ -283,11 +298,16 @@ impl BoxDropTarget_Impl {
             let op = if !s.link { None } else if s.allowed & DROPEFFECT_LINK.0 != 0 { Some(DropOp::Link) } else if s.allowed & DROPEFFECT_COPY.0 != 0 { Some(DropOp::Copy) } else { None };
             return (op, None);
         }
+        if target == Target::Shelf {
+            // Only a note of where the files are: the pointer says "copy" (or "shortcut"), never "move".
+            let op = if !s.accepts || s.ids_only { None } else if s.allowed & DROPEFFECT_COPY.0 != 0 { Some(DropOp::Copy) } else if s.allowed & DROPEFFECT_LINK.0 != 0 { Some(DropOp::Link) } else { None };
+            return (op, None);
+        }
         if !s.accepts {
             return (None, None);
         }
         let (dest, folder) = match target {
-            Target::Refuse | Target::Links => return (None, None),
+            Target::Refuse | Target::Links | Target::Shelf => return (None, None),
             Target::Folder(f) => (f.clone(), Some(crate::app::Spot::Folder(f))),
             // The pointer says "move", as when dragging onto the Recycle Bin on the desktop.
             Target::RecycleBin => {
@@ -412,6 +432,25 @@ impl IDropTarget_Impl for BoxDropTarget_Impl {
             } else {
                 if let Ok(mut l) = LINKS.lock() {
                     *l = Some((self.id, links));
+                }
+                (self.wake)();
+            }
+            return Ok(());
+        }
+        if target_of(self.id) == Target::Shelf {
+            // Files that an archive tool unpacked for the drag only exist while it lasts: not for the shelf.
+            let files: Vec<String> = match (op, data) {
+                (Some(_), Some(d)) => files_of(d).into_iter().filter(|p| !in_temp(p)).map(|p| p.to_string_lossy().to_string()).collect(),
+                _ => Vec::new(),
+            };
+            if !effect.is_null() {
+                // Never "moved": the other program would then delete its files itself.
+                unsafe { *effect = effect_of(if files.is_empty() { None } else { Some(DropOp::Copy) }) };
+            }
+            self.leave();
+            if !files.is_empty() {
+                if let Ok(mut l) = SHELF.lock() {
+                    *l = Some((self.id, files));
                 }
                 (self.wake)();
             }
@@ -690,8 +729,9 @@ mod tests {
 /// Drags files out of a box into another program (File Explorer, mail, an editor...) with
 /// Windows' standard drag and drop: that program decides to move, copy or link them, exactly as
 /// when they are dragged from the desktop. Waits until the drop is done (Windows runs the drag)
-/// and returns what happened (`DROPEFFECT`, 0 = cancelled).
-pub fn drag_out(hwnd: isize, paths: &[String]) -> u32 {
+/// and returns what happened (`DROPEFFECT`, 0 = cancelled). `allowed`: the `DROPEFFECT` bits the
+/// other program may use (7 = all; the Shelf passes only copy, or only move).
+pub fn drag_out(hwnd: isize, paths: &[String], allowed: u32) -> u32 {
     use windows::core::PCWSTR;
     use windows::Win32::UI::Shell::Common::ITEMIDLIST;
     use windows::Win32::UI::Shell::{ILFree, IShellItemArray, SHCreateShellItemArrayFromIDLists, SHDoDragDrop, SHParseDisplayName, BHID_DataObject};
@@ -709,7 +749,7 @@ pub fn drag_out(hwnd: isize, paths: &[String]) -> u32 {
             let consts: Vec<*const ITEMIDLIST> = pidls.iter().map(|p| *p as *const ITEMIDLIST).collect();
             let data: Option<IDataObject> = SHCreateShellItemArrayFromIDLists(&consts).ok().and_then(|a: IShellItemArray| a.BindToHandler(None, &BHID_DataObject).ok());
             if let Some(data) = data {
-                let allowed = DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK;
+                let allowed = DROPEFFECT(allowed & (DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK).0);
                 effect = SHDoDragDrop(HWND(hwnd as *mut _), &data, None, allowed).map(|e| e.0).unwrap_or(0);
             }
         }

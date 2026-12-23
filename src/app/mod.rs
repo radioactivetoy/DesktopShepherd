@@ -39,6 +39,7 @@ mod gallery;
 mod personalize;
 mod rename;
 mod search_ui;
+mod shelf_ui;
 mod settings_find;
 mod settings_pages;
 #[cfg(windows)]
@@ -103,6 +104,7 @@ pub use style::{accent, TrayCmd};
 use style::{icon, make_tray, refresh_accent, setup_style};
 use fence_logic::{drop_items_decision, typed_command, DropDecision, TypedCmd};
 use rename::{rename_in_place, RenameState};
+use shelf_ui::shelf_widget;
 use search_ui::{recent_widget, search_widget, SearchCache, SearchState};
 use settings_pages::rules_editor;
 #[cfg(test)]
@@ -135,7 +137,8 @@ enum Act {
     /// are first moved or copied onto the desktop (like dropping them there in Explorer).
     DropFiles { paths: Vec<String>, to: u64, tab: usize, op: u8, folder: Option<String> },
     /// Icons dragged out of box `from` over another program's window: Windows' drag takes over.
-    DragOut { from: u64, paths: Vec<String> },
+    /// `effects`: what the other program may do (`DROPEFFECT` bits: 1 copy, 2 move, 4 link; 7 = any).
+    DragOut { from: u64, paths: Vec<String>, effects: u32 },
     /// A new folder (or text file) in box `in_box` (0 = the default box), then its name is edited.
     NewFile { folder: bool, in_box: u64 },
     /// A new shortcut to a file (or folder) the person picks, put in box `in_box`.
@@ -192,6 +195,10 @@ enum Act {
     NewFolderBox,
     /// Pick a folder and make a smart box (a live search through it) for it.
     NewSmartBox,
+    /// Make a Games box: it fills itself with the games the stores have installed.
+    NewGamesBox,
+    /// Hide a game (its item path) from a Games box.
+    HideGame { from: u64, path: String },
     /// The folders boxes read changed (a smart box searches deeper): tell the reader.
     RefreshWatched,
     /// Right-click on an item: Windows' own menu (and the other selected items with it), with
@@ -452,6 +459,8 @@ pub struct DeskApp {
     font_names: Vec<String>,
     /// When to put all boxes back just above the desktop after a display change.
     restack_at: Vec<Instant>,
+    /// A look at the window stack found a program under the boxes: look again then (it may still be settling).
+    stack_recheck: Option<Instant>,
     /// The quick-search window, while open.
     search: Option<SearchState>,
     /// A folder chosen in the folder picker (New > Folder box…), waiting to become a box.
@@ -614,7 +623,7 @@ fn layout_fingerprint(layout: &Layout) -> (u64, bool) {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for f in &layout.fences {
-        (f.id, f.auto_sort, f.kind_tabs, f.widget.is_some(), &f.name, &f.folder, &f.browse, f.hide_when_empty, &f.smart).hash(&mut h);
+        (f.id, f.auto_sort, f.kind_tabs, f.widget.is_some(), &f.name, &f.folder, &f.browse, f.hide_when_empty, &f.smart, &f.games).hash(&mut h);
         if let Some(rs) = &f.categories {
             for r in rs {
                 (&r.name, &r.exts, &r.pattern, r.days, &r.target, r.min_mb, r.max_mb, r.kind, r.sort, r.sort_reverse).hash(&mut h);
@@ -643,6 +652,12 @@ fn clean_paths(layout: &Layout) -> Vec<String> {
     // Folder boxes: the scanner lists these folders too.
     v.extend(layout.fences.iter().filter_map(|f| f.shown_folder()).map(|d| format!("dir:{d}")));
     v.extend(layout.fences.iter().filter_map(|f| f.smart.as_ref()).map(|s| format!("smart:{}:{}", s.depth, s.root)));
+    // Games boxes: one entry holding every store any of them has on (nothing is read for a store
+    // that is off everywhere).
+    let games = layout.fences.iter().filter_map(|f| f.games.as_ref()).fold(0, |m, g| m | crate::games::mask_of(&g.stores));
+    if games != 0 {
+        v.push(format!("games:{games}"));
+    }
     v
 }
 
@@ -756,6 +771,10 @@ impl DeskApp {
                         dirs.extend(e.iter().filter_map(|p| p.strip_prefix("dir:")).map(|d| (std::path::PathBuf::from(d), false)));
                         // A smart box also hears about changes in the folders inside its folder.
                         dirs.extend(e.iter().filter_map(|p| p.strip_prefix("smart:")).filter_map(|r| r.split_once(':')).map(|(_, d)| (std::path::PathBuf::from(d), true)));
+                        // A Games box also hears about games installed or removed (the stores' folders).
+                        if e.iter().any(|p| p.starts_with("games:")) {
+                            dirs.extend(crate::games::watch_dirs().into_iter().map(|d| (d, false)));
+                        }
                     }
                     dirs
                 },
@@ -837,6 +856,7 @@ impl DeskApp {
             icon_sweep_at: Instant::now(),
             font_names: Vec::new(),
             restack_at: Vec::new(),
+            stack_recheck: None,
             search: None,
             menu_ctx: None,
             menu_fallback: None,
@@ -1045,7 +1065,7 @@ impl DeskApp {
                 }
                 Act::NewFile { folder, in_box } => self.create_new(folder, in_box),
                 Act::NewShortcut { folder, in_box } => self.create_shortcut(folder, in_box),
-                Act::DragOut { from, paths } => self.act_drag_out(from, paths),
+                Act::DragOut { from, paths, effects } => self.act_drag_out(from, paths, effects),
                 Act::DropFiles { paths, to, tab, op, folder } => self.act_drop_files(paths, to, tab, op, folder),
                 Act::MoveToNewFence { path } => self.act_move_to_new_box(path),
                 Act::NewFence { auto } => self.act_new_box(auto),
@@ -1082,6 +1102,8 @@ impl DeskApp {
                 Act::PrepareMenu { from, path, extended } => self.act_prepare_menu(from, path, extended),
                 Act::NewFolderBox => self.act_new_folder_box(false),
                 Act::NewSmartBox => self.act_new_folder_box(true),
+                Act::NewGamesBox => self.act_new_games_box(),
+                Act::HideGame { from, path } => self.act_hide_game(from, path),
                 Act::RefreshWatched => self.refresh_watched_paths(),
                 Act::Personalize(id) => {
                     // A window already open (for another box) keeps its page.
@@ -1319,6 +1341,8 @@ pub enum MenuPage {
     Shortcut,
     /// Sound output devices (media boxes).
     Output,
+    /// Sound output (false) or input (true) devices, for Computer boxes.
+    Devices(bool),
     /// The box's less used entries.
     More,
     /// A new folder or shortcut (under "New").

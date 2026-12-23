@@ -421,7 +421,7 @@ fn spawn_loader(ctx: &egui::Context) -> (Sender<Req>, Receiver<Answer>, Working)
                 }
                 // Previews are never kept on disk (they would go stale and fill it).
                 let preview = key.0.starts_with(PREVIEW_MARK);
-                let use_disk = DISK_CACHE.load(Ordering::Relaxed) && !preview;
+                let use_disk = DISK_CACHE.load(Ordering::Relaxed) && !preview && !crate::games::is_game_path(&key.0);
                 if let Ok(mut w) = note.lock() {
                     *w = Some((key.clone(), Instant::now()));
                 }
@@ -746,7 +746,27 @@ mod platform {
     }
 
     pub fn load(path: &str, size: u32) -> Option<ColorImage> {
+        if crate::games::is_game_path(path) {
+            return game_icon(path, size);
+        }
         shell_image(path, size, SIIGBF_BIGGERSIZEOK)
+    }
+
+    /// A game found by a store: its program's icon or the store's picture, else a plain tile.
+    /// None only when the game is no longer listed.
+    fn game_icon(path: &str, size: u32) -> Option<ColorImage> {
+        let (file, name) = crate::games::icon_source(path)?;
+        if let Some(f) = file.filter(|f| f.is_file()) {
+            let ext = f.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+            if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "bmp" | "ico") {
+                if let Ok(img) = crate::imaging::decode_file_limited(&f) {
+                    return Some(crate::games::square_icon(&img, size));
+                }
+            } else if let Some(img) = shell_image(&f.to_string_lossy(), size, SIIGBF_BIGGERSIZEOK) {
+                return Some(img);
+            }
+        }
+        Some(crate::games::tile_icon(&name, size))
     }
 
     /// Windows' preview picture only (None when the file has none), put on a square canvas so
