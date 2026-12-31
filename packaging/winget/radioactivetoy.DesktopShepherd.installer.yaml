@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
 # NOTE: --install needs 1.0.4 or later (winget may rename the downloaded installer, so the
 # "Setup" in its file name can't be relied on). Use make-manifest.ps1.
 PackageIdentifier: radioactivetoy.DesktopShepherd
@@ -28,4 +28,4 @@ Installers:
     DisplayVersion: 1.0.0-rc.2
     ProductCode: DesktopShepherd
 ManifestType: installer
-ManifestVersion: 1.6.0
+ManifestVersion: 1.28.0

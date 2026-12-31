@@ -1,4 +1,4 @@
-# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
 PackageIdentifier: radioactivetoy.DesktopShepherd
 PackageVersion: 1.0.5
 Platform:
@@ -26,4 +26,4 @@ Installers:
     DisplayVersion: 1.0.5
     ProductCode: DesktopShepherd
 ManifestType: installer
-ManifestVersion: 1.6.0
+ManifestVersion: 1.28.0
