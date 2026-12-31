@@ -24,7 +24,7 @@ file's SHA-256 from it (it does not hash the setup file itself), and writes the 
 files to `packaging\winget\out\<version>\` with the new version, download link and fingerprint.
 Nothing is uploaded.
 
-Status: version 1.0.5 was submitted and is waiting for moderator review.
+Status: version 1.0.5 was submitted (microsoft/winget-pkgs #488743). On 2026-12-31 the moderators asked for manifest schema and ManifestVersion 1.28.0 and a PrivacyUrl; the files here and in `out/1.0.5` and `out/2.1.1` now have both.
 
 ## Test it on this PC first
 1. `winget validate --manifest packaging\winget\out\<version>` - checks the files' format.
