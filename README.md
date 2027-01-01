@@ -292,8 +292,8 @@ Get the latest files from the
 - **Scripted install:** run the Setup with `--install --silent` for an install with no questions
   (works whatever the file is called), and
   `desktopshepherd.exe --uninstall --silent` to remove it (your boxes are kept).
-- **winget:** version 1.0.5 was submitted to the winget catalogue and is waiting for review; it
-  is not available there yet.
+- **winget:** in a terminal run `winget install radioactivetoy.DesktopShepherd` (and
+  `winget upgrade radioactivetoy.DesktopShepherd` to update later).
 - **Microsoft Store:** a Store version was submitted and is waiting for certification; it is not
   available yet.
 
